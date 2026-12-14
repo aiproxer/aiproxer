@@ -9,7 +9,6 @@ import (
 
 var invocationBlobPlaneFromProto = map[backendpluginv1.InvocationBlobPlane]InvocationBlobPlane{
 	backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_INSTRUCTION:             InvocationBlobPlaneInstruction,
-	backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_MESSAGE:                 InvocationBlobPlaneMessage,
 	backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_CONTENT:            InvocationBlobPlaneItemContent,
 	backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT: InvocationBlobPlaneItemToolResultOut,
 	backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART:   InvocationBlobPlaneItemToolResultPart,
@@ -17,7 +16,6 @@ var invocationBlobPlaneFromProto = map[backendpluginv1.InvocationBlobPlane]Invoc
 
 var invocationBlobPlaneToProto = map[InvocationBlobPlane]backendpluginv1.InvocationBlobPlane{
 	InvocationBlobPlaneInstruction:        backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_INSTRUCTION,
-	InvocationBlobPlaneMessage:            backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_MESSAGE,
 	InvocationBlobPlaneItemContent:        backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_CONTENT,
 	InvocationBlobPlaneItemToolResultOut:  backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT,
 	InvocationBlobPlaneItemToolResultPart: backendpluginv1.InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART,

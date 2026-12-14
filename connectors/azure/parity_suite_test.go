@@ -47,9 +47,9 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		BLegID:           "bl1",
 		CanonicalModelID: modelID,
 		Operation:        string(op),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
@@ -85,14 +85,21 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	if len(fact.RoutePrefixes) == 0 || fact.RoutePrefixes[0] != service.FactoryKind {
 		t.Fatalf("route_prefixes=%v want [%s]", fact.RoutePrefixes, service.FactoryKind)
 	}
-	if d.ProtocolMajor != 1 {
-		t.Fatalf("protocol_major=%d want 1", d.ProtocolMajor)
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 {
+		t.Fatalf("protocol_major=%d want %d", d.ProtocolMajor, backendplugin.ProtocolMajorV2)
 	}
-	if d.ProtocolMinor != backendplugin.ProtocolMinorCancellationHandshake {
-		t.Fatalf("protocol_minor=%d want %d", d.ProtocolMinor, backendplugin.ProtocolMinorCancellationHandshake)
+	if d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol_minor=%d want %d", d.ProtocolMinor, backendplugin.ProtocolMinorRawToolResult)
 	}
 	hasHandshake := false
+	hasOrderedItems := false
 	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatal("FeatureOrderedItems must be optional (Required false)")
+			}
+		}
 		if feat.Name == backendplugin.FeatureCancellationHandshake {
 			hasHandshake = true
 			if feat.Required {
@@ -102,6 +109,9 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	}
 	if !hasHandshake {
 		t.Fatal("missing FeatureCancellationHandshake in described features")
+	}
+	if !hasOrderedItems {
+		t.Fatal("missing FeatureOrderedItems in described features")
 	}
 }
 

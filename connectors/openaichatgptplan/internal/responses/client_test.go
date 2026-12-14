@@ -352,9 +352,7 @@ func newReferenceClient(t *testing.T, reference *referenceServer, authority siwc
 func projectedStreamRequest(t *testing.T, mode aipapi.DeliveryMode) responses.WireRequest {
 	t.Helper()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say hello.")}},
-		},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say hello."}}}},
 		Invocation: aipapi.Invocation{DeliveryMode: mode},
 	}
 	admission, err := responses.AdmitCall(

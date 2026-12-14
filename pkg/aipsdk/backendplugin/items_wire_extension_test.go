@@ -12,6 +12,8 @@ import (
 func orderedItemNegotiation() backendplugin.Negotiation {
 	return backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}
@@ -24,10 +26,7 @@ func invocationFor(call aipapi.Call) backendplugin.Invocation {
 		ALegID:           "a",
 		BLegID:           "b",
 		CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: func() *string { s := "x"; return &s }()}},
-		}},
+		Items:            []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("x")}}}},
 	}
 }
 
@@ -144,7 +143,6 @@ func TestInvocation_ValidateRejectsUnspecifiedContentKindSafetyNet(t *testing.T)
 	t.Parallel()
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
 			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKind("extension")}},

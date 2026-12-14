@@ -34,6 +34,13 @@ var ErrCleanupAbandoned = errors.New("leglifecycle: cleanup abandoned")
 // is already unblocking a cooperative cancel.
 const cleanupAbandonGrace = 250 * time.Millisecond
 
+// maxReservedCancels bounds cancel tombstones installed for unknown A-leg
+// ids. A tombstone closes the cancel-before-start race for its id, but ids
+// that are never started would otherwise accumulate for the process
+// lifetime. Eviction drops the oldest reservation; a start racing past the
+// bound simply proceeds uncanceled.
+const maxReservedCancels = 1024
+
 type CancelKind = aipapi.CancelKind
 
 const (
@@ -214,6 +221,8 @@ type Coordinator struct {
 	sessionRevision        int64
 	sessionOperations      map[SessionBlockKey]*sessionReservation
 	lastSessionRefusal     time.Time
+	reservedCancels        int
+	reservedCancelOrder    []string
 }
 
 func NewCoordinator(cfg CoordinatorConfig) *Coordinator {
@@ -242,6 +251,7 @@ func (c *Coordinator) StartALeg(id string) *ALeg {
 func (c *Coordinator) startALegLocked(id string) *ALeg {
 	c.ensureALegsLocked()
 	if a := c.alegs[id]; a != nil {
+		c.consumeReservedCancelLocked(a)
 		return a
 	}
 	a := c.newALeg(id)
@@ -281,6 +291,7 @@ func (c *Coordinator) StartObservedALeg(id string, turn bool, facts LiveFacts) *
 
 func (c *Coordinator) startTurnALegLocked(id string) *ALeg {
 	if reserved := c.alegs[id]; reserved != nil && reserved.reservedCancel {
+		c.consumeReservedCancelLocked(reserved)
 		return reserved
 	}
 	a := c.newALeg(id)
@@ -317,6 +328,9 @@ func (c *Coordinator) CancelALeg(ctx context.Context, id string, cause CancelCau
 		a.cancelDone = make(chan struct{})
 		close(a.cancelDone)
 		c.alegs[id] = a
+		c.reservedCancels++
+		c.reservedCancelOrder = append(c.reservedCancelOrder, id)
+		c.evictReservedCancelsLocked()
 		c.mu.Unlock()
 		return nil
 	}
@@ -335,8 +349,41 @@ func (c *Coordinator) EndALeg(id string) {
 		return
 	}
 	c.mu.Lock()
+	if a := c.alegs[id]; a != nil && a.reservedCancel && !a.reserveConsumed {
+		c.reservedCancels--
+	}
 	delete(c.alegs, id)
 	c.mu.Unlock()
+}
+
+// consumeReservedCancelLocked marks a tombstone as started, so it no longer
+// counts against the reservation bound. Caller holds c.mu.
+func (c *Coordinator) consumeReservedCancelLocked(a *ALeg) {
+	if a != nil && a.reservedCancel && !a.reserveConsumed {
+		a.reserveConsumed = true
+		c.reservedCancels--
+	}
+}
+
+// evictReservedCancelsLocked drops oldest unconsumed tombstones until the
+// reservation count is within the bound. Caller holds c.mu.
+func (c *Coordinator) evictReservedCancelsLocked() {
+	for c.reservedCancels > maxReservedCancels && len(c.reservedCancelOrder) > 0 {
+		id := c.reservedCancelOrder[0]
+		c.reservedCancelOrder = c.reservedCancelOrder[1:]
+		if len(c.reservedCancelOrder) == 0 {
+			c.reservedCancelOrder = nil
+		}
+		a := c.alegs[id]
+		if a == nil || !a.reservedCancel || a.reserveConsumed {
+			continue
+		}
+		delete(c.alegs, id)
+		c.reservedCancels--
+		if a.operatorCancel != nil {
+			a.operatorCancel()
+		}
+	}
 }
 
 // endALegScope removes the ordinary ID mapping only while this scope still owns
@@ -348,6 +395,9 @@ func (c *Coordinator) endALegScope(a *ALeg) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.alegs[a.id] == a {
+		if a.reservedCancel && !a.reserveConsumed {
+			c.reservedCancels--
+		}
 		delete(c.alegs, a.id)
 	}
 }
@@ -365,10 +415,11 @@ type ALeg struct {
 // aLegLifecycle is the existing cancellation authority, shared by observation
 // handles that belong to the same ordinary A-leg.
 type aLegLifecycle struct {
-	id             string
-	coordinator    *Coordinator
-	turnScoped     bool
-	reservedCancel bool
+	id              string
+	coordinator     *Coordinator
+	turnScoped      bool
+	reservedCancel  bool
+	reserveConsumed bool
 
 	// operatorContext is immutable after construction and is canceled only by
 	// operator termination, never by ordinary client cancellation.

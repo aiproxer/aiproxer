@@ -36,10 +36,7 @@ func TestNewBackend_streamUsesGeminiDeveloperAPIV1beta(t *testing.T) {
 		HTTPClient: srv.Client(),
 	})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	stream, openErr := be.Open(t.Context(), call, cand)

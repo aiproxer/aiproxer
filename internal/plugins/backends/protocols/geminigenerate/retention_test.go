@@ -49,7 +49,7 @@ func TestSpilledPromptReleasedWhileGeminiStreamIsOpen(t *testing.T) {
 			defer srv.Close()
 			defer close(finish)
 			be := NewBackend(Config{BaseURL: srv.URL, APIKey: "test-key", HTTPClient: srv.Client()})
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			before := liveHeapBytes()

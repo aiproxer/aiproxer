@@ -11,18 +11,22 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
 )
 
+// orderedParamsCall is the item-authority fixture for the ordered
+// cache-breakpoint wire tests.
 func orderedParamsCall(t *testing.T) aipapi.Call {
 	t.Helper()
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{
 			aipapi.TextPart("instruction one"), aipapi.TextPart("instruction two"),
 		}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}},
 		},
 		Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
 	}
+	aipapi.SetMessageEnvelopes(call.Items[0:1], aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first")}}, aipapi.MessageOriginMessages)
+	aipapi.SetMessageEnvelopes(call.Items[1:2], aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}}, aipapi.MessageOriginMessages)
 	anchors := []aipapi.OrderedCacheAnchor{
 		orderedAnchorFor(t, "tool", 0, 0, aipapi.AutomaticCacheTTLDefault, "lookup"),
 		orderedAnchorFor(t, "system", 0, 0, aipapi.AutomaticCacheTTL5m, "instruction one"),
@@ -86,7 +90,12 @@ func TestParamsForCall_PreservesOrderedBreakpointPositionsAndTTLs(t *testing.T) 
 func TestParamsForCall_RefusesUnresolvedAnchorInsteadOfMovingMarker(t *testing.T) {
 	t.Parallel()
 	call := orderedParamsCall(t)
-	call.Messages[0].Parts[0] = aipapi.TextPart("changed by hook")
+	for i := range call.Items {
+		if call.Items[i].Kind == aipapi.ItemKindMessage && call.Items[i].Role == aipapi.RoleUser {
+			call.Items[i].Content[0].Text = "changed by hook"
+			break
+		}
+	}
 	if _, err := paramsForCallWithOrdered(&call, orderedParamsCandidate(), false, nil, true); err == nil {
 		t.Fatal("unresolved admitted anchor was silently dropped")
 	}

@@ -60,12 +60,12 @@ func TestPrepareConsumerPreservesIdenticalFragmentBacking(t *testing.T) {
 	first, _ := blobfixture.New(t, value)
 	second, _ := blobfixture.New(t, value)
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-			{Kind: aipapi.PartText, TextBlob: first},
-			{Kind: aipapi.PartText, TextBlob: second},
-			{Kind: aipapi.PartText, Text: value},
-		}}},
 		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, TextBlob: first},
+				{Kind: aipapi.ContentPartText, TextBlob: second},
+				{Kind: aipapi.ContentPartText, Text: value},
+			}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CustomOutputBlob: first}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CustomOutputBlob: second}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CustomOutput: json.RawMessage(value)}},
@@ -80,8 +80,8 @@ func TestPrepareConsumerPreservesIdenticalFragmentBacking(t *testing.T) {
 	if !reflect.DeepEqual(before, call) {
 		t.Fatal("no-op consumer appears to have mutated identical logical fragments")
 	}
-	if call.Messages[0].Parts[0].TextBlob != first || call.Messages[0].Parts[1].TextBlob != second ||
-		call.Items[0].ToolResult.CustomOutputBlob != first || call.Items[1].ToolResult.CustomOutputBlob != second {
+	if call.Items[0].Content[0].TextBlob != first || call.Items[0].Content[1].TextBlob != second ||
+		call.Items[1].ToolResult.CustomOutputBlob != first || call.Items[2].ToolResult.CustomOutputBlob != second {
 		t.Fatal("original backing handles were replaced")
 	}
 }
@@ -104,16 +104,16 @@ func debugLog(t *testing.T) (*slog.Logger, *bytes.Buffer) {
 func TestForConsumer_UnmarkedConsumerReceivesInlineAndReportsSpilledBytes(t *testing.T) {
 	const text = "payload-marker fixture"
 	blob, _ := blobfixture.New(t, text)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 	log, out := debugLog(t)
 	ready, err := blobread.ForConsumer(call, inlineConsumer{id: "inline-policy"}, false, blobread.MaterializeDiag{Log: log, Stage: "request_wide_shaping"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if part := ready.Messages[0].Parts[0]; part.Text != text || part.TextBlob != nil {
+	if part := ready.Items[0].Content[0]; part.Text != text || part.TextBlob != nil {
 		t.Fatalf("unmarked consumer did not receive inline content: %+v", part)
 	}
-	if call.Messages[0].Parts[0].TextBlob != blob || call.Messages[0].Parts[0].Text != "" {
+	if call.Items[0].Content[0].TextBlob != blob || call.Items[0].Content[0].Text != "" {
 		t.Fatal("consumer adaptation mutated the original call")
 	}
 	line := out.String()
@@ -129,13 +129,13 @@ func TestForConsumer_UnmarkedConsumerReceivesInlineAndReportsSpilledBytes(t *tes
 
 func TestForConsumer_MarkedConsumerKeepsSpillBackedCallWithoutDiagnostic(t *testing.T) {
 	blob, _ := blobfixture.New(t, "fixture")
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 	log, out := debugLog(t)
 	ready, err := blobread.ForConsumer(call, markedConsumer{id: "blob-aware"}, false, blobread.MaterializeDiag{Log: log, Stage: "request_wide_shaping"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if part := ready.Messages[0].Parts[0]; part.TextBlob != blob || part.Text != "" {
+	if part := ready.Items[0].Content[0]; part.TextBlob != blob || part.Text != "" {
 		t.Fatalf("marked consumer received inline content: %+v", part)
 	}
 	if out.Len() != 0 {
@@ -145,12 +145,12 @@ func TestForConsumer_MarkedConsumerKeepsSpillBackedCallWithoutDiagnostic(t *test
 
 func TestForConsumer_OutlivingConsumerMaterializesDespiteMarker(t *testing.T) {
 	blob, _ := blobfixture.New(t, "fixture")
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 	ready, err := blobread.ForConsumer(call, markedConsumer{id: "async"}, true, blobread.MaterializeDiag{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if part := ready.Messages[0].Parts[0]; part.Text != "fixture" || part.TextBlob != nil {
+	if part := ready.Items[0].Content[0]; part.Text != "fixture" || part.TextBlob != nil {
 		t.Fatalf("outliving consumer kept a spill handle: %+v", part)
 	}
 }
@@ -178,5 +178,42 @@ func TestPrepareConsumer_ReportsAllSpilledPayloadBytes(t *testing.T) {
 	}
 	if call.Items[0].Content[0].TextBlob != textBlob || call.Items[1].ToolResult.OutputBlob != outputBlob {
 		t.Fatal("original spill backing was not restored")
+	}
+}
+
+func TestMaterializeOrderedCallItemAuthorityMaterializesInstructionsAndItems(t *testing.T) {
+	instrBlob, _ := blobfixture.New(t, "instr")
+	itemBlob, _ := blobfixture.New(t, "item-text")
+	outputBlob, _ := blobfixture.New(t, `{"result":1}`)
+	customBlob, _ := blobfixture.New(t, `[1,2]`)
+	call := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: instrBlob}}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: itemBlob}}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c1", OutputBlob: outputBlob, RawOutput: true}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c2", CustomOutputBlob: customBlob}},
+		},
+	}
+	out, err := blobread.MaterializeOrderedCall(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part := out.Instructions[0].Parts[0]; part.Text != "instr" || part.TextBlob != nil {
+		t.Fatalf("instructions not materialized: %+v", part)
+	}
+	if part := out.Items[0].Content[0]; part.Text != "item-text" || part.TextBlob != nil {
+		t.Fatalf("ordered item text not materialized: %+v", part)
+	}
+	if result := out.Items[1].ToolResult; result.Output != `{"result":1}` || result.OutputBlob != nil || !result.RawOutput {
+		t.Fatalf("ordered raw output not materialized with RawOutput preserved: %+v", result)
+	}
+	if result := out.Items[2].ToolResult; string(result.CustomOutput) != `[1,2]` || result.CustomOutputBlob != nil {
+		t.Fatalf("ordered custom output not materialized: %+v", result)
+	}
+	if part := call.Items[0].Content[0]; part.TextBlob != itemBlob || part.Text != "" {
+		t.Fatalf("materialization mutated the input call: %+v", part)
+	}
+	if !out.HasItemAuthority() {
+		t.Fatalf("item authority changed: %+v", out)
 	}
 }

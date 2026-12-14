@@ -68,7 +68,8 @@ func HTTPStatus(ok bool, err error) (status int, retryAfter bool) {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return http.StatusServiceUnavailable, false
 		}
-		if errors.Is(err, ErrOverweight) {
+		if errors.Is(err, ErrOverweight) || errors.Is(err, ErrQueueFull) ||
+			errors.Is(err, ErrWaitTimeout) || errors.Is(err, ErrSaturated) {
 			return http.StatusTooManyRequests, true
 		}
 		if errors.Is(err, ErrInvalidWeight) {

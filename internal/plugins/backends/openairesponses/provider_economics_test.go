@@ -203,7 +203,7 @@ func TestSDKStreamProviderEvidence_BindsFinalAndLateCorrection(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"type":"response.completed","sequence_number":1,"response":`+nativeEconomicsResponseJSON+`}`), &union); err != nil {
 		t.Fatal(err)
 	}
-	s := &sdkStream{
+	s := &responsesStream{
 		pending:                stream.NewPendingEventQueue(0),
 		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
 	}

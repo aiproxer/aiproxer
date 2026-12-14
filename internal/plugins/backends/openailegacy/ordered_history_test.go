@@ -32,7 +32,7 @@ func TestOrderedChatDecodeExactArguments(t *testing.T) {
 				require.NoError(t, err)
 				call := decoded.Call
 				require.True(t, call.HasItemAuthority(), "Chat must emit Items directly")
-				require.Empty(t, call.Messages)
+				require.True(t, call.HasItemAuthority())
 				require.Len(t, call.Items, 1)
 				require.Equal(t, &aipapi.ToolCallItem{CallID: wantID, Name: "work", Arguments: arguments}, call.Items[0].ToolCall)
 				require.NoError(t, call.Validate())
@@ -105,7 +105,7 @@ func TestOrderedChatProjectedSourceIdentityKeepsOpaqueArguments(t *testing.T) {
 	target := aipapi.DefaultLegacyProjectionTarget(be.Caps, be.ReplaySupport)
 	adapted, err := aipapi.AdaptCallForCandidate(projected, target)
 	require.NoError(t, err)
-	require.NoError(t, cp.VerifyAdaptationPreservesProjection(projected, adapted, snap, evidence.Provenance))
+	require.NoError(t, cp.VerifyOrderedProjection(projected, snap, evidence.Provenance))
 	stream, err := be.Open(t.Context(), adapted, routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}})
 	require.NoError(t, err)
 	_, err = aipapi.Collect(t.Context(), stream)
@@ -159,20 +159,15 @@ func TestOrderedChatAcceptedHistoryAndExpansion(t *testing.T) {
 }
 
 func TestOrderedChatExcludedCallRemainsDispatchable(t *testing.T) {
-	legacy := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("q")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "x", ToolName: "work", Content: []byte("{}")}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "x", Content: []byte(`"answer"`)}}},
-	}}
 	decoded, err := frontend.DecodeChatRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","tool_calls":[{"id":"x","type":"function","function":{"name":"work","arguments":"{}"}}]},{"role":"tool","tool_call_id":"x","content":"answer"}]}`), frontend.DecodeOptions{RouteSelector: "openai-legacy:m"})
 	require.NoError(t, err)
-	id, err := cp.MessageIdentityOf(legacy.Messages[1])
+	id, err := cp.MessageIdentityOf(aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "x", ToolName: "work", Content: []byte("{}")}}})
 	require.NoError(t, err)
 	snap := cp.Snapshot{NeverBackend: []cp.Tag{{Identity: id}}}
 	for _, tc := range []struct {
 		name string
 		call aipapi.Call
-	}{{"legacy", legacy}, {"ordered", *decoded.Call}} {
+	}{{"ordered", *decoded.Call}} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := aipapi.CloneCall(tc.call)
 			projected, evidence, baseline, baselineErr, err := cp.ProjectWithFilteredBaseline(tc.call, snap)
@@ -189,7 +184,7 @@ func TestOrderedChatExcludedCallRemainsDispatchable(t *testing.T) {
 			}
 			final, _, err := cp.Reassert(adapted, snap, evidence.Provenance, baseline)
 			require.NoError(t, err)
-			require.NoError(t, cp.VerifyAdaptationPreservesProjection(projected, final, snap, evidence.Provenance))
+			require.NoError(t, cp.VerifyOrderedProjection(final, snap, evidence.Provenance))
 			stream, err := be.Open(t.Context(), final, routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}})
 			require.NoError(t, err)
 			_, err = aipapi.Collect(t.Context(), stream)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -336,6 +337,41 @@ func TestPlanNativeCandidate_UsesCurrentAdmissionAuthorityForMandatoryPolicy(t *
 	})
 	if !errors.Is(err, errNativeCandidateAdmission) {
 		t.Fatalf("strict admission error = %v, want errNativeCandidateAdmission", err)
+	}
+	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
+}
+
+func TestPlanNativeCandidate_OrderedCallerUnmutated(t *testing.T) {
+	t.Parallel()
+	bundle, opens, upstreamRequests := nativePlannerFixture(t)
+	be := bundle.execution.executor.Backends["be"]
+	be.Caps = aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems, aipapi.CapabilityTools)
+	bundle.execution.executor.Backends["be"] = be
+
+	orderedIn := NativePlanRequest{
+		Protocol: "openai",
+		Endpoint: "/v1/chat/completions",
+		Selector: "friendly",
+		Call: aipapi.Call{
+			ID:           "native-plan-ordered",
+			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be terse")}}},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
+				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "weather", Arguments: `{"city":"SF"}`}},
+				{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "weather", Output: "72F"}},
+			},
+		},
+	}
+	orderedBefore := aipapi.CloneCall(orderedIn.Call)
+	orderedPlan, err := bundle.planNativeCandidate(context.Background(), orderedIn)
+	if err != nil {
+		t.Fatalf("ordered plan: %v", err)
+	}
+	if orderedPlan.BackendID == "" || orderedPlan.Model == "" {
+		t.Fatalf("ordered plan must bind a candidate: %+v", orderedPlan)
+	}
+	if !reflect.DeepEqual(orderedIn.Call, orderedBefore) {
+		t.Fatalf("caller Call must stay unmutated: got %+v want %+v", orderedIn.Call, orderedBefore)
 	}
 	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
 }

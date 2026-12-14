@@ -17,7 +17,6 @@ func TestReassert_PreservesStructuralCause(t *testing.T) {
 	t.Parallel()
 
 	sys := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}
-	user := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user")}}
 	overlay := conversationview.SteeringOverlay{
 		OverlayID: "ov-structural-cause", Revision: 1, SlotOrdinal: 1, Active: true,
 		Message:             conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: "steering"},
@@ -28,7 +27,7 @@ func TestReassert_PreservesStructuralCause(t *testing.T) {
 		StateRevision: 1,
 		Steering:      []conversationprojection.Overlay{overlay.ToProjectionOverlay()},
 	}
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user}}
+	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "user"}}}}}
 	baseline, ev, err := conversationprojection.Project(clientCall, snap)
 	if err != nil {
 		t.Fatalf("Project baseline: %v", err)

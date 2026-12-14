@@ -20,9 +20,10 @@ func TestInvocationValidate_doesNotMutateInstructionsSlice(t *testing.T) {
 		BLegID:           "b-1",
 		CanonicalModelID: "model-1",
 		Instructions:     instructions,
-		Messages: []backendplugin.Message{
-			{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: new("hi")}}},
-		},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("hi")}},
+		}},
 	}
 	if err := inv.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)

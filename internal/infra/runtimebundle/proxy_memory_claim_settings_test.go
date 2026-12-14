@@ -23,6 +23,7 @@ import (
 // BackgroundClient fake. Billing seam doubles are inherited from the compiler
 // fixture; this test does not claim financial settlement certification.
 func TestProxyMemoryClaimSettingsFreezeBeforeDispatchAndNextClaimReadsTheChange(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	memoryPath := filepath.Join(t.TempDir(), "memory.db")
@@ -134,6 +135,7 @@ func TestProxyMemoryClaimSettingsFreezeBeforeDispatchAndNextClaimReadsTheChange(
 // Candidate recompilation exercises the production generation binding. It does
 // not publish/retire a generation or claim cross-node reload certification.
 func TestProxyMemoryClaimSettingsNewGenerationMasksRemovedLockedDefault(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	memoryPath := filepath.Join(t.TempDir(), "memory.db")
@@ -228,6 +230,7 @@ const proxyMemoryNarrowedInventory = `
 // target and effort, and that the same raw row with an unchanged inherited
 // target and a narrowed inventory is still refused before any provider open.
 func TestProxyMemoryClaimSettingsMasksRemovedDefaultOnTheDispatchPath(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	memoryPath := filepath.Join(t.TempDir(), "memory.db")

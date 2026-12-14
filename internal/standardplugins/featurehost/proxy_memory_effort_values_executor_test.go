@@ -40,10 +40,10 @@ type effortValuesConnectorService struct {
 
 func (s effortValuesConnectorService) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
 		ProtocolMinor: backendplugin.ProtocolMinorReasoningEffortValues,
 		PluginID:      "effort-executor-proof", Version: "v1",
-		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureReasoningEffortValues}},
+		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureReasoningEffortValues}},
 		Factories: []backendplugin.FactoryDescriptor{{Kind: "fake", StaticCapabilities: backendplugin.CapabilitySummary{Streaming: true, Reasoning: true}}},
 	}, nil
 }
@@ -188,8 +188,8 @@ func effortValuesExecutor(t *testing.T, strict bool) (*runtime.Executor, *effort
 	gs := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(
 		backendplugin.ProtocolOffer{
-			Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
-			Features:                []backendplugin.Feature{{Name: backendplugin.FeatureReasoningEffortValues}},
+			Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+			Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureReasoningEffortValues}},
 			DisableTransportRetries: true,
 		},
 		effortValuesConnectorService{instance: instance},
@@ -250,9 +250,7 @@ func effortValuesCall(selector, effort string) *aipapi.Call {
 	return &aipapi.Call{
 		Route:   aipapi.RouteIntent{Selector: selector},
 		Options: aipapi.GenerationOptions{ReasoningEffort: effort},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 }
 

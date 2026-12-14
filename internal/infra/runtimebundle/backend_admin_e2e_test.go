@@ -26,6 +26,7 @@ import (
 )
 
 func TestBackendAdmin_StockRoutingAndReload(t *testing.T) {
+	t.Parallel()
 	for _, durable := range []bool{false, true} {
 		t.Run(fmt.Sprintf("durable=%t", durable), func(t *testing.T) { testBackendAdminRouting(t, durable) })
 	}

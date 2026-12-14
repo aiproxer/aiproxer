@@ -25,18 +25,15 @@ func unrelatedNeverBackendTag() conversationprojection.Tag {
 	}
 }
 
-func emptyViewLegacyCall(blob *aipapi.ContentBlob) aipapi.Call {
+func emptyViewHistoryMessages(blob *aipapi.ContentBlob) []aipapi.Message {
 	userPart := aipapi.Part{Kind: aipapi.PartText, Text: "hello"}
 	if blob != nil {
 		userPart = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
 	}
-	return aipapi.Call{
-		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "directive")},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{userPart}},
-			textMessage(aipapi.RoleAssistant, "hi"),
-			textMessage(aipapi.RoleUser, "again"),
-		},
+	return []aipapi.Message{
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{userPart}},
+		textMessage(aipapi.RoleAssistant, "hi"),
+		textMessage(aipapi.RoleUser, "again"),
 	}
 }
 
@@ -70,8 +67,8 @@ func TestEmptyViewProjectionRendersLikeTheIdentityPath(t *testing.T) {
 		name string
 		call aipapi.Call
 	}{
-		{name: "legacy", call: emptyViewLegacyCall(nil)},
-		{name: "legacy spill", call: emptyViewLegacyCall(blob)},
+		{name: "enveloped-history", call: itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "directive")}, emptyViewHistoryMessages(nil)...)},
+		{name: "enveloped-history spill", call: itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "directive")}, emptyViewHistoryMessages(blob)...)},
 		{name: "item", call: emptyViewItemCall()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,24 +92,12 @@ func TestEmptyViewProjectionRendersLikeTheIdentityPath(t *testing.T) {
 			assert.Equal(t, hashed, filtered, "FilterNeverBackend must match the identity path")
 
 			// The renderer returns fresh region slices with the input element values.
-			switch {
-			case tc.call.HasItemAuthority():
-				require.NotNil(t, filtered.Items)
-				assert.Equal(t, tc.call.Items, filtered.Items)
-			default:
-				require.NotNil(t, filtered.Instructions)
-				require.NotNil(t, filtered.Messages)
-				assert.Equal(t, tc.call.Instructions, filtered.Instructions)
-				assert.Equal(t, tc.call.Messages, filtered.Messages)
-			}
+			require.NotNil(t, filtered.Items)
+			assert.Equal(t, tc.call.Items, filtered.Items)
 			// Assigning into the returned region must not reach the input slice.
-			if tc.call.HasItemAuthority() {
-				filtered.Items[0] = aipapi.Item{}
-				assert.Equal(t, "m1", tc.call.Items[0].ID)
-			} else {
-				filtered.Messages[0] = aipapi.Message{}
-				assert.Equal(t, aipapi.RoleUser, tc.call.Messages[0].Role)
-			}
+			wantID := tc.call.Items[0].ID
+			filtered.Items[0] = aipapi.Item{}
+			assert.Equal(t, wantID, tc.call.Items[0].ID)
 		})
 	}
 }
@@ -128,7 +113,6 @@ func TestEmptyViewProjectionPreservesEmptyRegionPresence(t *testing.T) {
 	assert.Empty(t, out.Items)
 	clone := aipapi.CloneCall(call)
 	assert.Equal(t, clone.Instructions, out.Instructions)
-	assert.Equal(t, clone.Messages, out.Messages)
 	assert.Equal(t, "resp-earlier", out.PreviousResponseID)
 }
 
@@ -143,26 +127,18 @@ func TestEmptyViewProjectionPreservesValidationFailures(t *testing.T) {
 		target error
 	}{
 		{
-			name: "legacy instruction role",
+			name: "instruction role",
 			call: aipapi.Call{
 				Instructions: []aipapi.Message{{Role: "", Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "x"}}}},
-				Messages:     []aipapi.Message{textMessage(aipapi.RoleUser, "ok")},
+				Items:        []aipapi.Item{textItem(aipapi.RoleUser, "m1", "ok")},
 			},
 			target: conversationprojection.ErrInvalidRole,
 		},
 		{
-			name: "legacy message role",
-			call: aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleUser, "ok"),
-				{Role: "", Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "x"}}},
-			}},
-			target: conversationprojection.ErrInvalidRole,
-		},
-		{
-			name: "legacy empty message",
-			call: aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleUser, "ok"),
-				{Role: aipapi.RoleAssistant},
+			name: "item empty message",
+			call: aipapi.Call{Items: []aipapi.Item{
+				textItem(aipapi.RoleUser, "m1", "ok"),
+				{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant},
 			}},
 			target: conversationprojection.ErrEmptyMessage,
 		},
@@ -222,7 +198,13 @@ func TestEmptyViewProjectionPreservesBlobErrors(t *testing.T) {
 			t.Parallel()
 			blob, err := aipapi.NewContentBlob(tc.source)
 			require.NoError(t, err)
-			call := emptyViewLegacyCall(blob)
+			first := textItem(aipapi.RoleUser, "m1", "hello")
+			first.Content[0].Text = ""
+			first.Content[0].TextBlob = blob
+			call := aipapi.Call{
+				Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "directive")},
+				Items:        []aipapi.Item{first, textItem(aipapi.RoleAssistant, "m2", "hi"), textItem(aipapi.RoleUser, "m3", "again")},
+			}
 			_, unhashedErr := conversationprojection.FilterNeverBackend(call, conversationprojection.Snapshot{})
 			_, hashedErr := conversationprojection.FilterNeverBackend(call, conversationprojection.Snapshot{
 				NeverBackend: []conversationprojection.Tag{unrelatedNeverBackendTag()},

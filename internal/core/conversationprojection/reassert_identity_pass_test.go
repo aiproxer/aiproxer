@@ -10,20 +10,21 @@ import (
 )
 
 // identityPassFixture is one conversation-view state a projection and reassertion
-// must resolve: a 100-message legacy history, 256 never_backend identities that
+// must resolve: a 100-message enveloped history, 256 never_backend identities that
 // match nothing (the steady state of a conversation view whose exclusions name
 // older content), and two active 4 KiB overlays - one stable prefix and one
 // anchored at the ingress tail.
 func identityPassFixture(tb testing.TB) (aipapi.Call, conversationprojection.Snapshot) {
 	tb.Helper()
-	var call aipapi.Call
+	var history []aipapi.Message
 	for i := range 100 {
 		role := aipapi.RoleUser
 		if i%2 == 1 {
 			role = aipapi.RoleAssistant
 		}
-		call.Messages = append(call.Messages, textMessage(role, fmt.Sprintf("history-%d", i)))
+		history = append(history, textMessage(role, fmt.Sprintf("history-%d", i)))
 	}
+	call := itemsCallFromMessages(nil, history...)
 	snap := conversationprojection.Snapshot{StateRevision: 1}
 	for i := range 256 {
 		snap.NeverBackend = append(snap.NeverBackend, conversationprojection.Tag{
@@ -91,8 +92,8 @@ func BenchmarkReassert_ProductionShape(b *testing.B) {
 		if err != nil {
 			b.Fatalf("reassert: %v", err)
 		}
-		if len(out.Instructions) != 1 || len(out.Messages) != 101 {
-			b.Fatalf("rebuilt trajectory %d instructions / %d messages, want 1 / 101", len(out.Instructions), len(out.Messages))
+		if len(out.Instructions) != 0 || len(out.Items) != 102 {
+			b.Fatalf("rebuilt trajectory %d instructions / %d items, want 0 / 102", len(out.Instructions), len(out.Items))
 		}
 	}
 }

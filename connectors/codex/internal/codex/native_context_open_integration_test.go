@@ -224,7 +224,7 @@ const (
 	timeMinute = 60 * 1e9
 )
 
-func nativeScenarioCall(session string, messages []aipapi.Message) aipapi.Call {
+func nativeScenarioCall(session string, items []aipapi.Item) aipapi.Call {
 	return aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: session},
 		Extensions: map[string]json.RawMessage{
@@ -232,27 +232,27 @@ func nativeScenarioCall(session string, messages []aipapi.Message) aipapi.Call {
 			// client hint; reasoning-preservation tests cover client spoof removal.
 			nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue),
 		},
-		Messages: messages,
+		Items: items,
 	}
 }
 
-func nativeText(role aipapi.Role, text string) aipapi.Message {
-	return aipapi.Message{Role: role, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}
+func nativeText(role aipapi.Role, text string) aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, Status: aipapi.ItemStatusCompleted, Role: role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
 }
 
-func nativeReasoningMessage(opaque string) aipapi.Message {
-	return aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-		Kind:      aipapi.PartReasoning,
+func nativeReasoningMessage(opaque string) aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{
+		Kind:      aipapi.ContentPartReasoning,
 		Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: []byte(opaque)},
 	}}}
 }
 
-func nativeActionMessages(reasoning string, live string) []aipapi.Message {
-	return []aipapi.Message{
+func nativeActionMessages(reasoning string, live string) []aipapi.Item {
+	return []aipapi.Item{
 		nativeText(aipapi.RoleUser, strings.Repeat("older context ", 72)),
 		nativeReasoningMessage(reasoning),
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{\"q\":\"fixed\"}"}`)}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Content: json.RawMessage(`{"value":"fixed-result"}`)}}},
+		{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: string(json.RawMessage(`{"q":"fixed"}`))}},
+		{Kind: aipapi.ItemKindToolResult, Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Output: string(json.RawMessage(`{"value":"fixed-result"}`)), RawOutput: true}},
 		nativeReasoningMessage(`{"type":"reasoning","id":"reasoning-2","summary":[],"encrypted_content":"post-action-reasoning","status":"completed"}`),
 		nativeText(aipapi.RoleUser, live),
 	}
@@ -307,7 +307,7 @@ func runNativeOpenScenario(t *testing.T, transport string) {
 	}
 	t.Cleanup(func() { _ = engine.Close() })
 	model := "gpt-5.3-codex-spark"
-	first := nativeScenarioCall("session-open", []aipapi.Message{nativeText(aipapi.RoleUser, "first request")})
+	first := nativeScenarioCall("session-open", []aipapi.Item{nativeText(aipapi.RoleUser, "first request")})
 	firstEvents := collectNativeEvents(t, engine, first, model)
 	assertNormalReasoning(t, firstEvents)
 	second := nativeScenarioCall("session-open", nativeActionMessages(`{"type":"reasoning","id":"reasoning-1","summary":[],"encrypted_content":"normal-reasoning","status":"completed"}`, "LIVE_TAIL_SECOND"))
@@ -368,7 +368,7 @@ func TestNativeContextConnectorOpen_DisabledHasZeroExtraRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = engine.Close() }()
-	call := nativeScenarioCall("disabled-session", []aipapi.Message{nativeText(aipapi.RoleUser, "disabled")})
+	call := nativeScenarioCall("disabled-session", []aipapi.Item{nativeText(aipapi.RoleUser, "disabled")})
 	_ = collectNativeEvents(t, engine, call, "gpt-5.3-codex-spark")
 	if got := len(emu.recordsSnapshot()); got != 1 {
 		t.Fatalf("disabled request count=%d, want 1", got)
@@ -397,7 +397,7 @@ func TestNativeContextConnectorOpen_ManagedAccountRotationNoLeakage(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = engine.Close() }()
-	call := nativeScenarioCall("managed-session", []aipapi.Message{
+	call := nativeScenarioCall("managed-session", []aipapi.Item{
 		nativeText(aipapi.RoleUser, strings.Repeat("managed older context ", 12)),
 		nativeText(aipapi.RoleUser, "managed live"),
 	})

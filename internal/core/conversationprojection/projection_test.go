@@ -34,6 +34,190 @@ func textItem(role aipapi.Role, id, text string) aipapi.Item {
 	}
 }
 
+// itemsCallFromMessages builds the item-authority equivalent of a legacy
+// message fixture, mirroring the expansion entry normalization performs:
+// assistant PartJSON parts become tool-call items, PartToolResult parts
+// split into tool-result items (raw, blob, and custom outputs preserved),
+// and every other part becomes a content part. Each source message's
+// expansion is envelope-stamped from the original message, so
+// message-domain identities and anchors keep matching what entry
+// normalization produced, and expansions whose tool results lack a unique
+// preceding call are marked ToolCorrelationUnavailable, exactly as
+// normalization marks them.
+func itemsCallFromMessages(instructions []aipapi.Message, msgs ...aipapi.Message) aipapi.Call {
+	items := itemsFromMessages(msgs)
+	if items == nil {
+		items = []aipapi.Item{}
+	}
+	return aipapi.Call{Instructions: instructions, Items: items}
+}
+
+func itemsFromMessages(msgs []aipapi.Message) []aipapi.Item {
+	var items []aipapi.Item
+	seq := 0
+	nextID := func(prefix string) string {
+		id := fmt.Sprintf("%s-%d", prefix, seq)
+		seq++
+		return id
+	}
+	seenCalls := make(map[string]int)
+	appendToolResult := func(p aipapi.Part) bool {
+		result := &aipapi.ToolResultItem{CallID: p.ToolCallID, Name: p.ToolName}
+		if p.CustomTool {
+			result.CustomOutput = append(json.RawMessage(nil), p.Content...)
+			result.CustomOutputBlob = p.ContentBlob
+			result.ProviderItemID = p.ProviderToolItemID
+		} else if p.TextLen() > 0 {
+			result.Output, result.OutputBlob = p.Text, p.TextBlob
+		} else if p.ContentBlob != nil {
+			result.OutputBlob = p.ContentBlob
+			result.RawOutput = true
+		} else {
+			result.Output = string(p.Content)
+			result.RawOutput = p.Content != nil
+		}
+		items = append(items, aipapi.Item{
+			Kind: aipapi.ItemKindToolResult, ID: nextID("tool-result"),
+			Status: aipapi.ItemStatusCompleted, ToolResult: result,
+		})
+		return seenCalls[result.CallID] != 1
+	}
+	appendMessageItem := func(role aipapi.Role, parts []aipapi.Part) {
+		items = append(items, aipapi.Item{
+			Kind:    aipapi.ItemKindMessage,
+			ID:      nextID("msg"),
+			Status:  aipapi.ItemStatusCompleted,
+			Role:    role,
+			Content: itemsPartsToContentParts(parts),
+		})
+	}
+	appendSplitMessage := func(role aipapi.Role, parts []aipapi.Part) bool {
+		var unavailable bool
+		var msgParts []aipapi.Part
+		flush := func() {
+			if len(msgParts) == 0 {
+				return
+			}
+			appendMessageItem(role, msgParts)
+			msgParts = nil
+		}
+		for _, p := range parts {
+			if p.Kind != aipapi.PartToolResult {
+				msgParts = append(msgParts, p)
+				continue
+			}
+			flush()
+			unavailable = appendToolResult(p) || unavailable
+		}
+		flush()
+		return unavailable
+	}
+	for _, msg := range msgs {
+		start := len(items)
+		groupUnavailable := false
+		switch msg.Role {
+		case aipapi.RoleTool:
+			for _, p := range msg.Parts {
+				if p.Kind == aipapi.PartToolResult {
+					groupUnavailable = appendToolResult(p) || groupUnavailable
+				}
+			}
+		case aipapi.RoleUser:
+			groupUnavailable = appendSplitMessage(msg.Role, msg.Parts) || groupUnavailable
+		case aipapi.RoleAssistant:
+			var msgParts []aipapi.Part
+			flush := func() {
+				if len(msgParts) == 0 {
+					return
+				}
+				appendMessageItem(aipapi.RoleAssistant, msgParts)
+				msgParts = nil
+			}
+			for _, p := range msg.Parts {
+				switch p.Kind {
+				case aipapi.PartJSON:
+					flush()
+					arguments := string(p.Content)
+					var customArgumentJSON string
+					if p.CustomTool {
+						var decoded string
+						_ = json.Unmarshal(p.Content, &decoded)
+						arguments = decoded
+						customArgumentJSON = string(p.Content)
+					}
+					items = append(items, aipapi.Item{
+						Kind:   aipapi.ItemKindToolCall,
+						ID:     nextID("tool-call"),
+						Status: aipapi.ItemStatusCompleted,
+						ToolCall: &aipapi.ToolCallItem{
+							CallID:             p.ToolCallID,
+							Name:               p.ToolName,
+							Arguments:          arguments,
+							CustomArgumentJSON: customArgumentJSON,
+							CustomTool:         p.CustomTool,
+							ProviderItemID:     p.ProviderToolItemID,
+						},
+					})
+					if seenCalls[p.ToolCallID] != 0 {
+						groupUnavailable = true
+					}
+					seenCalls[p.ToolCallID]++
+				case aipapi.PartToolResult:
+					flush()
+					groupUnavailable = appendToolResult(p) || groupUnavailable
+				default:
+					msgParts = append(msgParts, p)
+				}
+			}
+			flush()
+		default:
+			groupUnavailable = appendSplitMessage(msg.Role, msg.Parts) || groupUnavailable
+		}
+		aipapi.SetMessageEnvelopes(items[start:], msg, aipapi.MessageOriginMessages)
+		if groupUnavailable {
+			for j := start; j < len(items); j++ {
+				items[j].MessageEnvelope.ToolCorrelationUnavailable = true
+			}
+		}
+	}
+	return items
+}
+
+func itemsPartsToContentParts(parts []aipapi.Part) []aipapi.ContentPart {
+	out := make([]aipapi.ContentPart, 0, len(parts))
+	for _, p := range parts {
+		switch p.Kind {
+		case aipapi.PartText:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text, TextBlob: p.TextBlob})
+		case aipapi.PartRefusal:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, Refusal: p.Text, RefusalBlob: p.TextBlob, ChatRefusalContent: p.ChatRefusalContent})
+		case aipapi.PartImageRef:
+			var ann *aipapi.AnnotationPart
+			if len(p.Content) > 0 {
+				ann = &aipapi.AnnotationPart{Type: "image_detail", Data: p.Content}
+			}
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: p.ImageRef, ImageMIME: p.ImageMIME, Annotation: ann})
+		case aipapi.PartFileRef:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: p.FileRef, FileMIME: p.FileMIME, FileName: p.FileName})
+		case aipapi.PartReasoning:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: p.Reasoning})
+		case aipapi.PartToolResult:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartToolResult, Text: p.Text, TextBlob: p.TextBlob})
+		case aipapi.PartJSON:
+			var ann *aipapi.AnnotationPart
+			if len(p.Content) > 0 {
+				ann = &aipapi.AnnotationPart{Type: "json_content", Data: p.Content}
+			}
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(p.Content), Annotation: ann})
+		default:
+			if p.Text != "" {
+				out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text})
+			}
+		}
+	}
+	return out
+}
+
 func snapshotWithTagsAndOverlays(tags []conversationprojection.Tag, overlays []conversationprojection.Overlay) conversationprojection.Snapshot {
 	return conversationprojection.Snapshot{
 		StateRevision: 1,
@@ -59,27 +243,14 @@ func mustIdentityForItem(t *testing.T, item aipapi.Item) conversationprojection.
 // normalized trajectory for cache tests: ordered message texts
 func normalizedTrajectory(call aipapi.Call) []string {
 	var out []string
-	if call.HasItemAuthority() {
-		for _, it := range call.Items {
-			if it.Kind != aipapi.ItemKindMessage {
-				continue
-			}
-			if len(it.Content) > 0 {
-				out = append(out, string(it.Role)+":"+it.Content[0].Text)
-			} else {
-				out = append(out, string(it.Role)+":")
-			}
+	for _, it := range call.Items {
+		if it.Kind != aipapi.ItemKindMessage {
+			continue
 		}
-	} else {
-		for _, m := range call.Instructions {
-			if len(m.Parts) > 0 {
-				out = append(out, string(m.Role)+":"+m.Parts[0].Text)
-			}
-		}
-		for _, m := range call.Messages {
-			if len(m.Parts) > 0 {
-				out = append(out, string(m.Role)+":"+m.Parts[0].Text)
-			}
+		if len(it.Content) > 0 {
+			out = append(out, string(it.Role)+":"+it.Content[0].Text)
+		} else {
+			out = append(out, string(it.Role)+":")
 		}
 	}
 	return out
@@ -89,9 +260,9 @@ func normalizedTrajectory(call aipapi.Call) []string {
 // RED tests pinning projector surface – these must fail until projection.go
 // ---------------------------------------------------------------------------
 
-func TestProject_ExclusionFirst_Legacy(t *testing.T) {
+func TestProject_ExclusionFirst_Enveloped(t *testing.T) {
 	t.Parallel()
-	// Legacy call: Instructions + Messages, one message tagged never_backend must be removed.
+	// Enveloped call: Instructions + items, one message tagged never_backend must be removed.
 	msgSys := textMessage(aipapi.RoleSystem, "system prompt")
 	msgUser1 := textMessage(aipapi.RoleUser, "hello")
 	msgLocal := textMessage(aipapi.RoleAssistant, "local notice")
@@ -102,22 +273,16 @@ func TestProject_ExclusionFirst_Legacy(t *testing.T) {
 		[]conversationprojection.Tag{{Identity: idLocal, Reason: "test_reason"}},
 		nil,
 	)
-	call := aipapi.Call{
-		Instructions: []aipapi.Message{msgSys},
-		Messages:     []aipapi.Message{msgUser1, msgLocal, msgUser2},
-	}
+	call := itemsCallFromMessages([]aipapi.Message{msgSys}, msgUser1, msgLocal, msgUser2)
 	projected, evidence, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	require.NotNil(t, evidence)
-	// local notice must be absent
-	for _, m := range projected.Messages {
-		id, _ := conversationprojection.MessageIdentityOf(m)
-		assert.NotEqual(t, idLocal, id, "never_backend message must be excluded")
+	for _, text := range probeItemTexts(projected) {
+		assert.NotEqual(t, "item:local notice", text, "never_backend message must be excluded")
 	}
-	assert.Equal(t, 2, len(projected.Messages), "only 2 user messages should remain plus instructions")
+	assert.Equal(t, 2, len(projected.Items), "only 2 user messages should remain plus instructions")
 	assert.Equal(t, 1, evidence.FilteredCount)
-	// original call must be unchanged
-	assert.Len(t, call.Messages, 3)
+	assert.Len(t, call.Items, 3)
 }
 
 func TestProject_DecodedItemInstructionEnvelopeHonorsNeverBackend(t *testing.T) {
@@ -144,10 +309,7 @@ func TestProject_DecodedItemInstructionEnvelopeHonorsNeverBackend(t *testing.T) 
 		name string
 		call aipapi.Call
 	}{
-		{"legacy control", aipapi.Call{
-			Instructions: decoded.Call.Instructions,
-			Messages:     []aipapi.Message{textMessage(aipapi.RoleUser, "hello")},
-		}},
+		{"enveloped control", itemsCallFromMessages(decoded.Call.Instructions, textMessage(aipapi.RoleUser, "hello"))},
 		{"decoded item authority", *decoded.Call},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,11 +317,7 @@ func TestProject_DecodedItemInstructionEnvelopeHonorsNeverBackend(t *testing.T) 
 			assertView := func(t *testing.T, projected aipapi.Call) {
 				t.Helper()
 				require.Equal(t, permitted, projected.Instructions, "exclude only forbidden instructions, retaining permitted order and bytes")
-				if tc.call.HasItemAuthority() {
-					require.Equal(t, tc.call.Items, projected.Items, "ordinary history must retain its exact order and bytes")
-				} else {
-					require.Equal(t, tc.call.Messages, projected.Messages)
-				}
+				require.Equal(t, tc.call.Items, projected.Items, "ordinary history must retain its exact order and bytes")
 				require.Equal(t, source, tc.call, "projection must not mutate its source")
 			}
 			t.Run("project", func(t *testing.T) {
@@ -183,8 +341,8 @@ func TestProject_DecodedItemInstructionEnvelopeHonorsNeverBackend(t *testing.T) 
 				require.NoError(t, err)
 				assertView(t, projected)
 			})
-			t.Run("adaptation rejects reintroduced instruction", func(t *testing.T) {
-				require.ErrorIs(t, conversationprojection.VerifyAdaptationPreservesProjection(tc.call, tc.call, snap, nil), conversationprojection.ErrProjectionFailed)
+			t.Run("ordered verification rejects reintroduced instruction", func(t *testing.T) {
+				require.ErrorIs(t, conversationprojection.VerifyOrderedProjection(tc.call, snap, nil), conversationprojection.ErrProjectionFailed)
 			})
 		})
 	}
@@ -259,20 +417,16 @@ func TestProject_InjectionSecond_ExclusionBeforeInjection(t *testing.T) {
 		AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 	}
 	snap := snapshotWithTagsAndOverlays([]conversationprojection.Tag{{Identity: idLocal}}, []conversationprojection.Overlay{overlay})
-	call := aipapi.Call{
-		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-		Messages:     []aipapi.Message{localMsg, textMessage(aipapi.RoleUser, "next")},
-	}
+	call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, localMsg, textMessage(aipapi.RoleUser, "next"))
 	projected, evidence, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	assert.Equal(t, 1, evidence.FilteredCount)
 	assert.Equal(t, 1, evidence.InjectedCount)
-	// Instructions should contain injected steering despite text duplication being filtered earlier.
-	require.Len(t, projected.Instructions, 2)
-	assert.Equal(t, "duplicate text", projected.Instructions[1].Parts[0].Text)
+	require.Len(t, projected.Items, 2)
+	assert.Equal(t, "duplicate text", projected.Items[0].Content[0].Text)
 }
 
-func TestProject_StablePrefix_Legacy(t *testing.T) {
+func TestProject_StablePrefix_Enveloped(t *testing.T) {
 	t.Parallel()
 	sys := textMessage(aipapi.RoleSystem, "system prompt")
 	user := textMessage(aipapi.RoleUser, "user turn")
@@ -296,18 +450,10 @@ func TestProject_StablePrefix_Legacy(t *testing.T) {
 	}
 	// Provide overlays out of order; projector must sort by SlotOrdinal.
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay1, overlay2})
-	call := aipapi.Call{
-		Instructions: []aipapi.Message{sys},
-		Messages:     []aipapi.Message{user},
-	}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, user)
 	projected, _, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
-	require.Len(t, projected.Instructions, 3)
-	// Order must be by SlotOrdinal ascending: ov2 (slot 1) then ov1 (slot 2)
-	assert.Equal(t, "steering A", projected.Instructions[1].Parts[0].Text)
-	assert.Equal(t, "steering B", projected.Instructions[2].Parts[0].Text)
-	// Original Instructions order preserved: sys first.
-	assert.Equal(t, "system prompt", projected.Instructions[0].Parts[0].Text)
+	require.Equal(t, []string{"instr:system prompt", "item:steering A", "item:steering B", "item:user turn"}, probeItemTexts(projected))
 }
 
 func TestProject_StablePrefix_ItemAuthority(t *testing.T) {
@@ -337,7 +483,7 @@ func TestProject_StablePrefix_ItemAuthority(t *testing.T) {
 	assert.Equal(t, "hello", projected.Items[3].Content[0].Text)
 }
 
-func TestProject_FixedAnchor_ItemAndLegacy(t *testing.T) {
+func TestProject_FixedAnchor_ItemAndEnvelope(t *testing.T) {
 	t.Parallel()
 	t.Run("item anchor", func(t *testing.T) {
 		t.Parallel()
@@ -366,7 +512,7 @@ func TestProject_FixedAnchor_ItemAndLegacy(t *testing.T) {
 		assert.Equal(t, "assistant reply", projected.Items[2].Content[0].Text)
 		assert.Equal(t, "second user", projected.Items[3].Content[0].Text)
 	})
-	t.Run("legacy anchor", func(t *testing.T) {
+	t.Run("enveloped anchor", func(t *testing.T) {
 		t.Parallel()
 		sys := textMessage(aipapi.RoleSystem, "sys")
 		u1 := textMessage(aipapi.RoleUser, "first user")
@@ -384,17 +530,14 @@ func TestProject_FixedAnchor_ItemAndLegacy(t *testing.T) {
 			AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
 		}
 		snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{sys},
-			Messages:     []aipapi.Message{u1, a1, u2},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{sys}, u1, a1, u2)
 		projected, _, err := conversationprojection.Project(call, snap)
 		require.NoError(t, err)
-		require.Len(t, projected.Messages, 4)
-		assert.Equal(t, "first user", projected.Messages[0].Parts[0].Text)
-		assert.Equal(t, "fixed steering", projected.Messages[1].Parts[0].Text)
-		assert.Equal(t, "assistant reply", projected.Messages[2].Parts[0].Text)
-		assert.Equal(t, "second user", projected.Messages[3].Parts[0].Text)
+		require.Len(t, projected.Items, 4)
+		assert.Equal(t, "first user", projected.Items[0].Content[0].Text)
+		assert.Equal(t, "fixed steering", projected.Items[1].Content[0].Text)
+		assert.Equal(t, "assistant reply", projected.Items[2].Content[0].Text)
+		assert.Equal(t, "second user", projected.Items[3].Content[0].Text)
 	})
 }
 
@@ -416,20 +559,16 @@ func TestProject_AnchorMissing_FallbackAndFailClosed(t *testing.T) {
 			AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 		}
 		snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{u1},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, u1)
 		projected, evidence, err := conversationprojection.Project(call, snap)
 		require.NoError(t, err)
 		require.NotNil(t, evidence)
 		assert.Len(t, evidence.Fallbacks, 1)
 		assert.Equal(t, "ov-missing", evidence.Fallbacks[0].OverlayID)
-		// Fallback steering must be in stable prefix (Instructions) not appended to tail
-		require.Len(t, projected.Instructions, 2)
-		assert.Equal(t, "fallback steering", projected.Instructions[1].Parts[0].Text)
-		// Messages unchanged (no tail injection)
-		require.Len(t, projected.Messages, 1)
+		require.Len(t, projected.Instructions, 1)
+		require.Len(t, projected.Items, 2)
+		assert.Equal(t, "fallback steering", projected.Items[0].Content[0].Text)
+		assert.Equal(t, "hello", projected.Items[1].Content[0].Text)
 	})
 	t.Run("fail_closed", func(t *testing.T) {
 		t.Parallel()
@@ -446,10 +585,7 @@ func TestProject_AnchorMissing_FallbackAndFailClosed(t *testing.T) {
 			AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
 		}
 		snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{u1},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, u1)
 		_, _, err := conversationprojection.Project(call, snap)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, conversationprojection.ErrAnchorMissing)
@@ -472,13 +608,10 @@ func TestProject_MultipleOverlays_SlotOrderDeterminism(t *testing.T) {
 		{OverlayID: "ov2", Revision: 1, SlotOrdinal: 2, Active: true, Message: conversationprojection.OverlayMessage{Role: aipapi.RoleSystem, Text: "B"}, Placement: conversationprojection.Placement{Kind: conversationprojection.PlacementStablePrefix}, AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback},
 	}
 	snap := snapshotWithTagsAndOverlays(nil, overlays)
-	call := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user}}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, user)
 	projected, _, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
-	require.Len(t, projected.Instructions, 4)
-	assert.Equal(t, "A", projected.Instructions[1].Parts[0].Text)
-	assert.Equal(t, "B", projected.Instructions[2].Parts[0].Text)
-	assert.Equal(t, "C", projected.Instructions[3].Parts[0].Text)
+	require.Equal(t, []string{"instr:sys", "item:A", "item:B", "item:C", "item:user"}, probeItemTexts(projected))
 
 	// Same for fixed anchor: multiple overlays at same anchor ordered by SlotOrdinal
 	t.Run("fixed_anchor same anchor slot order", func(t *testing.T) {
@@ -520,7 +653,7 @@ func TestProject_ExactOnceSteering(t *testing.T) {
 		AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 	}
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-	call := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user}}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, user)
 	projected, _, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	// Count steering text occurrences – must be exactly once
@@ -532,9 +665,9 @@ func TestProject_ExactOnceSteering(t *testing.T) {
 			}
 		}
 	}
-	for _, m := range projected.Messages {
-		for _, p := range m.Parts {
-			if p.Text == "steering" {
+	for _, it := range projected.Items {
+		for _, part := range it.Content {
+			if part.Text == "steering" {
 				count++
 			}
 		}
@@ -569,7 +702,7 @@ func TestProject_Validation(t *testing.T) {
 	sys := textMessage(aipapi.RoleSystem, "sys")
 	user := textMessage(aipapi.RoleUser, "hello")
 	snap := snapshotWithTagsAndOverlays(nil, nil)
-	call := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user}}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, user)
 	projected, _, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	require.NoError(t, projected.Validate())
@@ -600,19 +733,19 @@ func TestProject_CachePrefixThreeTurns(t *testing.T) {
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
 
 	// Turn N: sys, u1 + steering fixed after u1
-	callN := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}
+	callN := itemsCallFromMessages([]aipapi.Message{sys}, u1)
 	projN, _, err := conversationprojection.Project(callN, snap)
 	require.NoError(t, err)
 	trajN := normalizedTrajectory(projN)
 
 	// Turn N+1: sys, u1, steering, a1, u2  (client replay appends a1 and u2)
-	callN1 := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2}}
+	callN1 := itemsCallFromMessages([]aipapi.Message{sys}, u1, a1, u2)
 	projN1, _, err := conversationprojection.Project(callN1, snap)
 	require.NoError(t, err)
 	trajN1 := normalizedTrajectory(projN1)
 
 	// Turn N+2: sys, u1, steering, a1, u2, a2, u3
-	callN2 := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2, a2, u3}}
+	callN2 := itemsCallFromMessages([]aipapi.Message{sys}, u1, a1, u2, a2, u3)
 	projN2, _, err := conversationprojection.Project(callN2, snap)
 	require.NoError(t, err)
 	trajN2 := normalizedTrajectory(projN2)
@@ -630,7 +763,7 @@ func TestProject_CachePrefixThreeTurns(t *testing.T) {
 	// Also ensure steering never follows moving tail: position of STEERING in each trajectory is stable (index 2)
 	for _, traj := range [][]string{trajN, trajN1, trajN2} {
 		idx := indexOf(traj, "system:STEERING")
-		assert.Equal(t, 2, idx, "stable steering position must not move with tail; traj=%v", traj)
+		assert.Equal(t, 1, idx, "stable steering position must not move with tail; traj=%v", traj)
 	}
 }
 
@@ -662,10 +795,7 @@ func TestResolveAfterIngressTailAnchor_Rejections(t *testing.T) {
 		u1 := textMessage(aipapi.RoleUser, "hello")
 		id := mustIdentityForMsg(t, u1)
 		snap := snapshotWithTagsAndOverlays([]conversationprojection.Tag{{Identity: id}}, nil)
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{u1},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, u1)
 		_, err := conversationprojection.ResolveAfterIngressTailAnchor(call, snap)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, conversationprojection.ErrTerminalUserNotFound)
@@ -673,10 +803,7 @@ func TestResolveAfterIngressTailAnchor_Rejections(t *testing.T) {
 	t.Run("rejects absent terminal user", func(t *testing.T) {
 		t.Parallel()
 		// Call with no user message at all
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{textMessage(aipapi.RoleAssistant, "assistant only")},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, textMessage(aipapi.RoleAssistant, "assistant only"))
 		snap := snapshotWithTagsAndOverlays(nil, nil)
 		_, err := conversationprojection.ResolveAfterIngressTailAnchor(call, snap)
 		require.Error(t, err)
@@ -685,10 +812,7 @@ func TestResolveAfterIngressTailAnchor_Rejections(t *testing.T) {
 		t.Parallel()
 		u1 := textMessage(aipapi.RoleUser, "user")
 		a1 := textMessage(aipapi.RoleAssistant, "assistant at tail")
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{u1, a1},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, u1, a1)
 		snap := snapshotWithTagsAndOverlays(nil, nil)
 		_, err := conversationprojection.ResolveAfterIngressTailAnchor(call, snap)
 		require.Error(t, err)
@@ -697,10 +821,7 @@ func TestResolveAfterIngressTailAnchor_Rejections(t *testing.T) {
 		t.Parallel()
 		u1 := textMessage(aipapi.RoleUser, "first")
 		u2 := textMessage(aipapi.RoleUser, "second")
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{u1, u2},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, u1, u2)
 		snap := snapshotWithTagsAndOverlays(nil, nil)
 		anchor, err := conversationprojection.ResolveAfterIngressTailAnchor(call, snap)
 		require.NoError(t, err)
@@ -711,10 +832,7 @@ func TestResolveAfterIngressTailAnchor_Rejections(t *testing.T) {
 		t.Run("duplicate identical", func(t *testing.T) {
 			t.Parallel()
 			dup := textMessage(aipapi.RoleUser, "dup")
-			callDup := aipapi.Call{
-				Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-				Messages:     []aipapi.Message{dup, dup},
-			}
+			callDup := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, dup, dup)
 			anch, err := conversationprojection.ResolveAfterIngressTailAnchor(callDup, snap)
 			require.NoError(t, err)
 			assert.Equal(t, uint32(2), anch.Occurrence)
@@ -750,10 +868,7 @@ func TestProject_AfterIngressTail_RejectsNonForwardableAnchor(t *testing.T) {
 	// Snapshot marks anchor's identity as never_backend – so anchor disappears from forwardable trajectory
 	snap := snapshotWithTagsAndOverlays([]conversationprojection.Tag{{Identity: id}}, []conversationprojection.Overlay{overlay})
 	// Call originally had u1 but after exclusion it disappears, so anchor cannot be resolved
-	call := aipapi.Call{
-		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-		Messages:     []aipapi.Message{u1, textMessage(aipapi.RoleUser, "next")},
-	}
+	call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, u1, textMessage(aipapi.RoleUser, "next"))
 	_, _, err := conversationprojection.Project(call, snap)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, conversationprojection.ErrAnchorMissing)
@@ -775,10 +890,7 @@ func TestProject_DoesNotLeakPlaintextInErrors(t *testing.T) {
 		AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
 	}
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-	call := aipapi.Call{
-		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-		Messages:     []aipapi.Message{textMessage(aipapi.RoleUser, "hello")},
-	}
+	call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, textMessage(aipapi.RoleUser, "hello"))
 	_, _, err := conversationprojection.Project(call, snap)
 	require.Error(t, err)
 	assert.False(t, strings.Contains(err.Error(), "SUPER_SECRET_STEERING_PAYLOAD"))
@@ -791,7 +903,7 @@ func TestProject_Deterministic_NonForwardableAnchorRejection(t *testing.T) {
 	// We use ResolveAfterIngressTailAnchor to validate.
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-		Messages:     []aipapi.Message{}, // no messages at all
+		Items:        []aipapi.Item{}, // no items at all
 	}
 	snap := snapshotWithTagsAndOverlays(nil, nil)
 	_, err := conversationprojection.ResolveAfterIngressTailAnchor(call, snap)
@@ -802,17 +914,14 @@ func TestProject_Deterministic_NonForwardableAnchorRejection(t *testing.T) {
 
 func TestResolveAfterIngressTailAnchor_ExcludedTerminalUserRejectsNoFallback(t *testing.T) {
 	t.Parallel()
-	t.Run("legacy excluded terminal user rejects never falls back to previous user", func(t *testing.T) {
+	t.Run("enveloped excluded terminal user rejects never falls back to previous user", func(t *testing.T) {
 		t.Parallel()
 		u1 := textMessage(aipapi.RoleUser, "first user")
 		u2 := textMessage(aipapi.RoleUser, "second excluded")
 		id2 := mustIdentityForMsg(t, u2)
 		// Tag terminal u2 as never_backend.
 		snap := snapshotWithTagsAndOverlays([]conversationprojection.Tag{{Identity: id2, Reason: "test_reason"}}, nil)
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{u1, u2},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, u1, u2)
 		_, err := conversationprojection.ResolveAfterIngressTailAnchor(call, snap)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, conversationprojection.ErrTerminalUserNotFound)
@@ -849,7 +958,7 @@ func TestResolveAfterIngressTailAnchor_ExcludedTerminalUserRejectsNoFallback(t *
 		assert.Equal(t, id2, anchor.Identity)
 		assert.Equal(t, uint32(1), anchor.Occurrence)
 	})
-	t.Run("legacy excluded terminal with duplicate occurrence does not fall back to earlier duplicate", func(t *testing.T) {
+	t.Run("enveloped excluded terminal with duplicate occurrence does not fall back to earlier duplicate", func(t *testing.T) {
 		t.Parallel()
 		dupText := "duplicate text"
 		d1 := textMessage(aipapi.RoleUser, dupText)
@@ -860,10 +969,7 @@ func TestResolveAfterIngressTailAnchor_ExcludedTerminalUserRejectsNoFallback(t *
 		snap := snapshotWithTagsAndOverlays([]conversationprojection.Tag{{Identity: idDup, Reason: "test_reason"}}, nil)
 		// Note: tagging by identity will mark both duplicates as never_backend in exclusion set (since identity same),
 		// but spec says we check terminal identity – it is excluded, so reject.
-		call := aipapi.Call{
-			Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-			Messages:     []aipapi.Message{d1, d2},
-		}
+		call := itemsCallFromMessages([]aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, d1, d2)
 		_, err := conversationprojection.ResolveAfterIngressTailAnchor(call, snap)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, conversationprojection.ErrTerminalUserNotFound)

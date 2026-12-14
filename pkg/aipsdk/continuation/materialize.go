@@ -93,7 +93,6 @@ func (r storeResolver) ResolveParent(ctx context.Context, scope Scope, parentID 
 	}
 	call := aipapi.CloneCall(baseCall)
 	call.Items = CloneItems(trajectory.Items)
-	call.Messages = nil
 	call.Session.ClientSessionID = ""
 	call.Session.ContinuityKey = ""
 	call.Session.AuthoritativeSessionID = ""
@@ -137,7 +136,6 @@ func MaterializeCall(ctx context.Context, in MaterializeInput, base aipapi.Call)
 	}
 	out := aipapi.CloneCall(base)
 	out.Items = CloneItems(trajectory.Items)
-	out.Messages = nil
 	out.Session.ClientSessionID = ""
 	out.Session.ContinuityKey = ""
 	out.Session.AuthoritativeSessionID = ""
@@ -273,14 +271,18 @@ func EstimateRecordBytes(rec ContinuationRecord) int64 {
 }
 
 func EstimateItemsBytes(items []aipapi.Item) int64 {
-	var n int64
-	for _, it := range items {
-		n = addSize(n, jsonSize(it))
-		if n == math.MaxInt64 {
-			return n
-		}
+	if len(items) == 0 {
+		return 0
 	}
-	return n
+	total := jsonSize(items)
+	if total == math.MaxInt64 {
+		return total
+	}
+	overhead := int64(len(items)) + 1
+	if total < overhead {
+		return math.MaxInt64
+	}
+	return total - overhead
 }
 
 func mergeLineage(dst *Lineage, next Lineage) error {

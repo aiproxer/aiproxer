@@ -56,9 +56,9 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		Operation:        string(op),
 		DeliveryMode:     string(delivery),
 		TransportMode:    string(transport),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &msg}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &msg}},
 		}},
 		Options: backendplugin.GenerationOptions{
 			MaxOutputTokens:    maxTokens,
@@ -759,12 +759,25 @@ func TestDescribe(t *testing.T) {
 	if desc.PluginID != service.PluginID {
 		t.Fatalf("got PluginID %q, want %q", desc.PluginID, service.PluginID)
 	}
-	if desc.ProtocolMajor != 1 {
-		t.Fatalf("got ProtocolMajor %d, want 1", desc.ProtocolMajor)
+	if desc.ProtocolMajor != backendplugin.ProtocolMajorV2 {
+		t.Fatalf("got ProtocolMajor %d, want %d", desc.ProtocolMajor, backendplugin.ProtocolMajorV2)
 	}
-	if desc.ProtocolMinor != backendplugin.ProtocolMinorCancellationHandshake {
-		t.Fatalf("got ProtocolMinor %d, want %d", desc.ProtocolMinor, backendplugin.ProtocolMinorCancellationHandshake)
+	if desc.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("got ProtocolMinor %d, want %d", desc.ProtocolMinor, backendplugin.ProtocolMinorRawToolResult)
 	}
+	hasOrderedItems := false
+	for _, feat := range desc.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", desc.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", desc.Features)
+	}
+
 	if len(desc.Factories) != 1 {
 		t.Fatalf("expected 1 factory, got %d", len(desc.Factories))
 	}

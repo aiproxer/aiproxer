@@ -424,13 +424,6 @@ func attemptToolCallDocument(call *aipapi.Call) []byte {
 		}
 		return nil
 	}
-	for _, message := range call.Messages {
-		for _, part := range message.Parts {
-			if part.Kind == aipapi.PartJSON && part.ToolName == attemptTool {
-				return part.Content
-			}
-		}
-	}
 	return nil
 }
 

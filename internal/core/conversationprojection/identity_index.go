@@ -48,16 +48,12 @@ func newIdentityTrajectory[T any](elems []T, identify func(T) (MessageIdentity, 
 // newValidationTrajectory records what identity derivation would report per
 // element without computing the digest. A projection with no exclusion tag and no
 // steering overlay cannot exclude anything and has no anchor to resolve, so no
-// phase of it can read a trajectory identity. Each atom is still normalized
-// and checked for serialization errors, retaining the same per-element failure.
-func newValidationTrajectory[T any](elems []T, atom func(T) (MessageAtomV1, error)) identityTrajectory[T] {
+// phase of it can read a trajectory identity. Each element is still validated
+// directly, retaining the same per-element failure.
+func newValidationTrajectory[T any](elems []T, validate func(T) error) identityTrajectory[T] {
 	t := identityTrajectory[T]{elems: elems, errs: make([]error, len(elems)), unhashed: true}
 	for i := range elems {
-		a, err := atom(elems[i])
-		if err == nil {
-			err = validateAtom(a)
-		}
-		t.errs[i] = err
+		t.errs[i] = validate(elems[i])
 	}
 	return t
 }
@@ -95,13 +91,9 @@ func newValidatedMessageItemTrajectory(call aipapi.Call) itemTrajectory {
 			t.errs[i] = errNonMessageItemIdentity
 			continue
 		}
-		a, err := AtomOfItem(call.Items[i])
-		if err == nil {
-			err = validateAtom(a)
-		}
-		t.errs[i] = err
+		t.errs[i] = validateItemDirect(call.Items[i])
 	}
-	return itemTrajectory{identityTrajectory: t, instr: newValidationTrajectory(call.Instructions, AtomOfMessage)}
+	return itemTrajectory{identityTrajectory: t, instr: newValidationTrajectory(call.Instructions, validateMessageDirect)}
 }
 
 // errNonMessageItemIdentity is the shared reason a non-message item has no
@@ -189,19 +181,10 @@ func (t identityTrajectory[T]) retained(keep []bool) identityTrajectory[T] {
 	return next
 }
 
-// legacyTrajectory is a legacy-authority call's instruction and message regions
-// with their identities already derived.
-type legacyTrajectory struct {
-	instr identityTrajectory[aipapi.Message]
-	msgs  identityTrajectory[aipapi.Message]
-}
-
-func newLegacyTrajectory(call aipapi.Call) legacyTrajectory {
-	return legacyTrajectory{
-		instr: newIdentityTrajectory(call.Instructions, MessageIdentityOf),
-		msgs:  newIdentityTrajectory(call.Messages, MessageIdentityOf),
-	}
-}
+// envelopeTrajectory is the instruction-envelope trajectory carried for the
+// envelope-only reassertion carrier in reassert.go; ordinary calls never
+// build a separate Messages trajectory.
+type envelopeTrajectory = identityTrajectory[aipapi.Message]
 
 // itemTrajectory keeps the explicit instruction envelope separate from history,
 // with identities for both regions so exclusion cannot bypass either one.
@@ -223,17 +206,14 @@ func newItemTrajectory(call aipapi.Call) itemTrajectory {
 // projection that consumes them never re-hashes the same trajectory.
 type projectionInput struct {
 	itemAuthority bool
-	legacy        legacyTrajectory
+	envelope      envelopeTrajectory
 	items         itemTrajectory
 }
 
 // identifyCall derives identities for the instruction envelope and the
 // authority-selected history, keeping their regions separate.
 func identifyCall(call aipapi.Call) projectionInput {
-	if call.HasItemAuthority() {
-		return projectionInput{itemAuthority: true, items: newItemTrajectory(call)}
-	}
-	return projectionInput{legacy: newLegacyTrajectory(call)}
+	return projectionInput{itemAuthority: true, items: newItemTrajectory(call)}
 }
 
 // applyTo writes the trajectories back to call after a phase replaced a slice,
@@ -244,25 +224,17 @@ func (in projectionInput) applyTo(call *aipapi.Call) {
 		call.Items = in.items.elems
 		return
 	}
-	call.Instructions = in.legacy.instr.elems
-	call.Messages = in.legacy.msgs.elems
+	// Ordinary calls never reach this branch (identifyCall is item
+	// authority); the envelope carrier reads the envelope directly. No
+	// separate history is written back.
+	call.Instructions = in.envelope.elems
 }
 
 // validateCall is identifyCall for a projection that provably consumes no
 // identity. It selects the same authority and keeps the same per-element atom
 // validation, without the digest.
 func validateCall(call aipapi.Call) projectionInput {
-	if call.HasItemAuthority() {
-		return projectionInput{itemAuthority: true, items: newValidatedMessageItemTrajectory(call)}
-	}
-	return projectionInput{legacy: newValidatedLegacyTrajectory(call)}
-}
-
-func newValidatedLegacyTrajectory(call aipapi.Call) legacyTrajectory {
-	return legacyTrajectory{
-		instr: newValidationTrajectory(call.Instructions, AtomOfMessage),
-		msgs:  newValidationTrajectory(call.Messages, AtomOfMessage),
-	}
+	return projectionInput{itemAuthority: true, items: newValidatedMessageItemTrajectory(call)}
 }
 
 // anchorIndex resolves MessageAnchors against the identities of one region by
@@ -318,31 +290,13 @@ func (x anchorIndex) resolve(anchor MessageAnchor) (int, bool, error) {
 	return pos, true, nil
 }
 
-// resolveLegacy answers a legacy anchor, whose positions span the instruction
-// region and then the message region, exactly like resolveAnchorLegacy.
-func (x anchorIndex) resolveLegacy(instrLen int, anchor MessageAnchor) (isInstr bool, idx int, found bool, err error) {
-	pos, found, err := x.resolve(anchor)
-	if err != nil || !found {
-		return false, -1, false, err
-	}
-	if pos < instrLen {
-		return true, pos, true, nil
-	}
-	return false, pos - instrLen, true, nil
-}
-
-// newLegacyAnchorIndex indexes an instruction region followed by a message
-// region, which is the order resolveAnchorLegacy scans.
-func newLegacyAnchorIndex(instr, msgs identityTrajectory[aipapi.Message]) anchorIndex {
-	x := newAnchorIndex(instr.len() + msgs.len())
+// newEnvelopeAnchorIndex indexes the instruction-envelope region in
+// trajectory order.
+func newEnvelopeAnchorIndex(instr identityTrajectory[aipapi.Message]) anchorIndex {
+	x := newAnchorIndex(instr.len())
 	for i := range instr.elems {
 		id, err := instr.identity(i)
 		x.add(i, id, err)
-	}
-	offset := instr.len()
-	for i := range msgs.elems {
-		id, err := msgs.identity(i)
-		x.add(offset+i, id, err)
 	}
 	return x
 }

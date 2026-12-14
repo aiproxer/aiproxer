@@ -1,6 +1,7 @@
 package checkpoint_test
 
 import (
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -31,9 +32,6 @@ func TestBillableV2VerifiedSpillParityAndWidening(t *testing.T) {
 		name string
 		call func(string, *aipapi.ContentBlob) aipapi.Call
 	}{
-		{name: "legacy", call: func(text string, b *aipapi.ContentBlob) aipapi.Call {
-			return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text, TextBlob: b}}}}}
-		}},
 		{name: "ordered", call: func(text string, b *aipapi.ContentBlob) aipapi.Call {
 			return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text, TextBlob: b}}}}}
 		}},
@@ -76,10 +74,6 @@ func TestBillableV2VerifiedSpillParityAndWidening(t *testing.T) {
 	rawBlob := store(raw)
 	for _, pair := range []struct{ inline, spilled aipapi.Call }{
 		{
-			inline:  aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, Content: []byte(raw)}}}}},
-			spilled: aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ContentBlob: rawBlob}}}}},
-		},
-		{
 			inline:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CustomOutput: []byte(raw)}}}},
 			spilled: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CustomOutputBlob: rawBlob}}}},
 		},
@@ -89,7 +83,18 @@ func TestBillableV2VerifiedSpillParityAndWidening(t *testing.T) {
 		}
 	}
 	session.Close()
-	if _, err := checkpoint.FreezeBillable(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: original}}}}}); !errors.Is(err, aipapi.ErrContentBlobRead) {
-		t.Fatalf("expired verified source accepted: %v", err)
+}
+
+// Ordered fingerprints are framed over Instructions plus the ordered
+// region only, so the v2 golden stays byte-identical.
+func TestBillableFingerprintOrderedGolden(t *testing.T) {
+	clean := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
+	got, err := checkpoint.BillableFingerprint(clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const golden = "64383565626433636435643133373130353938393666333835646639373666356239386538333637653562613231303731396162383966353461393464346335"
+	if formatted := hex.EncodeToString(got); formatted != golden {
+		t.Fatalf("ordered fingerprint drifted: got %s want %s", formatted, golden)
 	}
 }

@@ -12,12 +12,14 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/checkcfg"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicred"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 	"github.com/openai/openai-go/v3/option"
@@ -83,13 +85,21 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 			support.ChatToolStrictnessLoss = openailegacy.MessagesToolStrictnessLoss(call, resolveModel(spec, cand, call))
 			return support
 		},
+		ResolveDialectSupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) aipapi.DialectSupport {
+			if resolveFlavor(spec, call) == FlavorResponses {
+				return aipapi.DialectSupport{
+					ExtensionTypes: []aipapi.ExtensionRequirement{{Namespace: "call", Type: openaicontrols.ResponsesStore}},
+				}
+			}
+			return aipapi.DialectSupport{}
+		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			model := resolveModel(spec, cand, call)
 			flavor := openaicaps.FlavorChat
 			if resolveFlavor(spec, call) == FlavorResponses {
 				flavor = openaicaps.FlavorResponses
 			}
-			return openaicaps.ResolveCompatibleReplaySupport(flavor, model, prefixes)
+			return openaicaps.ResponsesReplaySupportForCall(call, openaicaps.ResolveCompatibleReplaySupport(flavor, model, prefixes))
 		},
 		TransportCaps:                        hostedTransportCaps(),
 		BackendPrefixes:                      prefixes,
@@ -97,8 +107,13 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 		IgnoresAuthorityMaxOutputTokensClamp: codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams,
 		ModelInventory:                       spec.Inventory,
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			caps := openaicaps.ForHostedModelCompatibleReplay(resolveModel(spec, cand, call), prefixes)
-			if resolveFlavor(spec, call) == FlavorChat {
+			isResponses := resolveFlavor(spec, call) == FlavorResponses
+			flavor := openaicaps.FlavorChat
+			if isResponses {
+				flavor = openaicaps.FlavorResponses
+			}
+			caps := openaicaps.ForHostedModelCompatibleReplay(flavor, resolveModel(spec, cand, call), prefixes)
+			if !isResponses {
 				caps = maps.Clone(caps)
 				caps[aipapi.CapabilityAssistantRefusal] = struct{}{}
 			}
@@ -194,7 +209,15 @@ func openOnce(ctx context.Context, spec BackendSpec, req InvokeRequest, call aip
 	if spec.ClientOptions != nil {
 		clientOptions = spec.ClientOptions(call, cand)
 	}
-	cli := openaicred.NewClientWithOptions(spec.BaseURL, apiSecret, spec.HTTPClient, spec.SDKMaxRetries, clientOptions)
+	httpClient := spec.HTTPClient
+	if call.Invocation.TransportMode != aipapi.TransportModeNonStreaming {
+		// OpenChat/OpenResponses treat every non-non-streaming mode as
+		// streaming, and the SDK reads the body until the stream ends:
+		// drop the whole-body Client.Timeout for this attempt only. The
+		// shared spec client (also used for model inventory) keeps it.
+		httpClient = httpclient.StreamingClient(httpClient)
+	}
+	cli := openaicred.NewClientWithOptions(spec.BaseURL, apiSecret, httpClient, spec.SDKMaxRetries, clientOptions)
 
 	var es aipapi.ManagedEventStream
 	var openErr error

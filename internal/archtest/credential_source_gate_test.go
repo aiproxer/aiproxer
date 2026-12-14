@@ -61,6 +61,10 @@ var credentialFileReadAllowlist = map[string]string{
 	"connectors/codex/internal/codex/durable_sync_unix.go":              "sync directory listing",
 	"connectors/agycliacp/internal/product/wrapperinstall/install.go":   "wrapper binary install",
 	"connectors/agycliacp/internal/product/wrapperinstall/sync_unix.go": "sync the wrapper cache directory entry after publishing the binary",
+	// Test-only spawned-stack acceptance: writes its own evidence, build
+	// overlay, rendered config and retirement markers under external scratch.
+	"connectors/claudeagentacp/acceptance/run/main.go":     "acceptance evidence and test-only build overlay under external scratch",
+	"connectors/claudeagentacp/acceptance/fakeacp/main.go": "acceptance peer PID/prompt ledger and retirement marker",
 }
 
 // credentialSourceException reports whether rel is an explicitly classified

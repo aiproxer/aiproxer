@@ -80,7 +80,7 @@ func releaseCommittedBaselines(s *retryRecvStream, attempt *attemptSession) {
 	decisionArmed := retainsTerminalDecisionEvidence(t, *f, attempt)
 	continuationArmed := correctionPossible || (decisionArmed && continuationAvailable)
 	keepPrepared := decisionArmed || p.streamUsage != nil ||
-		(continuationArmed && len(f.ingressCall.Items) == 0 && len(f.ingressCall.Messages) == 0)
+		(continuationArmed && len(f.ingressCall.Items) == 0)
 	keepIngress := continuationArmed || (customerIngressArmed && f.detachedCustomerIngress == nil && f.ingressCall.ID != "")
 	if !keepIngress {
 		if !f.ingressHistoryIndexed {

@@ -1,7 +1,6 @@
 package adapter_test
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/adapter"
@@ -12,28 +11,32 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestInvocationFromCall_MaterializesLegacyBlobPayloads(t *testing.T) {
+func TestInvocationFromCall_MaterializesItemBlobPayloads(t *testing.T) {
 	t.Parallel()
 	const text = " literal \"payload\" "
-	const raw = ` { "x" : [1, true] } `
 	textBlob, withdraw := blobfixture.New(t, text)
-	rawBlob, _ := blobfixture.New(t, raw)
-	inline := legacyTestCall()
-	inline.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(text)}}}
-	inline.Messages = append(inline.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-		Kind: aipapi.PartToolResult, ToolCallID: "call_1", ToolName: "lookup", Text: text, Content: json.RawMessage(raw),
-	}}})
+	inline := aipapi.Call{
+		ID:           "req-1",
+		Session:      aipapi.SessionRef{ALegID: "aleg-1"},
+		Invocation:   aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(text)}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "tc-1", ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "lookup", Arguments: `{"id":"w1"}`}},
+			{Kind: aipapi.ItemKindToolResult, ID: "tr-1", ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "lookup", Output: text}},
+		},
+	}
 	call := aipapi.CloneCall(inline)
 	call.Instructions[0].Parts[0].Text, call.Instructions[0].Parts[0].TextBlob = "", textBlob
-	p := &call.Messages[1].Parts[0]
-	p.Text, p.TextBlob, p.Content, p.ContentBlob = "", textBlob, nil, rawBlob
-	want, err := adapter.InvocationFromCall(inline, testCand(), backendplugin.Negotiation{})
+	result := call.Items[2].ToolResult
+	result.Output, result.OutputBlob = "", textBlob
+	want, err := adapter.InvocationFromCall(inline, testCand(), orderedNegotiation())
 	require.NoError(t, err)
 	wantWire, err := backendplugin.InvocationToProto(want)
 	require.NoError(t, err)
 
 	for range 2 {
-		got, err := adapter.InvocationFromCall(call, testCand(), backendplugin.Negotiation{})
+		got, err := adapter.InvocationFromCall(call, testCand(), orderedNegotiation())
 		require.NoError(t, err)
 		wire, err := backendplugin.InvocationToProto(got)
 		require.NoError(t, err)
@@ -42,13 +45,16 @@ func TestInvocationFromCall_MaterializesLegacyBlobPayloads(t *testing.T) {
 		require.NoError(t, err)
 		decoded, err := backendplugin.CallFromInvocation(inv)
 		require.NoError(t, err)
-		require.Equal(t, text, decoded.Messages[1].Parts[0].Text)
-		require.Equal(t, raw, string(decoded.Messages[1].Parts[0].Content))
+		require.True(t, decoded.HasItemAuthority())
+		require.Len(t, decoded.Items, 3)
+		require.Equal(t, aipapi.ItemKindToolResult, decoded.Items[2].Kind)
+		require.NotNil(t, decoded.Items[2].ToolResult)
+		require.Equal(t, text, decoded.Items[2].ToolResult.Output)
 	}
-	require.Same(t, rawBlob, p.ContentBlob)
+	require.Same(t, textBlob, result.OutputBlob)
 
 	withdraw()
-	got, err := adapter.InvocationFromCall(call, testCand(), backendplugin.Negotiation{})
+	got, err := adapter.InvocationFromCall(call, testCand(), orderedNegotiation())
 	require.ErrorIs(t, err, aipapi.ErrContentBlobRead)
 	require.NotContains(t, err.Error(), "private-fixture")
 	require.Zero(t, got)

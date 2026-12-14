@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 // capacityFiller creates deterministic ASCII content. It never contains
@@ -63,7 +65,7 @@ func capacityResponsesTools(count int) []any {
 // buildCapacityBody returns one valid request for the selected frontend. The
 // generated text is synthetic; only size and structure come from the sampled
 // profile.
-func buildCapacityBody(plan *CapacityPlan, shape CapacityShape) ([]byte, error) {
+func buildCapacityBody(plan *capacity.CapacityPlan, shape capacity.CapacityShape) ([]byte, error) {
 	switch plan.Frontend {
 	case "openai-legacy":
 		return buildCapacityChatBody(plan, shape)
@@ -81,7 +83,7 @@ type capacityChatFixture struct {
 	finalBytes int
 }
 
-func newCapacityChatFixture(plan *CapacityPlan, shape CapacityShape) capacityChatFixture {
+func newCapacityChatFixture(plan *capacity.CapacityPlan, shape capacity.CapacityShape) capacityChatFixture {
 	tools := capacityChatTools(shape.ToolCount)
 	history := max(1, shape.HistoryMessages)
 	systemN := minInt64(shape.SystemBytes, maxInt64(0, shape.BodyBytes/8))
@@ -123,7 +125,7 @@ func newCapacityChatFixture(plan *CapacityPlan, shape CapacityShape) capacityCha
 	return capacityChatFixture{messages: messages, tools: tools, finalIndex: len(messages) - 1, finalBytes: int(finalN)}
 }
 
-func (f capacityChatFixture) body(plan *CapacityPlan) map[string]any {
+func (f capacityChatFixture) body(plan *capacity.CapacityPlan) map[string]any {
 	return map[string]any{
 		"model":    plan.Model,
 		"stream":   true,
@@ -137,7 +139,7 @@ func (f *capacityChatFixture) resize(target int) {
 	f.messages[f.finalIndex] = map[string]any{"role": "user", "content": capacityFiller(f.finalBytes)}
 }
 
-func buildCapacityChatBody(plan *CapacityPlan, shape CapacityShape) ([]byte, error) {
+func buildCapacityChatBody(plan *capacity.CapacityPlan, shape capacity.CapacityShape) ([]byte, error) {
 	fixture := newCapacityChatFixture(plan, shape)
 	raw, err := json.Marshal(fixture.body(plan))
 	if err != nil {
@@ -166,7 +168,7 @@ type capacityResponsesFixture struct {
 	finalBytes int
 }
 
-func newCapacityResponsesFixture(plan *CapacityPlan, shape CapacityShape) capacityResponsesFixture {
+func newCapacityResponsesFixture(plan *capacity.CapacityPlan, shape capacity.CapacityShape) capacityResponsesFixture {
 	tools := capacityResponsesTools(shape.ToolCount)
 	history := max(1, shape.HistoryMessages)
 	systemN := minInt64(shape.SystemBytes, maxInt64(0, shape.BodyBytes/8))
@@ -218,7 +220,7 @@ func newCapacityResponsesFixture(plan *CapacityPlan, shape CapacityShape) capaci
 	return capacityResponsesFixture{input: input, tools: tools, systemN: systemN, finalIndex: len(input) - 1, finalBytes: int(finalN)}
 }
 
-func (f capacityResponsesFixture) body(plan *CapacityPlan) map[string]any {
+func (f capacityResponsesFixture) body(plan *capacity.CapacityPlan) map[string]any {
 	return map[string]any{
 		"model":        plan.Model,
 		"stream":       true,
@@ -240,7 +242,7 @@ func (f *capacityResponsesFixture) resize(target int) {
 	}
 }
 
-func buildCapacityResponsesBody(plan *CapacityPlan, shape CapacityShape) ([]byte, error) {
+func buildCapacityResponsesBody(plan *capacity.CapacityPlan, shape capacity.CapacityShape) ([]byte, error) {
 	fixture := newCapacityResponsesFixture(plan, shape)
 	raw, err := json.Marshal(fixture.body(plan))
 	if err != nil {
@@ -262,7 +264,7 @@ func buildCapacityResponsesBody(plan *CapacityPlan, shape CapacityShape) ([]byte
 // buildCapacitySessionBase returns the exact base body and the mutable items
 // that later turns append to. It uses the same fixtures as cold bodies so the
 // base dimensions match the sampled shape.
-func buildCapacitySessionBase(plan *CapacityPlan, shape CapacityShape) ([]byte, map[string]any, []any, string, error) {
+func buildCapacitySessionBase(plan *capacity.CapacityPlan, shape capacity.CapacityShape) ([]byte, map[string]any, []any, string, error) {
 	var body map[string]any
 	var items []any
 	itemKey := "messages"
@@ -337,12 +339,12 @@ func maxInt64(a, b int64) int64 {
 func TestBuildCapacityBody(t *testing.T) {
 	for _, frontend := range []string{"openai-legacy", "openai-responses", "openresponses"} {
 		t.Run(frontend, func(t *testing.T) {
-			plan := &CapacityPlan{
+			plan := &capacity.CapacityPlan{
 				Frontend:            frontend,
 				Model:               "capacity-model",
 				MaxRequestBodyBytes: 8 << 20,
 			}
-			shape := CapacityShape{
+			shape := capacity.CapacityShape{
 				Name:            "typical",
 				BodyBytes:       256 << 10,
 				HistoryMessages: 24,
@@ -383,8 +385,8 @@ func TestBuildCapacityBody(t *testing.T) {
 }
 
 func TestBuildCapacityBodyLarge(t *testing.T) {
-	plan := &CapacityPlan{Frontend: "openai-legacy", Model: "capacity-model", MaxRequestBodyBytes: 8 << 20}
-	shape := CapacityShape{Name: "large", BodyBytes: 4 << 20, HistoryMessages: 200, SystemBytes: 12 << 10, ToolResultBytes: 64 << 10, ToolCount: 12}
+	plan := &capacity.CapacityPlan{Frontend: "openai-legacy", Model: "capacity-model", MaxRequestBodyBytes: 8 << 20}
+	shape := capacity.CapacityShape{Name: "large", BodyBytes: 4 << 20, HistoryMessages: 200, SystemBytes: 12 << 10, ToolResultBytes: 64 << 10, ToolCount: 12}
 	raw, err := buildCapacityBody(plan, shape)
 	if err != nil {
 		t.Fatal(err)

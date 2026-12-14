@@ -17,7 +17,7 @@ import (
 
 var errSysPromptTest = errors.New("sysprompt test rotation failure")
 
-func instructionCall(instructions []string, messages []aipapi.Message) *aipapi.Call {
+func instructionCall(instructions []string, items []aipapi.Item) *aipapi.Call {
 	call := &aipapi.Call{
 		ID:      "sysprompt",
 		Session: aipapi.SessionRef{ClientSessionID: "s"},
@@ -28,7 +28,7 @@ func instructionCall(instructions []string, messages []aipapi.Message) *aipapi.C
 			Parts: []aipapi.Part{aipapi.TextPart(text)},
 		})
 	}
-	call.Messages = messages
+	call.Items = items
 	return call
 }
 
@@ -36,9 +36,11 @@ func instructionCall(instructions []string, messages []aipapi.Message) *aipapi.C
 // delivery and prompt flattening cannot disagree about system content.
 func TestSystemInstructionText_JoinsInstructionsAndSystemMessages(t *testing.T) {
 	t.Parallel()
-	call := instructionCall([]string{"op one", "", "op two"}, []aipapi.Message{
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys one"), {Kind: aipapi.PartToolResult, Text: "tool echo"}}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
+	call := instructionCall([]string{"op one", " ", "op two"}, []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "sys one"}}},
+		{Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "tool", Arguments: "{}"}},
+		{Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Output: "tool echo"}},
+		{Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
 	})
 	if got, want := systemInstructionText(call), "op one\n\nop two\n\nsys one"; got != want {
 		t.Fatalf("instructions = %q, want %q", got, want)
@@ -50,11 +52,19 @@ func TestSystemInstructionText_Empty(t *testing.T) {
 	if got := systemInstructionText(nil); got != "" {
 		t.Fatalf("nil call = %q, want empty", got)
 	}
-	call := instructionCall(nil, []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
+	call := instructionCall(nil, []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
 	})
 	if got := systemInstructionText(call); got != "" {
 		t.Fatalf("no instructions = %q, want empty", got)
+	}
+	orderedTarget := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	ordered, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(*call), orderedTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := systemInstructionText(&ordered); got != "" {
+		t.Fatalf("ordered no instructions = %q, want empty", got)
 	}
 }
 
@@ -123,24 +133,30 @@ func TestMergeSessionSystemPrompt_NullBaseFallsBack(t *testing.T) {
 
 func TestStripSystemInstructions_RemovesSystemContent(t *testing.T) {
 	t.Parallel()
-	call := instructionCall([]string{"op"}, []aipapi.Message{
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("yo")}},
+	call := instructionCall([]string{"op"}, []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "sys"}}},
+		{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+		{Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "yo"}}},
 	})
 	stripped := stripSystemInstructions(call)
 	if len(stripped.Instructions) != 0 {
 		t.Fatalf("instructions not stripped: %#v", stripped.Instructions)
 	}
-	for _, m := range stripped.Messages {
+	// 2601-06A: the stripped copy is item-authority; assert survival through
+	// the checked legacy view the prompt mapper consumes.
+	view, err := legacyViewForCall(stripped)
+	if err != nil {
+		t.Fatalf("stripped view: %v", err)
+	}
+	for _, m := range view.Messages {
 		if m.Role == aipapi.RoleSystem {
 			t.Fatalf("system message survives strip: %#v", m)
 		}
 	}
-	if len(stripped.Messages) != 2 {
-		t.Fatalf("user/assistant messages must survive, got %d", len(stripped.Messages))
+	if len(view.Messages) != 2 {
+		t.Fatalf("user/assistant messages must survive, got %d", len(view.Messages))
 	}
-	if len(call.Instructions) != 1 || len(call.Messages) != 3 {
+	if len(call.Instructions) != 1 || len(call.Items) != 3 {
 		t.Fatal("original call must be unmutated")
 	}
 }

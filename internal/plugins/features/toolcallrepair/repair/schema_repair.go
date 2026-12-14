@@ -55,46 +55,28 @@ func repairArgsJSON(ctx context.Context, args []byte, schema jsoncodec.RawMessag
 	if err := ctx.Err(); err != nil {
 		return nil, "", &repairError{reason: toolcall.ReasonCanceled}
 	}
-	if err := preflightArgsJSON(ctx, args, maxArgsBytes); err != nil {
+	root, err := preflightParseArgsJSON(ctx, args, maxArgsBytes)
+	if err != nil {
 		return nil, "", &repairError{reason: mapEngineArgsShapeReason(err)}
 	}
-	if err := preflightSchemaJSON(ctx, schema, schemaLimits); err != nil {
+	schemaDoc, err := decodeSchemaJSON(ctx, schema, schemaLimits, jsonWalkOrdered)
+	if err != nil {
 		if reason := mapEngineArgsShapeReason(err); reason == toolcall.ReasonCanceled {
 			return nil, "", &repairError{reason: reason}
 		}
 		return nil, "", &repairError{reason: toolcall.ReasonSchemaInvalid}
 	}
-	schemaDoc, err := parseOrderedJSON(schema)
-	if err != nil {
-		return nil, "", &repairError{reason: toolcall.ReasonSchemaInvalid}
-	}
-	return repairPreflightedArgsJSONDocument(ctx, args, schemaDoc, maxArgsBytes)
+	return repairParsedArgsJSONDocument(ctx, root, args, schemaDoc)
 }
 
-// repairPreflightedArgsJSON materializes and repairs args/schema that have already
-// passed preflightArgsJSON / preflightSchemaJSON (or schema cache compile) under
-// the caller's effective policy. Callers must not skip those guards.
-func repairPreflightedArgsJSON(ctx context.Context, args []byte, schema jsoncodec.RawMessage) (out []byte, reason string, err error) {
-	schemaDoc, err := parseOrderedJSON(schema)
-	if err != nil {
-		return nil, "", &repairError{reason: toolcall.ReasonSchemaInvalid}
-	}
-	return repairPreflightedArgsJSONDocument(ctx, args, schemaDoc, DefaultMaxArgsBytes)
-}
-
-func repairPreflightedArgsJSONDocument(ctx context.Context, args []byte, schemaDoc any, maxArgsBytes int) (out []byte, reason string, err error) {
+// repairParsedArgsJSONDocument repairs an already-parsed args tree; callers
+// must hand it a root from a successful preflightParseArgsJSON (or an
+// equivalent bounded ordered walk) under the same effective policy. args is the
+// exact byte slice the tree was parsed from, returned unchanged when no repair
+// applies.
+func repairParsedArgsJSONDocument(ctx context.Context, root any, args []byte, schemaDoc any) (out []byte, reason string, err error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, "", &repairError{reason: toolcall.ReasonCanceled}
-	}
-	if err := preflightArgsJSON(ctx, args, maxArgsBytes); err != nil {
-		return nil, "", &repairError{reason: mapEngineArgsShapeReason(err)}
-	}
-	root, err := parseOrderedJSON(args)
-	if err != nil {
-		return nil, "", &repairError{reason: toolcall.ReasonUnrepairable}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", &repairError{reason: toolcall.ReasonCanceled}

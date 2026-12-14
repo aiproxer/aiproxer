@@ -352,27 +352,6 @@ func BenchmarkSystemPromptDigest_MaxLegacyInstructions(b *testing.B) {
 	}
 }
 
-// BenchmarkSystemPromptDigest_MaxMessagesNoInstructions bounds the cost of a
-// maximum valid legacy conversation with no instructions: the scan is linear
-// but must not allocate per message.
-func BenchmarkSystemPromptDigest_MaxMessagesNoInstructions(b *testing.B) {
-	call := aipapi.Call{Messages: make([]aipapi.Message, 0, aipapi.MaxMessages)}
-	for range aipapi.MaxMessages {
-		call.Messages = append(call.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("user-payload")},
-		})
-	}
-	key := seamTestKey()
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		if _, ok := digestWithoutProjectionEvidence(call, key); !ok {
-			b.Fatal("digest must be computable")
-		}
-	}
-}
-
 // BenchmarkSystemPromptDigest_MaxItemsNoInstructions bounds the cost of a
 // maximum valid item-authoritative trajectory with no instructions.
 func BenchmarkSystemPromptDigest_MaxItemsNoInstructions(b *testing.B) {
@@ -409,7 +388,7 @@ func digestWithoutProjectionEvidence(call aipapi.Call, key SeamDigestKey) ([32]b
 func TestSystemPromptDigest_VolatileUserOverlayInsertionIsStable(t *testing.T) {
 	t.Parallel()
 	key := seamTestKey()
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"enveloped", "item"} {
 		t.Run(authority, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -428,11 +407,11 @@ func TestSystemPromptDigest_VolatileUserOverlayInsertionIsStable(t *testing.T) {
 				require.NoError(t, err)
 				anchor = conversationprojection.MessageAnchor{Identity: id, Occurrence: 1}
 			} else {
-				ingress = aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
-				}}
-				id, err := conversationprojection.MessageIdentityOf(ingress.Messages[0])
+				ingress = aipapi.Call{Items: runtimeEnvelopedItems(
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
+				)}
+				id, err := conversationprojection.ItemIdentityOf(ingress.Items[0])
 				require.NoError(t, err)
 				anchor = conversationprojection.MessageAnchor{Identity: id, Occurrence: 1}
 			}
@@ -463,11 +442,15 @@ func TestSystemPromptDigest_VolatileUserOverlayInsertionIsStable(t *testing.T) {
 			afterCall, afterEvidence, err := conversationprojection.Project(ingress, afterSnap)
 			require.NoError(t, err)
 
-			beforeVolatile, ok := adaptedVolatileEmissionIndices(beforeCall, beforeCall, beforeSnap, beforeEvidence.Provenance)
+			beforePositions, err := conversationprojection.VerifyOrderedProjectionWithPositions(beforeCall, beforeSnap, beforeEvidence.Provenance)
+			require.NoError(t, err)
+			beforeVolatile, ok := volatileEmissionIndices(beforePositions, beforeSnap)
 			require.True(t, ok)
 			before, ok := systemPromptDigest(beforeCall, beforeVolatile, key)
 			require.True(t, ok)
-			afterVolatile, ok := adaptedVolatileEmissionIndices(afterCall, afterCall, afterSnap, afterEvidence.Provenance)
+			afterPositions, err := conversationprojection.VerifyOrderedProjectionWithPositions(afterCall, afterSnap, afterEvidence.Provenance)
+			require.NoError(t, err)
+			afterVolatile, ok := volatileEmissionIndices(afterPositions, afterSnap)
 			require.True(t, ok)
 			after, ok := systemPromptDigest(afterCall, afterVolatile, key)
 			require.True(t, ok)
@@ -584,84 +567,4 @@ func callHasText(call aipapi.Call, text string) bool {
 		}
 	}
 	return false
-}
-
-// adaptRuntimeCallToItems runs the production legacy-to-item authority
-// adaptation used for ordered-item candidates.
-func adaptRuntimeCallToItems(t *testing.T, call aipapi.Call) aipapi.Call {
-	t.Helper()
-	target := aipapi.DefaultLegacyProjectionTarget(
-		aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems),
-		aipapi.ReasoningReplaySupport{},
-	)
-	adapted, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
-	require.NoError(t, err)
-	require.True(t, adapted.HasItemAuthority(), "adaptation must yield item authority")
-	return adapted
-}
-
-// TestSystemPromptDigest_VolatilePositionsAfterAuthorityAdaptation proves the
-// volatile exclusion is resolved in the final provider-bound call, not reused
-// from the pre-adaptation projection. A tool-call expansion shifts the memo's
-// trajectory index, so the stale index addresses a different entry and changes
-// the instruction identity.
-func TestSystemPromptDigest_VolatilePositionsAfterAuthorityAdaptation(t *testing.T) {
-	t.Parallel()
-	key := seamTestKey()
-	u0 := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("u0")}}
-	toolCalls := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-		{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "w", Content: json.RawMessage(`{}`)},
-		{Kind: aipapi.PartJSON, ToolCallID: "c2", ToolName: "w", Content: json.RawMessage(`{}`)},
-	}}
-	toolResults := aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-		{Kind: aipapi.PartToolResult, ToolCallID: "c1", ToolName: "w", Text: "r1"},
-		{Kind: aipapi.PartToolResult, ToolCallID: "c2", ToolName: "w", Text: "r2"},
-	}}
-	middlePolicy := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("policy A")}}
-	anchor := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("u1")}}
-	trailingPolicy := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("policy B")}}
-	ingress := aipapi.Call{
-		Messages: []aipapi.Message{u0, toolCalls, toolResults, middlePolicy, anchor, trailingPolicy},
-		Tools:    []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
-	}
-	anchorID, err := conversationprojection.MessageIdentityOf(anchor)
-	require.NoError(t, err)
-	snap := conversationprojection.Snapshot{Steering: []conversationprojection.Overlay{{
-		OverlayID:   "memo",
-		SlotOrdinal: 1,
-		Active:      true,
-		Message:     conversationprojection.OverlayMessage{Role: aipapi.RoleUser, Text: "thinker memo"},
-		Placement: conversationprojection.Placement{
-			Kind:   conversationprojection.PlacementAfterMessage,
-			Anchor: &conversationprojection.MessageAnchor{Identity: anchorID, Occurrence: 1},
-		},
-		AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
-	}}}
-	projected, evidence, err := conversationprojection.Project(ingress, snap)
-	require.NoError(t, err)
-	require.Len(t, evidence.Provenance, 1)
-	// The memo lands at pre-adaptation legacy index 5; the tool-call expansion
-	// moves it to adapted item index 7.
-	require.Equal(t, 5, evidence.Provenance[0].InjectedTrajectoryIndex)
-	adapted := adaptRuntimeCallToItems(t, projected)
-	require.Greater(t, len(adapted.Items), len(projected.Instructions)+len(projected.Messages))
-
-	volatile, ok := adaptedVolatileEmissionIndices(adapted, projected, snap, evidence.Provenance)
-	require.True(t, ok)
-	require.Equal(t, map[int]struct{}{7: {}}, volatile)
-
-	got, ok := systemPromptDigest(adapted, volatile, key)
-	require.True(t, ok)
-	withoutMemo := aipapi.CloneCall(adapted)
-	withoutMemo.Items = append(append([]aipapi.Item(nil), adapted.Items[:7]...), adapted.Items[8:]...)
-	want, ok := systemPromptDigest(withoutMemo, nil, key)
-	require.True(t, ok)
-	require.Equal(t, want, got, "the adapted memo position must reproduce the memo-free identity")
-
-	// The pre-adaptation index addresses the first policy instruction in the
-	// final trajectory; reusing it would count the memo and shift the last
-	// instruction's effective position.
-	stale, ok := systemPromptDigest(adapted, map[int]struct{}{5: {}}, key)
-	require.True(t, ok)
-	require.NotEqual(t, want, stale, "a pre-adaptation index must not be blindly reused")
 }

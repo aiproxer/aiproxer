@@ -12,9 +12,10 @@ import (
 func testCall() *aipapi.Call {
 	return &aipapi.Call{
 		ID: "trace-1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 		}},
 		Route: aipapi.RouteIntent{Selector: "stub:model"},
 	}

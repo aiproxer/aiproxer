@@ -74,7 +74,7 @@ plugins:
   "build_id": "REPLACE_BUILD_ID",
   "executable": "bin/aip-backend-localstub",
   "sha256": "REPLACE_SHA256",
-  "protocol_major": 1,
+  "protocol_major": 2,
   "protocol_min_minor": 0,
   "protocol_max_minor": 0,
   "platforms": [{"os": "linux", "arch": "amd64"}],
@@ -241,13 +241,20 @@ continuation for its own response IDs.
 
 Without an authenticated principal, the `openai-responses` frontend serves
 `store: true` by requesting `store: false` from the backend and logs a warning
-with `reason=store_not_retained`. The route must support the Responses storage
-opt-out. If it cannot honor the opt-out, the request returns HTTP 400 before
-upstream I/O. This setting controls Responses API storage. Provider data
-retention and proxy logging policies apply independently.
+with `reason=store_not_retained`. By default, when the selected backend
+cannot honor the storage opt-out, the request is still served: the opt-out is
+not forwarded and a warning with `reason=store_not_forwarded` is logged. With
+`strict_store: true` (below), the opt-out is instead an exact requirement and
+the request returns HTTP 400 before upstream I/O. This setting controls
+Responses API storage. Provider data retention and proxy logging policies
+apply independently.
 
-The following configuration returns HTTP 400 for unauthenticated
-`store: true` requests.
+The following configuration makes the storage opt-out an exact requirement:
+explicit `store: false`, unauthenticated `store: true`, and
+`stateless_by_default` omissions return HTTP 400 unless a backend on the
+route declares the opt-out. Backends that declare and honor `store: false`
+(for example the official OpenAI Responses backend and Responses-flavor
+compatible backends) serve these requests under either setting.
 
 ```yaml
 plugins:
@@ -275,8 +282,10 @@ and without an explicit `store` value is served as `store: false`: the
 proxy does not retain the turn in its continuation store, forwards the
 opt-out to the backend, logs a warning with
 `reason=stateless_by_default`, and reports `store: false` in the response.
-As with an explicit `store: false`, the route must support the Responses
-storage opt-out; otherwise the request returns HTTP 400 before upstream I/O.
+As with an explicit `store: false`, when the selected backend cannot honor
+the opt-out the request is still served by default, without forwarding it
+and with a `reason=store_not_forwarded` warning; with `strict_store: true`
+it returns HTTP 400 before upstream I/O.
 Explicit `store: true` and `store: false` values, continuation via
 `previous_response_id`, and unauthenticated requests are unchanged.
 

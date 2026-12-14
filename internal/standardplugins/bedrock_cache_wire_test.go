@@ -2,6 +2,7 @@ package standardplugins
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -76,15 +77,15 @@ func TestBedrockCacheSystemPrefixWire(t *testing.T) {
 				return body
 			}
 
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first turn")}}}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first turn"}}}}}
 			if !tc.blank {
-				call.Messages = append([]aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("stable system text")}}}, call.Messages...)
+				call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("stable system text")}}}
 			}
 			for turn := range 5 {
 				if turn == 4 {
-					call.Messages = append(call.Messages,
-						aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"tool_use_id":"tool-1","name":"lookup","input":{}}`)}}},
-						aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "tool-1", Content: json.RawMessage(`"result"`)}}},
+					call.Items = append(call.Items,
+						aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: "m-call", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "tool-1", Name: "lookup", Arguments: `{}`}},
+						aipapi.Item{Kind: aipapi.ItemKindToolResult, ID: "m-result", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "tool-1", Output: `"result"`, RawOutput: true}},
 					)
 				}
 				baseline, picked := capture(strings.NewReplacer("cache_system_prefix_ttl: 5m\n", "", "cache_system_prefix_ttl: 1h\n", "").Replace(tc.settings), call), capture(tc.settings, call)
@@ -103,9 +104,9 @@ func TestBedrockCacheSystemPrefixWire(t *testing.T) {
 				if !reflect.DeepEqual(picked, baseline) {
 					t.Fatalf("turn %d: cache option modified other provider fields", turn)
 				}
-				call.Messages = append(call.Messages,
-					aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("assistant history")}},
-					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next turn")}},
+				call.Items = append(call.Items,
+					aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("m-asst-%d", turn), Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "assistant history"}}},
+					aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("m-next-%d", turn), Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "next turn"}}},
 				)
 			}
 		})

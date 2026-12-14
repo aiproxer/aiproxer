@@ -218,10 +218,54 @@ func TestSSEFrame_PayloadLinesCarryDataPrefix(t *testing.T) {
 	}
 }
 
+func TestSSE_WriteEventMatchesFormatSSEEvent(t *testing.T) {
+	evts := []StreamEvent{
+		{Type: "response.output_text.delta", SequenceNumber: 3, ItemID: "msg_1", Delta: "a <tag> & \"quote\" \u2028 tail"},
+		{Type: "response.output_text.delta", SequenceNumber: 4, Opaque: json.RawMessage("{\n\"x\": 1\r\n}")},
+		{Type: "response.output_text.delta", SequenceNumber: 5, Opaque: json.RawMessage("{\"a\": 1,\r\"b\": 2\n}")},
+		{Type: "response.created", SequenceNumber: 0, Response: &WireResponseResource{ID: "resp_1", Object: "response", Status: "in_progress"}},
+	}
+	for _, evt := range evts {
+		want, err := FormatSSEEvent(evt)
+		if err != nil {
+			t.Fatalf("FormatSSEEvent(%q): %v", evt.Type, err)
+		}
+		var buf bytes.Buffer
+		if err := NewSSEWriter(&buf).WriteEvent(evt); err != nil {
+			t.Fatalf("WriteEvent(%q): %v", evt.Type, err)
+		}
+		if !bytes.Equal(buf.Bytes(), want) {
+			t.Fatalf("WriteEvent bytes differ for %q:\n got %q\nwant %q", evt.Type, buf.Bytes(), want)
+		}
+	}
+}
+
 func TestSSE_MarshalError(t *testing.T) {
 	evt := StreamEvent{Type: "response.delta", Opaque: json.RawMessage("{invalid}")}
 	if _, err := FormatSSEEvent(evt); !errors.Is(err, ErrEncodeFailed) {
 		t.Fatalf("expected ErrEncodeFailed for unmarshable payload, got %v", err)
+	}
+}
+
+// TestSSE_WriteEventAfterEncodeError pins that a failed WriteEvent does
+// not poison later writers through the pooled JSON encoder.
+func TestSSE_WriteEventAfterEncodeError(t *testing.T) {
+	bad := StreamEvent{Type: "response.delta", Opaque: json.RawMessage("{invalid}")}
+	var badBuf bytes.Buffer
+	if err := NewSSEWriter(&badBuf).WriteEvent(bad); !errors.Is(err, ErrEncodeFailed) {
+		t.Fatalf("expected ErrEncodeFailed for unmarshable payload, got %v", err)
+	}
+	good := StreamEvent{Type: "response.output_text.delta", SequenceNumber: 7, ItemID: "msg_1", Delta: "ok"}
+	want, err := FormatSSEEvent(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := NewSSEWriter(&buf).WriteEvent(good); err != nil {
+		t.Fatalf("WriteEvent after encode error: %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Fatalf("WriteEvent after encode error = %q, want %q", buf.Bytes(), want)
 	}
 }
 

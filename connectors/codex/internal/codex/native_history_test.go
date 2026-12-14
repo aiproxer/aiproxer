@@ -168,7 +168,7 @@ func TestNativeHistoryBuilder_FingerprintsAreStableAndTrackHistoryEdits(t *testi
 	}
 
 	edited := nativeHistoryTrajectoryCall(nil)
-	edited.Messages[0].Parts[0].Text = "edited"
+	edited.Items[0].Content[0].Text = "edited"
 	changed, err := buildNativeHistory(edited)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestNativeHistoryBuilder_FingerprintsAreStableAndTrackHistoryEdits(t *testi
 	}
 
 	reordered := nativeHistoryTrajectoryCall(nil)
-	reordered.Messages[1], reordered.Messages[2] = reordered.Messages[2], reordered.Messages[1]
+	reordered.Items[1], reordered.Items[2], reordered.Items[3] = reordered.Items[3], reordered.Items[1], reordered.Items[2]
 	if _, err := buildNativeHistory(reordered); err == nil {
 		t.Fatal("reordering a call/output trajectory must be rejected")
 	}
@@ -226,12 +226,12 @@ func TestNativeHistoryBuilder_RejectsUnsafeAndUnsupportedHistory(t *testing.T) {
 		},
 		{
 			name: "unsupported reasoning dialect",
-			call: &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "do not expose"}}}}}},
+			call: &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindReasoning, ID: "m1", Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "do not expose"}}}}},
 			cat:  "unsupported_dialect",
 		},
 		{
 			name: "malformed exact reasoning",
-			call: &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(`{"type":"reasoning","encrypted_content":"private"`)}}}}}},
+			call: &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindReasoning, ID: "m1", Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(`{"type":"reasoning","encrypted_content":"private"`)}}}}},
 			cat:  "invalid_opaque",
 		},
 	}
@@ -252,10 +252,7 @@ func TestNativeHistoryBuilder_RejectsUnsafeAndUnsupportedHistory(t *testing.T) {
 func TestNativeHistoryBuilder_RejectsOversizedOpaqueJSON(t *testing.T) {
 	t.Parallel()
 	oversized := strings.Repeat("x", aipapi.MaxReasoningOpaqueBytes+1)
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-		Kind:      aipapi.PartReasoning,
-		Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(`{"id":"r","summary":[],"encrypted_content":"` + oversized + `"}`)},
-	}}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindReasoning, ID: "m1", Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(`{"id":"r","summary":[],"encrypted_content":"` + oversized + `"}`)}}}}}
 	err := buildNativeHistoryExpectError(call)
 	if err == nil || !strings.Contains(err.Error(), "oversized") {
 		t.Fatalf("error = %v, want oversized category", err)
@@ -274,7 +271,7 @@ func TestNativeHistoryBuilder_FingerprintScopeCoversTruncationAndForks(t *testin
 	}
 
 	truncated := nativeHistoryTrajectoryCall(nil)
-	truncated.Messages = truncated.Messages[:1]
+	truncated.Items = truncated.Items[:1]
 	truncatedHistory, err := buildNativeHistory(truncated)
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +281,7 @@ func TestNativeHistoryBuilder_FingerprintScopeCoversTruncationAndForks(t *testin
 	}
 
 	fork := nativeHistoryTrajectoryCall(nil)
-	fork.Messages[3].Parts[1].Text = "forked"
+	fork.Items[4].Content[1].Text = "forked"
 	forkHistory, err := buildNativeHistory(fork)
 	if err != nil {
 		t.Fatal(err)
@@ -294,31 +291,28 @@ func TestNativeHistoryBuilder_FingerprintScopeCoversTruncationAndForks(t *testin
 	}
 }
 
-func TestNativeHistoryBuilder_LegacyAssistantPartsKeepTextReasoningAndMultipleCalls(t *testing.T) {
+func TestNativeHistoryBuilder_AssistantItemsKeepTextReasoningAndMultipleCalls(t *testing.T) {
 	t.Parallel()
-	reasoning := func(id string) aipapi.Part {
-		return aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+	reasoning := func(id string) *aipapi.ReasoningPart {
+		return &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"` + id + `","type":"reasoning","summary":[],"encrypted_content":"` + id + `"}`),
-		}}
+		}
 	}
+	// System content rides Instructions (never native history); the
+	// developer message stays a conversation item.
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("developer context")}},
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system instructions")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("do both")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				reasoning("r1"),
-				aipapi.TextPart("before calls"),
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call-1","name":"one","arguments":"{}"}`)},
-				aipapi.TextPart("between calls"),
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call-2","name":"two","arguments":"{\"x\":1}"}`)},
-				aipapi.TextPart("after calls"),
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "call-2", Content: json.RawMessage(`{"result":"two"}`)},
-				{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Content: json.RawMessage(`{"result":"one"}`)},
-			}},
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system instructions")}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "developer context"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "do both"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: reasoning("r1")}, {Kind: aipapi.ContentPartText, Text: "before calls"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "one", Arguments: `{}`}},
+			{Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "between calls"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-2", Name: "two", Arguments: `{"x":1}`}},
+			{Kind: aipapi.ItemKindMessage, ID: "m6", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "after calls"}}},
+			{Kind: aipapi.ItemKindToolResult, ID: "m7", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call-2", Output: `{"result":"two"}`, RawOutput: true}},
+			{Kind: aipapi.ItemKindToolResult, ID: "m8", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Output: `{"result":"one"}`, RawOutput: true}},
 		},
 	}
 
@@ -388,11 +382,11 @@ func TestNativeTrajectoryBoundariesKeepLiveCallOutOfCompactablePrefix(t *testing
 func TestNativeHistoryBuilder_EnforcesAggregateHistoryBytes(t *testing.T) {
 	t.Parallel()
 	const itemText = 8192
-	messages := make([]aipapi.Message, 0, maxNativeHistoryItems)
-	for range maxNativeHistoryItems {
-		messages = append(messages, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: strings.Repeat("x", itemText)}}})
+	items := make([]aipapi.Item, 0, maxNativeHistoryItems)
+	for i := range maxNativeHistoryItems {
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("m%d", i+1), Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", itemText)}}})
 	}
-	_, err := buildNativeHistory(&aipapi.Call{Messages: messages})
+	_, err := buildNativeHistory(&aipapi.Call{Items: items})
 	if err == nil || !strings.Contains(err.Error(), "history_bounds") {
 		t.Fatalf("error = %v, want aggregate history_bounds", err)
 	}
@@ -420,24 +414,30 @@ func TestNativeHistoryBuilder_FingerprintUsesSemanticOpaqueJSON(t *testing.T) {
 }
 
 func nativeHistoryTrajectoryCall(tools []aipapi.ToolDef) *aipapi.Call {
-	reasoning := func(id string) aipapi.Part {
-		return aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+	reasoning := func(id string) *aipapi.ReasoningPart {
+		return &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"` + id + `","type":"reasoning","summary":[],"encrypted_content":"opaque-` + id + `","status":"completed"}`),
-		}}
+		}
 	}
-	return &aipapi.Call{
+	call := &aipapi.Call{
 		Tools: tools,
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("use lookup")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				reasoning("r1"),
-				{Kind: aipapi.PartJSON, ToolCallID: "call-1", ToolName: "lookup", Content: json.RawMessage(`{"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{\"q\":\"x\"}"}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Content: json.RawMessage(`{"answer":"y"}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{reasoning("r2"), aipapi.TextPart("done")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "use lookup"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: reasoning("r1")}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "tool-call-2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: `{"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{\"q\":\"x\"}"}`}},
+			{Kind: aipapi.ItemKindToolResult, ID: "tool-result-3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Output: `{"answer":"y"}`, RawOutput: true}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: reasoning("r2")}, {Kind: aipapi.ContentPartText, Text: "done"}}},
 		},
 	}
+	// Mirror the envelopes entry normalization stamps per source message:
+	// user alone, assistant reasoning+call grouped, tool result alone,
+	// final assistant alone.
+	aipapi.SetMessageEnvelopes(call.Items[0:1], aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("use lookup")}}, aipapi.MessageOriginMessages)
+	aipapi.SetMessageEnvelopes(call.Items[1:3], aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: reasoning("r1")}, {Kind: aipapi.PartJSON, ToolCallID: "call-1", ToolName: "lookup", Content: json.RawMessage(`{"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{\"q\":\"x\"}"}`)}}}, aipapi.MessageOriginMessages)
+	aipapi.SetMessageEnvelopes(call.Items[3:4], aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Content: json.RawMessage(`{"answer":"y"}`)}}}, aipapi.MessageOriginMessages)
+	aipapi.SetMessageEnvelopes(call.Items[4:5], aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: reasoning("r2")}, aipapi.TextPart("done")}}, aipapi.MessageOriginMessages)
+	return call
 }
 
 func buildNativeHistoryExpectError(call *aipapi.Call) error {

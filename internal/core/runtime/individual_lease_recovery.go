@@ -13,6 +13,12 @@ import (
 const (
 	individualLeaseRetryInterval = time.Second
 	individualLeaseRetryLimit    = 4
+	// individualLeasePendingLimit bounds queued release retries. Each entry
+	// pins its admitting coordinator and executable resolution, so an
+	// unbounded queue grows memory at request rate for the whole authority
+	// outage. Shed entries rely on lease TTL expiry in the store, which the
+	// recovery confirmation already treats as ended.
+	individualLeasePendingLimit = 4096
 )
 
 // IndividualLeaseRecovery retries failed releases using the admitting coordinator.
@@ -77,14 +83,19 @@ func (r *IndividualLeaseRecovery) take(st *requestAuthorityState, coord *authori
 		r.mu.Unlock()
 		return false
 	}
+	accepted := 0
 	for _, release := range releases {
+		if len(r.pending) >= individualLeasePendingLimit {
+			continue
+		}
 		r.pending = append(r.pending, individualLeaseCleanup{
 			coord: coord, release: release, resolved: st.holdExecutableResolution(),
 		})
+		accepted++
 	}
 	r.mu.Unlock()
 	if r.log != nil {
-		r.log.Warn("individual concurrency lease release pending recovery", "leases", len(releases))
+		r.log.Warn("individual concurrency lease release pending recovery", "leases", len(releases), "shed", len(releases)-accepted)
 	}
 	return true
 }
@@ -120,6 +131,11 @@ func (r *IndividualLeaseRecovery) retry() {
 		r.calls.Add(1)
 		go r.recoverLease(job)
 	}
+	if len(r.pending) == 0 {
+		// Release the backing array instead of retaining its high-water mark
+		// for the process lifetime.
+		r.pending = nil
+	}
 }
 
 func (r *IndividualLeaseRecovery) recoverLease(job individualLeaseCleanup) {
@@ -131,6 +147,16 @@ func (r *IndividualLeaseRecovery) recoverLease(job individualLeaseCleanup) {
 		return
 	}
 	r.mu.Lock()
+	if len(r.pending) >= individualLeasePendingLimit {
+		r.mu.Unlock()
+		// Shed explicitly: release the pinned resolution instead of growing
+		// the queue without bound. The lease expires by TTL in the store.
+		if r.log != nil {
+			r.log.Warn("individual concurrency lease release recovery shed", "lease", job.release.LeaseID)
+		}
+		job.resolved()
+		return
+	}
 	r.pending = append(r.pending, job)
 	r.mu.Unlock()
 }

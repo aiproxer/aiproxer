@@ -34,6 +34,16 @@ func UnmarshalValidated(data []byte, v any) error {
 	return decodeIsolated(data, original, v)
 }
 
+// Eligible reports whether Unmarshal would take the goccy fast path for v,
+// which must be a non-nil pointer to a zero destination. It exists so
+// hot-path wire structs can be guarded against silently losing fast-path
+// eligibility (for example by gaining a custom UnmarshalJSON or a ",string"
+// field, either of which routes the whole destination to encoding/json).
+func Eligible(v any) bool {
+	_, ok := goccyTarget(v)
+	return ok
+}
+
 // goccyTarget reports whether goccy may decode into v. Eligible destinations
 // are non-nil pointers to a settable zero value whose type has no custom
 // callbacks and no syntax the facade reserves for stdlib.

@@ -140,8 +140,8 @@ type auditSavingsCase struct {
 	flavor auditSavingsFlavor
 	// occurrences is how many path-bearing tool calls the fixture carries.
 	occurrences int
-	// legacy selects fixture provenance: message-part fixtures are projected to
-	// ordered items before entering the feature. Both rows exercise ordered authority.
+	// legacy is a retained matrix axis label: both rows build ordered items
+	// directly before entering the feature.
 	legacy bool
 	// eligible is false for the fixtures whose selected leaves carry no workspace
 	// path at all. Those are the cases where both modes report zero, and the
@@ -185,32 +185,15 @@ func (tc auditSavingsCase) buildCall(t *testing.T) *aipapi.Call {
 	}}
 
 	call := &aipapi.Call{ID: "call_audit_savings", Tools: tools}
-	if tc.legacy {
-		parts := make([]aipapi.Part, 0, tc.occurrences)
-		for i := range tc.occurrences {
-			parts = append(parts, aipapi.Part{
-				Kind: aipapi.PartJSON, ToolCallID: fmt.Sprintf("call_%02d", i),
-				ToolName: auditSavingsTool,
-				Content:  json.RawMessage(auditSavingsArguments(t, tc.sampleValue(i))),
-			})
-		}
-		legacy := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: parts}}}
-		items, _, err := aipapi.ProjectLegacyToOrderedItems(legacy, aipapi.OrderedItemProjectionTarget{})
-		if err != nil {
-			t.Fatal("fixture projection failed")
-		}
-		call.Items = items
-	} else {
-		items := make([]aipapi.Item, 0, tc.occurrences)
-		for i := range tc.occurrences {
-			items = append(items, aipapi.Item{
-				Kind: aipapi.ItemKindToolCall, ID: fmt.Sprintf("item_call_%02d", i),
-				Status:   aipapi.ItemStatusCompleted,
-				ToolCall: toolCallFixture(fmt.Sprintf("call_%02d", i), auditSavingsTool, json.RawMessage(auditSavingsArguments(t, tc.sampleValue(i)))),
-			})
-		}
-		call.Items = items
+	items := make([]aipapi.Item, 0, tc.occurrences)
+	for i := range tc.occurrences {
+		items = append(items, aipapi.Item{
+			Kind: aipapi.ItemKindToolCall, ID: fmt.Sprintf("item_call_%02d", i),
+			Status:   aipapi.ItemStatusCompleted,
+			ToolCall: toolCallFixture(fmt.Sprintf("call_%02d", i), auditSavingsTool, json.RawMessage(auditSavingsArguments(t, tc.sampleValue(i)))),
+		})
 	}
+	call.Items = items
 
 	// The error text is deliberately dropped: canonical validation reports the first
 	// offending field, and a fixture that echoed its own payload into a failure
@@ -421,15 +404,6 @@ func auditSavingsBacking(t *testing.T, call *aipapi.Call) []any {
 			continue
 		}
 		out = append(out, item.ToolCall)
-	}
-	for m := range call.Messages {
-		for p := range call.Messages[m].Parts {
-			part := &call.Messages[m].Parts[p]
-			if len(part.Content) == 0 {
-				continue
-			}
-			out = append(out, &part.Content[0])
-		}
 	}
 	if len(out) == 0 {
 		t.Fatal("fixture built no argument document to compare")

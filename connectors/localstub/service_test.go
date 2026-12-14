@@ -22,6 +22,32 @@ func TestConformance_ServiceSuite(t *testing.T) {
 	}
 }
 
+func TestDescribe_ProtocolOfferV2(t *testing.T) {
+	t.Parallel()
+	d, err := service.New().Describe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 || d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", d.ProtocolMajor, d.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", d.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
+	}
+	if len(d.Features) != 2 {
+		t.Fatalf("localstub must declare exactly its ordered-items and raw-tool-result features post-flip, got %v", d.Features)
+	}
+}
+
 func TestService_ConfigParityAndStream(t *testing.T) {
 	t.Parallel()
 	svc := service.New()
@@ -62,9 +88,9 @@ func TestService_ConfigParityAndStream(t *testing.T) {
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "a", BLegID: "b",
 		CanonicalModelID: "stub-default",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}

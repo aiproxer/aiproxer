@@ -511,6 +511,9 @@ func watchStreamChan(body io.Reader) <-chan streamResult {
 // the end frame at/after the lifetime with a past deadline, so the write
 // fails fast and the client sees EOF with no end event.
 func TestWatchLifecycle_FiniteEndDeliveredWhileWritable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	hCoord := terminationTestCoordinator{Coordinator: coord}

@@ -92,7 +92,7 @@ func TestRuntimeBatch34ExternalFixtures_DefaultToItemAuthority(t *testing.T) {
 		"route lifetime": {routePlanLifetimeCall("test:m", "probe"), "hi"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if !tc.call.HasItemAuthority() || tc.call.Messages != nil {
+			if !tc.call.HasItemAuthority() {
 				t.Fatal("ordinary fixture must use Items without a Messages mirror")
 			}
 			if len(tc.call.Items) != 1 || tc.call.Items[0].Kind != aipapi.ItemKindMessage ||
@@ -112,9 +112,12 @@ func pdBaseCall(selector string) *aipapi.Call {
 }
 
 func pdLegacyBoundaryCall(selector string) *aipapi.Call {
+	msg := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}
+	items := []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")}
+	aipapi.SetMessageEnvelopes(items, msg, aipapi.MessageOriginMessages)
 	return &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: selector},
+		Items: items,
 	}
 }
 

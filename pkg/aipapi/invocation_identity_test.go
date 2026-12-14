@@ -12,9 +12,10 @@ func TestInvocation_ClientUserAgentNotSerializedOnCall(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		ID: "c1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Invocation: aipapi.Invocation{
 			Operation:       aipapi.OperationOpenAIResponses,

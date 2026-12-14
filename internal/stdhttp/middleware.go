@@ -9,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	corehttp "github.com/aiproxer/aiproxer/internal/core/http"
+	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/infra/tracing"
 	stdauth "github.com/aiproxer/aiproxer/internal/stdhttp/auth"
@@ -128,6 +129,12 @@ func stackHTTPHandler(in stackHTTPInput) http.Handler {
 // [stdauth.Middleware] call, so switching the feature on can never add per-request work to a
 // generation that has it off.
 func selfDefenseAuthHandler(log *slog.Logger, sec HTTPSecurityInput, inner http.Handler) http.Handler {
+	if sec.KeepaliveWheel != nil {
+		next := inner
+		inner = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(stream.ContextWithTimerWheel(r.Context(), sec.KeepaliveWheel)))
+		})
+	}
 	inner = httpcontract.WithIngressAdmission(sec.IngressAdmission, inner)
 	inner = stdauth.BlockAdmission(sec.IdentityBlocks, sec.HTTPAuthProviders, inner)
 	selfDefense := sec.SelfDefense

@@ -70,8 +70,8 @@ func TestBackgroundSponsorshipTravelsWithTheJob(t *testing.T) {
 		Visibility:  "private",
 		SessionMode: auxiliary.SessionModeDetached,
 		Call: &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+			Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "auxiliary request"}}}},
 		},
 	}, auxiliary.SubmitOptions{CoalesceKey: "proxy-memory/funding/job", Timeout: 5 * time.Second})
 	if err != nil {
@@ -121,8 +121,8 @@ func TestBackgroundSponsorshipIsAbsentWithoutADeclaration(t *testing.T) {
 		Visibility:  "private",
 		SessionMode: auxiliary.SessionModeDetached,
 		Call: &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+			Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "auxiliary request"}}}},
 		},
 	}, auxiliary.SubmitOptions{CoalesceKey: "proxy-memory/funding/undeclared", Timeout: 5 * time.Second})
 	if err != nil {
@@ -180,8 +180,8 @@ func TestBackgroundSponsorshipCaptureOwnsItsDeclaredKeys(t *testing.T) {
 		Visibility:  "private",
 		SessionMode: auxiliary.SessionModeDetached,
 		Call: &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+			Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "auxiliary request"}}}},
 		},
 	}, auxiliary.SubmitOptions{CoalesceKey: "proxy-memory/funding/capture", Timeout: 5 * time.Second})
 	if err != nil {

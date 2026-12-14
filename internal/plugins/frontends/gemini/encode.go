@@ -36,7 +36,7 @@ func (s *gemStreamWireScratch) initFrame() {
 func (s *gemStreamWireScratch) flushFinish(w io.Writer, fl http.Flusher, reason string) error {
 	s.cands[0].Content.Parts = s.textParts[:0]
 	s.cands[0].FinishReason = reason
-	return stream.FlushSSEDataJSON(w, fl, s.frame)
+	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
 
 // geminiFinishReason maps a canonical terminal onto the Gemini finishReason
@@ -58,7 +58,7 @@ func (s *gemStreamWireScratch) flushTextDelta(w io.Writer, fl http.Flusher, delt
 	s.textParts[0].FunctionCall = nil
 	s.textParts[0].FileData = nil
 	s.cands[0].Content.Parts = s.textParts[:1]
-	return stream.FlushSSEDataJSON(w, fl, s.frame)
+	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
 
 func (s *gemStreamWireScratch) flushThoughtDelta(w io.Writer, fl http.Flusher, delta string) error {
@@ -67,7 +67,7 @@ func (s *gemStreamWireScratch) flushThoughtDelta(w io.Writer, fl http.Flusher, d
 	s.textParts[0].FunctionCall = nil
 	s.textParts[0].FileData = nil
 	s.cands[0].Content.Parts = s.textParts[:1]
-	return stream.FlushSSEDataJSON(w, fl, s.frame)
+	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
 
 func (s *gemStreamWireScratch) flushToolCall(w io.Writer, fl http.Flusher, id, name, argsStr string) error {
@@ -79,7 +79,7 @@ func (s *gemStreamWireScratch) flushToolCall(w io.Writer, fl http.Flusher, id, n
 	s.toolParts[0].FunctionCall = &s.fc
 	s.toolParts[0].FileData = nil
 	s.cands[0].Content.Parts = s.toolParts[:1]
-	return stream.FlushSSEDataJSON(w, fl, s.frame)
+	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
 
 func (s *gemStreamWireScratch) flushFileDataURI(w io.Writer, fl http.Flusher, uri, mime string) error {
@@ -91,7 +91,7 @@ func (s *gemStreamWireScratch) flushFileDataURI(w io.Writer, fl http.Flusher, ur
 	s.textParts[0].FunctionCall = nil
 	s.textParts[0].FileData = &gemFileDataWire{MIMEType: mime, FileURI: uri}
 	s.cands[0].Content.Parts = s.textParts[:1]
-	return stream.FlushSSEDataJSON(w, fl, s.frame)
+	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
 
 // EncodeOptions controls optional encoding tweaks.

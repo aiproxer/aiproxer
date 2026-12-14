@@ -13,14 +13,6 @@ import (
 
 // helpers for worst-case fixtures.
 
-func benchCallWithMessages(n int) aipapi.Call {
-	msgs := make([]aipapi.Message, 0, n)
-	for i := range n {
-		msgs = append(msgs, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: fmt.Sprintf("bench-msg-%d", i)}}})
-	}
-	return aipapi.Call{Messages: msgs}
-}
-
 func benchCallWithItems(n int) aipapi.Call {
 	items := make([]aipapi.Item, 0, n)
 	for i := range n {
@@ -70,7 +62,7 @@ func (c *countingBenchReader) Snapshot(ctx context.Context, aLegID string) (conv
 }
 
 func BenchmarkProject_NoStateFastPath(b *testing.B) {
-	call := benchCallWithMessages(20)
+	call := benchCallWithItems(20)
 	snap := conversationprojection.Snapshot{}
 	b.ReportAllocs()
 	for b.Loop() {
@@ -78,14 +70,14 @@ func BenchmarkProject_NoStateFastPath(b *testing.B) {
 		if err != nil {
 			b.Fatalf("project: %v", err)
 		}
-		if ev == nil || out.Messages == nil {
+		if ev == nil || out.Items == nil {
 			b.Fatalf("unexpected nil")
 		}
 	}
 }
 
 func BenchmarkProject_4096Tags_20Messages(b *testing.B) {
-	call := benchCallWithMessages(20)
+	call := benchCallWithItems(20)
 	snap := benchSnapshot4096Tags()
 	b.ReportAllocs()
 	for b.Loop() {
@@ -99,26 +91,8 @@ func BenchmarkProject_4096Tags_20Messages(b *testing.B) {
 	}
 }
 
-func BenchmarkProject_64Overlays_256KiB_20Messages(b *testing.B) {
-	call := benchCallWithMessages(20)
-	snap := benchSnapshot64Overlays256KiB()
-	b.ReportAllocs()
-	for b.Loop() {
-		out, ev, err := conversationprojection.Project(call, snap)
-		if err != nil {
-			b.Fatalf("project: %v", err)
-		}
-		if ev.InjectedCount != 64 {
-			b.Fatalf("injected %d want 64", ev.InjectedCount)
-		}
-		if len(out.Instructions) == 0 {
-			b.Fatalf("no injected instructions")
-		}
-	}
-}
-
 func BenchmarkProject_4096Tags_64Overlays_Combined(b *testing.B) {
-	call := benchCallWithMessages(20)
+	call := benchCallWithItems(20)
 	tags := benchSnapshot4096Tags().NeverBackend
 	overlays := benchSnapshot64Overlays256KiB().Steering
 	snap := conversationprojection.Snapshot{StateRevision: 1, NeverBackend: tags, Steering: overlays}
@@ -150,7 +124,7 @@ func BenchmarkProject_ItemAuthority_64Overlays(b *testing.B) {
 }
 
 func BenchmarkReassert_NoState(b *testing.B) {
-	call := benchCallWithMessages(20)
+	call := benchCallWithItems(20)
 	snap := conversationprojection.Snapshot{}
 	b.ReportAllocs()
 	for b.Loop() {
@@ -158,14 +132,14 @@ func BenchmarkReassert_NoState(b *testing.B) {
 		if err != nil {
 			b.Fatalf("reassert: %v", err)
 		}
-		if len(out.Messages) != 20 {
+		if len(out.Items) != 20 {
 			b.Fatalf("unexpected")
 		}
 	}
 }
 
 func BenchmarkReassert_64Overlays(b *testing.B) {
-	base := benchCallWithMessages(10)
+	base := benchCallWithItems(10)
 	snap := benchSnapshot64Overlays256KiB()
 	projected, ev, err := conversationprojection.Project(base, snap)
 	if err != nil {
@@ -182,8 +156,8 @@ func BenchmarkReassert_64Overlays(b *testing.B) {
 		if err != nil {
 			b.Fatalf("reassert: %v", err)
 		}
-		if len(out.Instructions) == 0 {
-			b.Fatalf("no instructions")
+		if len(out.Items) != len(projected.Items) {
+			b.Fatalf("reasserted trajectory lost items")
 		}
 	}
 }
@@ -191,7 +165,7 @@ func BenchmarkReassert_64Overlays(b *testing.B) {
 // BenchmarkReassert_64OverlaysDerivedBaseline covers the fallback path that
 // derives the filtered baseline on the fly instead of receiving the frozen one.
 func BenchmarkReassert_64OverlaysDerivedBaseline(b *testing.B) {
-	base := benchCallWithMessages(20)
+	base := benchCallWithItems(20)
 	snap := benchSnapshot64Overlays256KiB()
 	projected, ev, err := conversationprojection.Project(base, snap)
 	if err != nil {
@@ -203,8 +177,8 @@ func BenchmarkReassert_64OverlaysDerivedBaseline(b *testing.B) {
 		if err != nil {
 			b.Fatalf("reassert: %v", err)
 		}
-		if len(out.Instructions) == 0 {
-			b.Fatalf("no instructions")
+		if len(out.Items) != len(projected.Items) {
+			b.Fatalf("reasserted trajectory lost items")
 		}
 	}
 }
@@ -212,7 +186,7 @@ func BenchmarkReassert_64OverlaysDerivedBaseline(b *testing.B) {
 func BenchmarkSnapshotAndProject_OneSnapshotPerTurn(b *testing.B) {
 	snap := benchSnapshot64Overlays256KiB()
 	reader := &countingBenchReader{snap: snap}
-	call := benchCallWithMessages(20)
+	call := benchCallWithItems(20)
 	b.ReportAllocs()
 	for b.Loop() {
 		// Simulate runtime's snapshotAndProject fast path: exactly one Snapshot per logical turn.
@@ -235,7 +209,7 @@ func BenchmarkSnapshotAndProject_OneSnapshotPerTurn(b *testing.B) {
 }
 
 func BenchmarkFilterNeverBackend_4096Tags(b *testing.B) {
-	call := benchCallWithMessages(20)
+	call := benchCallWithItems(20)
 	snap := benchSnapshot4096Tags()
 	b.ReportAllocs()
 	for b.Loop() {
@@ -246,24 +220,24 @@ func BenchmarkFilterNeverBackend_4096Tags(b *testing.B) {
 	}
 }
 
-// benchCallWithSizedMessages builds the ordinary empty-view fixture: one 2 KiB
-// directive plus n inline 4 KiB messages, so atom normalization dominates.
-func benchCallWithSizedMessages(n, size int) aipapi.Call {
+// benchCallWithSizedItems builds the ordinary empty-view fixture: one 2 KiB
+// directive plus n inline 4 KiB message items, so atom normalization dominates.
+func benchCallWithSizedItems(n, size int) aipapi.Call {
 	instructions := []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: strings.Repeat("s", 2048)}}}}
-	messages := make([]aipapi.Message, 0, n)
+	items := make([]aipapi.Item, 0, n)
 	for i := range n {
 		role := aipapi.RoleAssistant
 		if i%2 == 0 {
 			role = aipapi.RoleUser
 		}
 		text := fmt.Sprintf("%04d-", i) + strings.Repeat("m", size)
-		messages = append(messages, aipapi.Message{Role: role, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}})
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("id-%d", i), Status: aipapi.ItemStatusCompleted, Role: role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}})
 	}
-	return aipapi.Call{Instructions: instructions, Messages: messages}
+	return aipapi.Call{Instructions: instructions, Items: items}
 }
 
 func BenchmarkFilterNeverBackend_EmptyTags(b *testing.B) {
-	call := benchCallWithSizedMessages(20, 4096)
+	call := benchCallWithSizedItems(20, 4096)
 	b.ReportAllocs()
 	for b.Loop() {
 		_, err := conversationprojection.FilterNeverBackend(call, conversationprojection.Snapshot{})
@@ -274,7 +248,7 @@ func BenchmarkFilterNeverBackend_EmptyTags(b *testing.B) {
 }
 
 func BenchmarkFilterNeverBackend_OneTag(b *testing.B) {
-	call := benchCallWithSizedMessages(20, 4096)
+	call := benchCallWithSizedItems(20, 4096)
 	snap := conversationprojection.Snapshot{NeverBackend: []conversationprojection.Tag{{
 		Identity: conversationprojection.MessageIdentity("v1:" + strings.Repeat("0", 64)),
 		Reason:   "bench-unrelated",

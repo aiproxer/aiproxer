@@ -43,6 +43,7 @@ func benchRetryRecvForTrafficEmit() (*retryRecvStream, aipapi.Event, sdk.PartMet
 	ex := TestExecutor()
 	ex.RuntimeSnapshot = snap
 	s := &retryRecvStream{
+		responsePipeline: newResponsePipelineForExecutor(ex),
 		attempt: testAttemptSlot(b2bua.BLegRecord{}, routing.AttemptCandidate{
 			Primary: routing.Primary{Backend: "bench-backend", Model: "m"},
 			Key:     "bench-backend:m",

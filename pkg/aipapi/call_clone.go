@@ -24,7 +24,6 @@ func cloneSlice[S ~[]E, E any](s S) S {
 func CloneCall(c Call) Call {
 	out := c
 	out.Instructions = cloneMessages(c.Instructions)
-	out.Messages = cloneMessages(c.Messages)
 	out.Items = cloneItems(c.Items)
 	out.Decision = cloneDecisionRequest(c.Decision)
 	out.Tools = cloneTools(c.Tools)

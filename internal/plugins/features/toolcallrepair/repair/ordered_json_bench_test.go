@@ -39,27 +39,20 @@ func benchParseAlone(b *testing.B, name string, payload []byte, wantErr bool) {
 	})
 }
 
-func benchPreflightPlusParse(b *testing.B, name string, payload []byte, wantPreflightErr, wantParseErr bool) {
+// benchPreflightPlusParse measures the production fused walk
+// (preflightParseArgsJSON), which replaced the separate preflight and
+// parseOrderedJSON passes. wantErr covers payloads either pass rejected.
+func benchPreflightPlusParse(b *testing.B, name string, payload []byte, wantErr bool) {
 	b.Helper()
 	b.Run(name, func(b *testing.B) {
 		reportInputBytes(b, len(payload))
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
-			err := repair.ExportPreflightArgsJSON(context.Background(), payload, repair.DefaultMaxArgsBytes)
-			if wantPreflightErr {
+			v, err := repair.ExportPreflightParseOrderedJSON(context.Background(), payload, repair.DefaultMaxArgsBytes)
+			if wantErr {
 				if err == nil {
-					b.Fatal("expected preflight error")
-				}
-				continue
-			}
-			if err != nil {
-				b.Fatal(err)
-			}
-			v, err := repair.ExportParseOrderedJSON(payload)
-			if wantParseErr {
-				if err == nil {
-					b.Fatal("expected parse error")
+					b.Fatal("expected fused preflight+parse error")
 				}
 				continue
 			}
@@ -71,13 +64,15 @@ func benchPreflightPlusParse(b *testing.B, name string, payload []byte, wantPref
 	})
 }
 
-func BenchmarkOrderedParse(b *testing.B) {
+type orderedBenchCase struct {
+	name    string
+	payload []byte
+	wantErr bool
+}
+
+func orderedBenchCases() []orderedBenchCase {
 	argsDepth := jsonshape.ToolArgumentsLimits().MaxDepth
-	payloads := []struct {
-		name    string
-		payload []byte
-		wantErr bool
-	}{
+	return []orderedBenchCase{
 		{"depth1", nestedArrayJSON(1), false},
 		{"depth16", nestedArrayJSON(16), false},
 		{"depth32", nestedArrayJSON(32), false},
@@ -88,31 +83,17 @@ func BenchmarkOrderedParse(b *testing.B) {
 		{"duplicate_key", []byte(`{"a":1,"a":2}`), true},
 		{"truncated", []byte(`{"a":1`), true},
 	}
-	for _, tc := range payloads {
+}
+
+func BenchmarkOrderedParse(b *testing.B) {
+	for _, tc := range orderedBenchCases() {
 		benchParseAlone(b, tc.name, tc.payload, tc.wantErr)
 	}
 }
 
 func BenchmarkOrderedPreflightPlusParse(b *testing.B) {
-	argsDepth := jsonshape.ToolArgumentsLimits().MaxDepth
-	cases := []struct {
-		name             string
-		payload          []byte
-		wantPreflightErr bool
-		wantParseErr     bool
-	}{
-		{"depth1", nestedArrayJSON(1), false, false},
-		{"depth16", nestedArrayJSON(16), false, false},
-		{"depth32", nestedArrayJSON(32), false, false},
-		{"depth64", nestedArrayJSON(argsDepth), false, false},
-		{"wide_object_1024", wideObjectJSON(jsonshape.ToolArgumentsLimits().MaxObjectKeys), false, false},
-		{"wide_array_4096", wideArrayJSON(jsonshape.ToolArgumentsLimits().MaxArrayElems), false, false},
-		{"mixed_64KiB", mixedArgsNear64KiB(), false, false},
-		{"duplicate_key", []byte(`{"a":1,"a":2}`), true, false},
-		{"truncated", []byte(`{"a":1`), true, false},
-	}
-	for _, tc := range cases {
-		benchPreflightPlusParse(b, tc.name, tc.payload, tc.wantPreflightErr, tc.wantParseErr)
+	for _, tc := range orderedBenchCases() {
+		benchPreflightPlusParse(b, tc.name, tc.payload, tc.wantErr)
 	}
 }
 
@@ -124,6 +105,32 @@ func BenchmarkEngineRepair_parserContribution(b *testing.B) {
 	in := repair.Input{ToolName: "bulk", ArgsJSON: payload, Catalog: catalog}
 	if _, err := engine.Repair(in); err != nil {
 		b.Fatal(err)
+	}
+	reportInputBytes(b, len(payload))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		out, err := engine.Repair(in)
+		if err != nil {
+			b.Fatal(err)
+		}
+		benchmarkOutcome = out
+	}
+}
+
+// BenchmarkEngineRepair_repairPath measures the production repair path at
+// parser scale: args fail validation (missing required count), the engine
+// takes the ordered walk, inserts the default, marshals, re-decodes and
+// re-validates the candidate. BenchmarkEngineRepair covers the same repairs
+// only on tiny args; this bench prices the ordered-materialization trade-off.
+func BenchmarkEngineRepair_repairPath(b *testing.B) {
+	schema := []byte(`{"type":"object","properties":{"items":{"type":"array"},"count":{"type":"integer","default":3}},"required":["count"],"additionalProperties":true}`)
+	catalog := []aipapi.ToolDef{{Name: "bulk", Parameters: schema}}
+	engine := repair.NewEngine()
+	payload := mixedArgsNear64KiB()
+	in := repair.Input{ToolName: "bulk", ArgsJSON: payload, Catalog: catalog}
+	if out, err := engine.Repair(in); err != nil || out.Kind != repair.OutcomeRewrite {
+		b.Fatalf("warmup: out=%+v err=%v want rewrite via default fill", out, err)
 	}
 	reportInputBytes(b, len(payload))
 	b.ReportAllocs()

@@ -61,9 +61,9 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		Operation:        string(op),
 		DeliveryMode:     string(delivery),
 		TransportMode:    string(transport),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &msg}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &msg}},
 		}},
 	}
 	return &memStream{

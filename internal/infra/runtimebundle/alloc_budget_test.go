@@ -21,6 +21,9 @@ import (
 //
 //nolint:paralleltest // runtime.MemStats TotalAlloc is process-wide; parallel tests would pollute the measurement
 func TestMatchedCanonicalHostAllocBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	const budget = 1.5
 	for _, tc := range []struct {
 		name     string

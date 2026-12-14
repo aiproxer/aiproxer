@@ -14,6 +14,7 @@ func TestOfficialBackendsHaveLifecycleContractTests(t *testing.T) {
 	lifecycleDelegatedToSharedAdapter := map[string]string{
 		"anthropic":            filepath.Join("protocols", "anthropicmessages"),
 		"alibabatokenplanintl": filepath.Join("protocols", "anthropicmessages"),
+		"metaai":               "openaicompat",
 		"gemini":               filepath.Join("protocols", "geminigenerate"),
 		"ollama":               "openaicompat",
 		"ollama-cloud":         "openaicompat",

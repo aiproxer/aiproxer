@@ -162,8 +162,8 @@ func TestCallRuntimeIdentity_ignoresClientCarriedIdentifiers(t *testing.T) {
 // are different conversations: they must not share agent runtime state.
 func TestCallRuntimeIdentity_distinctRequestsNeverShare(t *testing.T) {
 	t.Parallel()
-	first := &aipapi.Call{ID: "req-1", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
-	second := &aipapi.Call{ID: "req-2", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	first := &aipapi.Call{ID: "req-1", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
+	second := &aipapi.Call{ID: "req-2", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	if got, other := CallRuntimeIdentity(first), CallRuntimeIdentity(second); got == other {
 		t.Fatalf("two requests resolved to the same identity %q", got)
 	}
@@ -173,7 +173,7 @@ func TestCallRuntimeIdentity_distinctRequestsNeverShare(t *testing.T) {
 func TestCallRuntimeIdentity_requestFallback(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{"same-id", ""} {
-		call := &aipapi.Call{ID: id, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+		call := &aipapi.Call{ID: id, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 		if first, second := CallRuntimeIdentity(call), CallRuntimeIdentity(call); first == second {
 			t.Fatalf("independent executions with id %q shared identity %q", id, first)
 		}

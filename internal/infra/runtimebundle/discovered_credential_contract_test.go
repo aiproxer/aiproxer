@@ -17,7 +17,7 @@ func staticExportDescriptor(kind string, contract *backendplugin.CredentialContr
 		SafeID: "r/" + kind + ".json",
 		Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "com.aiproxer." + kind, ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "com.aiproxer." + kind, ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{
 				Kind: kind, CredentialMode: backendplugin.CredentialModeStatic,
 				AccessScope: backendplugin.AccessScopeAny, ProcessSharing: backendplugin.ProcessSharingPerInstance,
@@ -33,7 +33,7 @@ func collectOne(t *testing.T, d discovery.Descriptor) ([]runtimebundle.Validated
 	snap, err := catalog.Resolve(catalog.Input{
 		Discovered:  []discovery.Descriptor{d},
 		TrustBySafe: map[string]trust.VerifyResult{d.SafeID: {Reason: trust.ReasonOK, Artifact: art}},
-		HostMajor:   1, HostMinor: 0,
+		HostMajor:   backendplugin.ProtocolMajorV2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatalf("catalog resolve: %v", err)
@@ -61,7 +61,7 @@ func TestDiscovered_UnregisteredStaticKindRejected(t *testing.T) {
 	t.Parallel()
 	contract, ok := inframanifest.LookupCanonicalContract("openrouter")
 	if !ok {
-		t.Skip("registry unavailable; namespace tests cover registration")
+		t.Fatal("openrouter must be registered")
 	}
 	d := staticExportDescriptor("future-acme-inference", &contract)
 	if _, err := collectOne(t, d); err == nil {
@@ -122,7 +122,7 @@ func TestDiscovered_NonStaticExportWithoutContractAdmitted(t *testing.T) {
 		SafeID: "r/nostatic.json",
 		Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "com.aiproxer.nostatic", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "com.aiproxer.nostatic", ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{
 				Kind: kind, CredentialMode: backendplugin.CredentialModeNone,
 				AccessScope: backendplugin.AccessScopeLocalOnly, ProcessSharing: backendplugin.ProcessSharingPerInstance,

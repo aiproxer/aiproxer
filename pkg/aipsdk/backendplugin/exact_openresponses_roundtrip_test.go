@@ -32,7 +32,6 @@ func TestConvertCharacterization_ExactOpenResponsesInvocationRoundTrip(t *testin
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
 		PromptCacheKey: "conv-1",
-		ItemAuthority:  true,
 		Items: []backendplugin.InvocationItem{
 			{
 				Kind: "message", ID: "file-1", Status: "completed", Role: backendplugin.RoleUser,
@@ -131,8 +130,12 @@ func TestConvertCharacterization_LegacyPartExactReasoningRoundTrip(t *testing.T)
 	msg := backendplugin.Message{Role: backendplugin.RoleAssistant, Parts: []backendplugin.Part{part}}
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{msg},
-		Options:  backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
+		Instructions: []backendplugin.Message{msg},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleAssistant,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}},
+		}},
+		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
 	if err := inv.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -169,7 +172,11 @@ func TestConvertCharacterization_LegacyPartExactReasoningPresenceAndEmptyValues(
 			}
 			inv := backendplugin.Invocation{
 				RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-				Messages: []backendplugin.Message{{Role: backendplugin.RoleAssistant, Parts: []backendplugin.Part{part}}},
+				Instructions: []backendplugin.Message{{Role: backendplugin.RoleAssistant, Parts: []backendplugin.Part{part}}},
+				Items: []backendplugin.InvocationItem{{
+					Kind: "message", ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleAssistant,
+					Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}},
+				}},
 			}
 			wire, err := backendplugin.InvocationToProto(inv)
 			if err != nil {
@@ -225,7 +232,7 @@ func TestApplyOrderedItemWire_preservesExactOpenResponsesFields(t *testing.T) {
 	}
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("x")}}}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("x")}}}},
 	}
 	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, exactNegotiation()); err != nil {
 		t.Fatal(err)
@@ -233,7 +240,7 @@ func TestApplyOrderedItemWire_preservesExactOpenResponsesFields(t *testing.T) {
 	if inv.PromptCacheKey != "conv-1" {
 		t.Fatalf("prompt_cache_key=%q", inv.PromptCacheKey)
 	}
-	if !backendplugin.HasItemAuthorityInvocation(inv) {
+	if len(inv.Items) == 0 {
 		t.Fatal("expected item authority")
 	}
 	filePart := inv.Items[0].Content[0]
@@ -270,7 +277,6 @@ func TestCallFromInvocation_preservesExactOpenResponsesFields(t *testing.T) {
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
 		PromptCacheKey: "conv-1",
-		ItemAuthority:  true,
 		Items: []backendplugin.InvocationItem{
 			{
 				Kind: "message", ID: "file-1", Status: "completed", Role: backendplugin.RoleUser,

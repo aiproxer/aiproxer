@@ -12,23 +12,50 @@ import (
 func TestPreparedInputSummary_ItemInstructionEnvelope(t *testing.T) {
 	t.Parallel()
 	instruction := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("directive")}}
-	user := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}
-	legacy := PreparedInputSummaryFromCall(aipapi.Call{Instructions: []aipapi.Message{instruction}, Messages: []aipapi.Message{user}})
 	ordered := PreparedInputSummaryFromCall(aipapi.Call{Instructions: []aipapi.Message{instruction}, Items: []aipapi.Item{{
 		Kind: aipapi.ItemKindMessage, ID: "u", Role: aipapi.RoleUser,
 		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 	}}})
-	if !ordered.TextBytesPresent || ordered.TextBytes != 14 || !reflect.DeepEqual(legacy, ordered) {
-		t.Fatalf("complete prompt summary = %#v, legacy %#v", ordered, legacy)
+	if !ordered.TextBytesPresent || ordered.TextBytes != 14 {
+		t.Fatalf("complete prompt summary = %#v", ordered)
+	}
+}
+
+// TestPreparedInputSummary_AuthorityShapes pins the prepared-input summary
+// for every authority shape the 2601-07 metering-arm deletion must not
+// change: item authority (above), envelope-only, empty-items continuation,
+// and Decision calls. The envelope-only and empty-items shapes count only
+// the Instructions envelope; a Decision call counts no trajectory text.
+func TestPreparedInputSummary_AuthorityShapes(t *testing.T) {
+	t.Parallel()
+	instruction := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("directive")}}
+
+	envelopeOnly := PreparedInputSummaryFromCall(aipapi.Call{Instructions: []aipapi.Message{instruction}})
+	if !envelopeOnly.TextBytesPresent || envelopeOnly.TextBytes != 9 {
+		t.Fatalf("envelope-only summary = %#v, want textBytes=9", envelopeOnly)
+	}
+
+	emptyItems := PreparedInputSummaryFromCall(aipapi.Call{Instructions: []aipapi.Message{instruction}, Items: []aipapi.Item{}, PreviousResponseID: "parent"})
+	if !emptyItems.TextBytesPresent || emptyItems.TextBytes != 9 {
+		t.Fatalf("empty-items continuation summary = %#v, want textBytes=9", emptyItems)
+	}
+
+	decision := PreparedInputSummaryFromCall(aipapi.Call{Decision: &aipapi.DecisionRequest{
+		Evidence:  []byte(`{"prompt":"ship?"}`),
+		Questions: []aipapi.DecisionQuestion{{ID: "is-ok", Kind: aipapi.DecisionKindNoul}},
+	}})
+	if !decision.TextBytesPresent || decision.TextBytes != 0 || decision.MethodRef != "local.boundary.canonical.v1" {
+		t.Fatalf("decision summary = %#v, want textBytes=0 with canonical methodRef", decision)
 	}
 }
 
 func TestPhase6BoundaryPreparedInputUsesAdapterFinalRepresentation(t *testing.T) {
 	t.Parallel()
 	acc := NewBoundaryAccumulator(BoundaryConfig{MaxTextBytes: 64, MaxMediaEntries: 8})
-	acc.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "before"}, {Kind: aipapi.PartImageRef, ImageRef: "ingress", ImageMIME: "image/png"}},
+	acc.PrepareCall(aipapi.Call{Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "before"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "ingress", ImageMIME: "image/png"}},
 	}}})
 	acc.ObservePreparedInput(PreparedInputSummary{
 		TextBytes:        6,
@@ -203,7 +230,7 @@ func TestPhase6BoundaryLifecycleStatesAreDurableAndReplayStable(t *testing.T) {
 		{
 			name: "prepared-only",
 			mark: func(acc *BoundaryAccumulator) {
-				acc.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("prepared")}}}})
+				acc.PrepareCall(aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prepared"}}}}})
 			},
 			attempted: "0",
 			accepted:  "unavailable",
@@ -211,7 +238,7 @@ func TestPhase6BoundaryLifecycleStatesAreDurableAndReplayStable(t *testing.T) {
 		{
 			name: "open-failed",
 			mark: func(acc *BoundaryAccumulator) {
-				acc.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("failed")}}}})
+				acc.PrepareCall(aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "failed"}}}}})
 				acc.MarkAttempted()
 				acc.MarkAccepted(false)
 			},
@@ -222,7 +249,7 @@ func TestPhase6BoundaryLifecycleStatesAreDurableAndReplayStable(t *testing.T) {
 		{
 			name: "open-accepted",
 			mark: func(acc *BoundaryAccumulator) {
-				acc.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("accepted")}}}})
+				acc.PrepareCall(aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "accepted"}}}}})
 				acc.MarkAttempted()
 				acc.MarkAccepted(true)
 			},

@@ -39,7 +39,7 @@ func TestReassert_Pure_LateTransformRemovesAndReintroduces(t *testing.T) {
 	}
 	snap := conversationview.Snapshot{StateRevision: 1, NeverBackend: []conversationview.Tag{{Identity: taggedID, Reason: "r"}}, Steering: []conversationprojection.Overlay{overlay.ToProjectionOverlay()}}
 	// Build original client call that includes tagged (client replays it) plus users
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user1, taggedMsg, user2}}
+	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(user1, taggedMsg, user2)}
 	// Early projection baseline
 	baseline, ev, err := conversationprojection.Project(clientCall, snap)
 	if err != nil {
@@ -51,16 +51,15 @@ func TestReassert_Pure_LateTransformRemovesAndReintroduces(t *testing.T) {
 	// Simulate late transform that reintroduces tagged and deletes steering
 	late := aipapi.CloneCall(baseline)
 	// reintroduce tagged at tail
-	late.Messages = append(late.Messages, taggedMsg)
-	// delete steering from Instructions (find and remove)
-	var filteredInstr []aipapi.Message
-	for _, m := range late.Instructions {
-		if m.Parts[0].Text == "steering-stable" {
+	late.Items = append(late.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "tagged-late", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "local-tagged"}}})
+	var keptLate []aipapi.Item
+	for _, it := range late.Items {
+		if it.ID == "aip-steering-ov-stable" {
 			continue
 		}
-		filteredInstr = append(filteredInstr, m)
+		keptLate = append(keptLate, it)
 	}
-	late.Instructions = filteredInstr
+	late.Items = keptLate
 	// Now late has tagged reintroduced and steering deleted
 	// Reassert should repair
 	filtered, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
@@ -69,9 +68,11 @@ func TestReassert_Pure_LateTransformRemovesAndReintroduces(t *testing.T) {
 		t.Fatalf("Reassert: %v", err)
 	}
 	// Verify tagged absent
-	for _, m := range repaired.Messages {
-		if id, _ := conversationview.MessageIdentityOf(m); id == taggedID {
-			t.Fatalf("repaired still contains reintroduced tagged")
+	for _, it := range repaired.Items {
+		if it.Kind == aipapi.ItemKindMessage {
+			if id, _ := conversationprojection.ItemIdentityOf(it); id == taggedID {
+				t.Fatalf("repaired still contains reintroduced tagged")
+			}
 		}
 	}
 	for _, m := range repaired.Instructions {
@@ -80,11 +81,11 @@ func TestReassert_Pure_LateTransformRemovesAndReintroduces(t *testing.T) {
 		}
 	}
 	// Verify steering exactly once at correct stable prefix placement (after sys)
-	if len(repaired.Instructions) != 2 {
-		t.Fatalf("repaired Instructions len %d want 2", len(repaired.Instructions))
+	if len(repaired.Instructions) != 1 || repaired.Instructions[0].Parts[0].Text != "sys" {
+		t.Fatalf("repaired Instructions wrong %+v", repaired.Instructions)
 	}
-	if repaired.Instructions[0].Parts[0].Text != "sys" || repaired.Instructions[1].Parts[0].Text != "steering-stable" {
-		t.Fatalf("steering placement wrong %+v", repaired.Instructions)
+	if len(repaired.Items) != 3 || repaired.Items[0].Content[0].Text != "steering-stable" {
+		t.Fatalf("steering placement wrong %+v", repaired.Items)
 	}
 	if err := repaired.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -104,19 +105,19 @@ func TestReassert_Pure_DuplicateAndMove(t *testing.T) {
 		AnchorMissingPolicy: conversationview.AnchorFailClosed, Reason: "r",
 	}
 	snap := conversationview.Snapshot{StateRevision: 1, Steering: []conversationprojection.Overlay{overlay.ToProjectionOverlay()}}
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user1, {Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("a1")}}, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user2")}}}}
+	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(user1, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("a1")}}, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user2")}})}
 	baseline, ev, _ := conversationprojection.Project(clientCall, snap)
 	// Late duplicate: duplicate steering at tail
 	late := aipapi.CloneCall(baseline)
 	// Find steering message (should be after user1)
-	var steeringMsg aipapi.Message
-	for _, m := range late.Messages {
-		if m.Parts[0].Text == "steering-fixed" {
-			steeringMsg = m
+	var steeringItem aipapi.Item
+	for _, it := range late.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "steering-fixed" {
+			steeringItem = it
 			break
 		}
 	}
-	late.Messages = append(late.Messages, steeringMsg) // duplicate at tail
+	late.Items = append(late.Items, steeringItem)
 	filteredDup, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
 	repaired, _, err := conversationprojection.Reassert(late, snap, ev.Provenance, filteredDup)
 	if err != nil {
@@ -124,25 +125,24 @@ func TestReassert_Pure_DuplicateAndMove(t *testing.T) {
 	}
 	// Count steering occurrences
 	count := 0
-	for _, m := range repaired.Messages {
-		if m.Parts[0].Text == "steering-fixed" {
+	for _, it := range repaired.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "steering-fixed" {
 			count++
 		}
 	}
 	if count != 1 {
-		t.Fatalf("duplicate not fixed, count %d want 1, msgs %+v", count, repaired.Messages)
+		t.Fatalf("duplicate not fixed, count %d want 1, items %+v", count, repaired.Items)
 	}
 	// Move case: move steering to tail (remove from correct place, add at tail)
 	late2 := aipapi.CloneCall(baseline)
-	var filtered []aipapi.Message
-	for _, m := range late2.Messages {
-		if m.Parts[0].Text == "steering-fixed" {
+	var filtered []aipapi.Item
+	for _, it := range late2.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "steering-fixed" {
 			continue
 		}
-		filtered = append(filtered, m)
+		filtered = append(filtered, it)
 	}
-	late2.Messages = filtered
-	late2.Messages = append(late2.Messages, steeringMsg) // moved to tail
+	late2.Items = append(filtered, steeringItem)
 	filteredMove, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
 	repaired2, _, err := conversationprojection.Reassert(late2, snap, ev.Provenance, filteredMove)
 	if err != nil {
@@ -150,16 +150,16 @@ func TestReassert_Pure_DuplicateAndMove(t *testing.T) {
 	}
 	// Steering should be back after user1, not at tail
 	idx := -1
-	for i, m := range repaired2.Messages {
-		if m.Parts[0].Text == "steering-fixed" {
+	for i, it := range repaired2.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "steering-fixed" {
 			idx = i
 			break
 		}
 	}
 	if idx != 1 {
-		t.Fatalf("move not fixed, idx %d want 1, msgs %+v", idx, repaired2.Messages)
+		t.Fatalf("move not fixed, idx %d want 1, items %+v", idx, repaired2.Items)
 	}
-	if repaired2.Messages[len(repaired2.Messages)-1].Parts[0].Text == "steering-fixed" && idx == len(repaired2.Messages)-1 {
+	if repaired2.Items[len(repaired2.Items)-1].Content[0].Text == "steering-fixed" && idx == len(repaired2.Items)-1 {
 		t.Fatalf("steering still at tail")
 	}
 }
@@ -178,9 +178,9 @@ func TestReassert_FailClosed_AnchorMissing(t *testing.T) {
 	}
 	snap := conversationview.Snapshot{StateRevision: 1, Steering: []conversationprojection.Overlay{overlay.ToProjectionOverlay()}}
 	// Call without anchor (user1 missing due to truncation)
-	call := aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("other")}}}}
+	call := aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "other"}}}}}
 
-	_, ev, _ := conversationprojection.Project(aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}}, Messages: []aipapi.Message{user1}}, snap)
+	_, ev, _ := conversationprojection.Project(aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}}, Items: runtimeEnvelopedItems(user1)}, snap)
 	// Reassert with missing anchor should fail
 	filteredFail, _ := conversationprojection.FilterNeverBackend(call, snap)
 	_, _, err := conversationprojection.Reassert(call, snap, ev.Provenance, filteredFail)
@@ -189,68 +189,6 @@ func TestReassert_FailClosed_AnchorMissing(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "anchor") {
 		t.Fatalf("wrong error %v", err)
-	}
-}
-
-func TestReassert_Collision_Legacy_PreservesLegitimateSameRoleText(t *testing.T) {
-	t.Parallel()
-	// User naturally has same role/text as steering (RoleSystem same text)
-	sys := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}
-	collidingText := "collision-text"
-	userColliding := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(collidingText)}}
-	overlay := conversationview.SteeringOverlay{
-		OverlayID: "ov-collide", Revision: 1, SlotOrdinal: 1, Active: true,
-		Message:             conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: collidingText},
-		Placement:           conversationview.StoredPlacement{Kind: conversationview.PlacementStablePrefix},
-		AnchorMissingPolicy: conversationview.AnchorStablePrefixFallback, Reason: "r",
-	}
-	snap := conversationview.Snapshot{StateRevision: 1, Steering: []conversationprojection.Overlay{overlay.ToProjectionOverlay()}}
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{userColliding}}
-	baseline, ev, _ := conversationprojection.Project(clientCall, snap)
-	// baseline should have sys, steering, userColliding? Actually stable prefix steering after sys, then userColliding
-	if len(baseline.Instructions) != 2 {
-		t.Fatalf("baseline Instructions %d want 2", len(baseline.Instructions))
-	}
-	// Late transform deletes steering (simulating late delete)
-	late := aipapi.CloneCall(baseline)
-	var filteredInstr []aipapi.Message
-	for _, m := range late.Instructions {
-		// Remove the first occurrence of collidingText at prefix (steering), keep user at messages? But both have same text, need to distinguish by position
-		// For this test, steering is in Instructions, user is in Messages, so distinct slices
-		if m.Parts[0].Text == collidingText && len(filteredInstr) == 1 {
-			// This is steering in Instructions at index 1
-			continue
-		}
-		filteredInstr = append(filteredInstr, m)
-	}
-	late.Instructions = filteredInstr
-	// Now late has no steering in Instructions, but still has userColliding in Messages
-	filtered, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
-	repaired, _, err := conversationprojection.Reassert(late, snap, ev.Provenance, filtered)
-	if err != nil {
-		t.Fatalf("Reassert collision legacy: %v", err)
-	}
-	// Verify steering restored in Instructions and user preserved in Messages
-	if len(repaired.Instructions) != 2 || repaired.Instructions[1].Parts[0].Text != collidingText {
-		t.Fatalf("steering not restored correctly %+v", repaired.Instructions)
-	}
-	if len(repaired.Messages) != 1 || repaired.Messages[0].Parts[0].Text != collidingText {
-		t.Fatalf("legitimate user lost %+v", repaired.Messages)
-	}
-	// Ensure total count of collidingText is 2 (one steering, one user)
-	count := 0
-	for _, m := range repaired.Instructions {
-		if m.Parts[0].Text == collidingText {
-			count++
-		}
-	}
-	for _, m := range repaired.Messages {
-		if m.Parts[0].Text == collidingText {
-			count++
-		}
-	}
-	if count != 2 {
-		t.Fatalf("collision count %d want 2", count)
 	}
 }
 
@@ -312,36 +250,34 @@ func TestReassert_DuplicateIdenticalOverlays_BothAuthorities(t *testing.T) {
 		AnchorMissingPolicy: conversationview.AnchorStablePrefixFallback, Reason: "r",
 	}
 	snap := conversationview.Snapshot{StateRevision: 1, Steering: []conversationprojection.Overlay{overlay1.ToProjectionOverlay(), overlay2.ToProjectionOverlay()}}
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user}}
+	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(user)}
 	baseline, ev, _ := conversationprojection.Project(clientCall, snap)
-	if len(baseline.Instructions) != 3 {
-		t.Fatalf("baseline duplicate len %d want 3", len(baseline.Instructions))
+	if len(baseline.Items) != 3 {
+		t.Fatalf("baseline duplicate len %d want 3", len(baseline.Items))
 	}
-	// Late duplicates again (adds third copy at tail)
 	late := aipapi.CloneCall(baseline)
-	dupMsg := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("duplicate-steer")}}
-	late.Instructions = append(late.Instructions, dupMsg)
+	dupItem := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "dup-late", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "duplicate-steer"}}}
+	late.Items = append(late.Items, dupItem)
 	filtered, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
 	repaired, _, err := conversationprojection.Reassert(late, snap, ev.Provenance, filtered)
 	if err != nil {
 		t.Fatalf("duplicate reassert: %v", err)
 	}
 	count := 0
-	for _, m := range repaired.Instructions {
-		if m.Parts[0].Text == "duplicate-steer" {
+	for _, it := range repaired.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "duplicate-steer" {
 			count++
 		}
 	}
 	if count != 2 {
 		t.Fatalf("duplicate identical count %d want 2", count)
 	}
-	// Verify SlotOrdinal order preserved (ov-dup1 before ov-dup2)
-	if repaired.Instructions[1].Parts[0].Text != "duplicate-steer" || repaired.Instructions[2].Parts[0].Text != "duplicate-steer" {
-		t.Fatalf("order wrong %+v", repaired.Instructions)
+	if repaired.Items[0].Content[0].Text != "duplicate-steer" || repaired.Items[1].Content[0].Text != "duplicate-steer" {
+		t.Fatalf("order wrong %+v", repaired.Items)
 	}
 }
 
-func TestReassert_VerifyAdaptation_FullProjection(t *testing.T) {
+func TestReassert_VerifyOrderedProjection_FullProjection(t *testing.T) {
 	t.Parallel()
 	sys := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}
 	user1 := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user1")}}
@@ -357,35 +293,35 @@ func TestReassert_VerifyAdaptation_FullProjection(t *testing.T) {
 	tagged := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("tagged-verify")}}
 	taggedID, _ := conversationview.MessageIdentityOf(tagged)
 	snap.NeverBackend = []conversationview.Tag{{Identity: taggedID, Reason: "r"}}
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user1, tagged, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user2")}}}}
+	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(user1, tagged, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user2")}})}
 	baseline, ev, _ := conversationprojection.Project(clientCall, snap)
 	filtered, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
 	reasserted, _, _ := conversationprojection.Reassert(baseline, snap, ev.Provenance, filtered)
-	// Simulate adapted call that moves steering to tail (should be rejected)
-	adaptedMoved := aipapi.CloneCall(reasserted)
-	var steeringMsg aipapi.Message
-	var filteredMsgs []aipapi.Message
-	for _, m := range adaptedMoved.Messages {
-		if m.Parts[0].Text == "verify-steer" {
-			steeringMsg = m
+	// Simulate a tampered ordered call that moves steering to tail (should be rejected)
+	moved := aipapi.CloneCall(reasserted)
+	var steeringItem aipapi.Item
+	var filteredItems []aipapi.Item
+	for _, it := range moved.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "verify-steer" {
+			steeringItem = it
 			continue
 		}
-		filteredMsgs = append(filteredMsgs, m)
+		filteredItems = append(filteredItems, it)
 	}
-	adaptedMoved.Messages = append(filteredMsgs, steeringMsg) // moved to tail
-	err := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, adaptedMoved, snap, ev.Provenance)
+	moved.Items = append(filteredItems, steeringItem)
+	err := conversationprojection.VerifyOrderedProjection(moved, snap, ev.Provenance)
 	if err == nil {
-		t.Fatal("expected adaptation move to be rejected")
+		t.Fatal("expected moved steering to be rejected")
 	}
-	// Correct adaptation (no move) should pass
-	err = conversationprojection.VerifyAdaptationPreservesProjection(reasserted, reasserted, snap, ev.Provenance)
+	// The untampered ordered call should pass
+	err = conversationprojection.VerifyOrderedProjection(reasserted, snap, ev.Provenance)
 	if err != nil {
-		t.Fatalf("correct adaptation should pass: %v", err)
+		t.Fatalf("correct ordered call should pass: %v", err)
 	}
-	// Adapted with reintroduced never_backend should fail
-	adaptedWithTagged := aipapi.CloneCall(reasserted)
-	adaptedWithTagged.Messages = append(adaptedWithTagged.Messages, tagged)
-	err = conversationprojection.VerifyAdaptationPreservesProjection(reasserted, adaptedWithTagged, snap, ev.Provenance)
+	// Ordered call with reintroduced never_backend should fail
+	withTagged := aipapi.CloneCall(reasserted)
+	withTagged.Items = append(withTagged.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "tagged-verify", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "tagged-verify"}}})
+	err = conversationprojection.VerifyOrderedProjection(withTagged, snap, ev.Provenance)
 	if err == nil {
 		t.Fatal("expected never_backend reintroduced to be rejected")
 	}
@@ -405,7 +341,7 @@ func TestReassert_Runtime_NoReaderDuringAttemptsAndPTB(t *testing.T) {
 	tmpEx.ConversationViewTagger = nil
 	tmpEx.Bus = hooks.New(hooks.Config{})
 	tmpEx.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(tmpEx.Bus, extensions.SnapshotOptions{})
-	tmpCall := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("init")}}}}
+	tmpCall := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "init"}}}}}
 	prTmp, _, cleanupTmp, err := tmpEx.prepareRequest(execDetachedCtx(ctx), tmpCall)
 	if err != nil {
 		t.Fatal(err)
@@ -467,11 +403,11 @@ func TestReassert_Runtime_NoReaderDuringAttemptsAndPTB(t *testing.T) {
 	// Need to set routing selector to openai
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
+		Items: runtimeEnvelopedItems(
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
 			taggedMsg,
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
-		},
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
+		),
 	}
 	// Need to set session to use same A-leg? Use detached but we need to force same A-leg via secure session? For detached, it creates new A-leg each time.
 	// Instead we use secure path with same A-leg via previous prepare's A-leg? Hard to force same A-leg without secure session.
@@ -489,8 +425,9 @@ func TestReassert_Runtime_NoReaderDuringAttemptsAndPTB(t *testing.T) {
 		t.Fatalf("expected exactly 1 snapshot during Execute, got %d", count.Load())
 	}
 	// Verify backend Open does not contain tagged and contains steering exactly once
-	for _, m := range capturedOpen.Messages {
-		if id, _ := conversationview.MessageIdentityOf(m); id == taggedID {
+	normalizedOpen := aipapi.NormalizedItems(capturedOpen)
+	for _, it := range normalizedOpen[len(capturedOpen.Instructions):] {
+		if id, err := conversationprojection.ItemIdentityOf(it); err == nil && id == taggedID {
 			t.Fatalf("backend Open still contains reintroduced tagged")
 		}
 	}
@@ -505,9 +442,11 @@ func TestReassert_Runtime_NoReaderDuringAttemptsAndPTB(t *testing.T) {
 			steeringCount++
 		}
 	}
-	for _, m := range capturedOpen.Messages {
-		if m.Parts[0].Text == "runtime-steering" {
-			steeringCount++
+	for _, it := range normalizedOpen[len(capturedOpen.Instructions):] {
+		for _, cp := range it.Content {
+			if cp.Text == "runtime-steering" {
+				steeringCount++
+			}
 		}
 	}
 	if steeringCount != 1 {
@@ -547,7 +486,7 @@ func (r *reintroduceAndDeleteTransform) FailureMode() sdkhooks.FailureMode {
 
 func (r *reintroduceAndDeleteTransform) Handle(ctx context.Context, call *aipapi.Call, meta request.RequestMeta, svc request.Services) error {
 	// Reintroduce tagged at tail
-	call.Messages = append(call.Messages, r.tagged)
+	call.Items = runtimeAppendEnvelopedItems(call.Items, r.tagged)
 	// Delete steering from Instructions/Messages
 	var ni []aipapi.Message
 	for _, m := range call.Instructions {
@@ -557,15 +496,14 @@ func (r *reintroduceAndDeleteTransform) Handle(ctx context.Context, call *aipapi
 		ni = append(ni, m)
 	}
 	call.Instructions = ni
-	var nm []aipapi.Message
-	for _, m := range call.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == r.steeringText {
+	var nm []aipapi.Item
+	for _, it := range call.Items {
+		if len(it.Content) > 0 && it.Content[0].Text == r.steeringText {
 			continue
 		}
-		nm = append(nm, m)
+		nm = append(nm, it)
 	}
-	call.Messages = nm
-	// Also handle Items authority? For this test we use legacy, so fine.
+	call.Items = nm
 	return nil
 }
 

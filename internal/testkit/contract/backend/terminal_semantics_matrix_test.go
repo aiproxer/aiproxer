@@ -155,6 +155,16 @@ var backendTerminalMatrix = map[string]map[backendTerminalConcern]backendTermina
 		backendConcernUpstreamError: {run: backendSystemOneErrorCell},
 		backendConcernUsageReported: {run: backendSystemOneUsageCell},
 	},
+	"meta-ai": {
+		backendConcernCleanText:     {sameAs: "openai-responses"},
+		backendConcernCleanToolCall: {sameAs: "openai-responses"},
+		backendConcernOutputLimit:   {sameAs: "openai-responses"},
+		backendConcernContentFilter: {sameAs: "openai-responses"},
+		backendConcernEmptyTurn:     {sameAs: "openai-responses"},
+		backendConcernCancellation:  {sameAs: "openai-responses"},
+		backendConcernUpstreamError: {sameAs: "openai-responses"},
+		backendConcernUsageReported: {sameAs: "openai-responses"},
+	},
 	"alibaba-token-plan-intl": {
 		backendConcernCleanText:     {sameAs: "anthropic"},
 		backendConcernCleanToolCall: {sameAs: "anthropic"},
@@ -358,8 +368,8 @@ func backendUpstreamErrorCell(familyID string) func(t *testing.T) {
 		srv := backendTerminalHostedServer(probe)
 		t.Cleanup(srv.Close)
 		call := aipapi.Call{
-			ID:       "terminal-upstream-error",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			ID:    "terminal-upstream-error",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			Invocation: aipapi.Invocation{
 				Operation:     operationForFamily(familyID),
 				TransportMode: aipapi.TransportModeStreaming,
@@ -410,8 +420,8 @@ func backendUsageCell(familyID string) func(t *testing.T) {
 		srv := backendTerminalHostedServer(probe)
 		t.Cleanup(srv.Close)
 		call := aipapi.Call{
-			ID:       "terminal-usage-reported",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			ID:    "terminal-usage-reported",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			Invocation: aipapi.Invocation{
 				Operation:     operationForFamily(familyID),
 				TransportMode: aipapi.TransportModeNonStreaming,
@@ -456,7 +466,7 @@ func backendOpenResponsesCompatErrorCell(t *testing.T) {
 	t.Cleanup(srv.Close)
 	call := aipapi.Call{
 		ID:         "terminal-upstream-error",
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeNonStreaming},
 	}
 	events, openErr := driveBackendTerminal(t, standardplugins.CustomOpenResponsesCompatibleID, srv, probe, call)
@@ -479,7 +489,7 @@ func backendOpenResponsesCompatUsageCell(t *testing.T) {
 	t.Cleanup(srv.Close)
 	call := aipapi.Call{
 		ID:         "terminal-usage-reported",
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeNonStreaming},
 	}
 	events, openErr := driveBackendTerminal(t, standardplugins.CustomOpenResponsesCompatibleID, srv, probe, call)
@@ -683,8 +693,8 @@ func backendLimitCell(familyID string) func(t *testing.T) {
 		srv := backendTerminalLimitServer(t, probe, familyID)
 		t.Cleanup(srv.Close)
 		call := aipapi.Call{
-			ID:       "terminal-output-limit",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			ID:    "terminal-output-limit",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			Invocation: aipapi.Invocation{
 				Operation:     operationForFamily(familyID),
 				TransportMode: aipapi.TransportModeNonStreaming,
@@ -809,8 +819,8 @@ func driveBackendTerminalCall(t *testing.T, familyID string, withTools bool) []a
 	srv := backendTerminalDefaultServer(probe, familyID)
 	t.Cleanup(srv.Close)
 	call := aipapi.Call{
-		ID:       "terminal-clean",
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		ID:    "terminal-clean",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     operationForFamily(familyID),
 			TransportMode: aipapi.TransportModeNonStreaming,
@@ -868,8 +878,8 @@ func backendRefusalCell(familyID string) func(t *testing.T) {
 		srv := backendTerminalRefusalServer(t, probe, familyID)
 		t.Cleanup(srv.Close)
 		call := aipapi.Call{
-			ID:       "terminal-content-filter",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			ID:    "terminal-content-filter",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			Invocation: aipapi.Invocation{
 				Operation:     operationForFamily(familyID),
 				TransportMode: aipapi.TransportModeNonStreaming,
@@ -1006,8 +1016,8 @@ func backendEmptyCell(familyID string) func(t *testing.T) {
 		for _, mode := range modes {
 			probe.Reset()
 			call := aipapi.Call{
-				ID:       "terminal-empty-turn",
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				ID:    "terminal-empty-turn",
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 				Invocation: aipapi.Invocation{
 					Operation:     operationForFamily(familyID),
 					TransportMode: mode,
@@ -1287,13 +1297,13 @@ func backendCancelView(t *testing.T, familyID string, srv *httptest.Server) (Exe
 	case standardplugins.CustomOpenResponsesCompatibleID:
 		call = aipapi.Call{
 			ID:         "terminal-cancellation",
-			Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeNonStreaming},
 		}
 	default:
 		call = aipapi.Call{
-			ID:       "terminal-cancellation",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			ID:    "terminal-cancellation",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			Invocation: aipapi.Invocation{
 				Operation:     operationForFamily(familyID),
 				TransportMode: aipapi.TransportModeStreaming,

@@ -39,7 +39,7 @@ func benchSnapshotDistinctOverlays(n, textBytes int) conversationprojection.Snap
 func BenchmarkReassert_DistinctOverlays(b *testing.B) {
 	for _, overlays := range []int{1, 4, 16, 64} {
 		b.Run(fmt.Sprintf("overlays=%d", overlays), func(b *testing.B) {
-			base := benchCallWithMessages(10)
+			base := benchCallWithItems(10)
 			snap := benchSnapshotDistinctOverlays(overlays, 4096)
 			projected, ev, err := conversationprojection.Project(base, snap)
 			if err != nil {

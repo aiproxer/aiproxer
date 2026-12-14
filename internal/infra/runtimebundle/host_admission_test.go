@@ -51,7 +51,7 @@ func TestLivePolicyAttachmentStartupRefusal(t *testing.T) {
 						h.PreparePolicy = func(context.Context, yaml.Node) (func(), error) { return nil, nil }
 					}
 					if tc.bind {
-						h.BindPolicyCommands = func(hostadmission.PolicyCommand) {}
+						h.BindPolicyCommands = func(hostadmission.PolicyCommandExecutor) {}
 					}
 					return h, nil
 				}
@@ -69,6 +69,7 @@ func TestLivePolicyAttachmentStartupRefusal(t *testing.T) {
 }
 
 func TestHostAdmission_AttachmentCleanupOnRollbackAndClose(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"factory error", "invalid hooks", "compile error", "close"} {
 		t.Run(stage, func(t *testing.T) {
 			path := MaterializeExampleConfigForTest(t, filepath.Join("..", "..", "..", "config", "examples", "dogfood-local-stub.yaml"))

@@ -25,19 +25,13 @@ func measurementCalls(form string, size int) (*aipapi.Call, *aipapi.Call, *aipap
 		first = responsesContinuation("Read the configured document.", "let me look", measurementCallID, "contents")
 		second = responsesContinuation("Read the configured document.", "let me look", measurementCallID, "contents")
 	}
-	if form == "item" {
+	if form == "item" || form == "exact" {
 		second.Items = append(second.Items, responsesAssistantItem("got:contents"), responsesToolCallItem("toolu_02SECOND", "Read", `{"file_path":"z"}`), responsesToolResultItem("toolu_02SECOND", "Read", "ok"))
 	} else {
-		tail := chatContinuationCall("unused", "got:contents", "toolu_02SECOND", `"ok"`)
-		tail.Messages[1].Parts[1].Content = []byte(`{"file_path":"z"}`)
-		if form == "name" {
-			tail = geminiContinuation("unused", "got:contents", "Read", `{"file_path":"z"}`, "ok")
-		}
-		second.Messages = append(second.Messages, tail.Messages[1:]...)
+		second.Items = append(second.Items, responsesAssistantItem("got:contents"), responsesToolCallItem("", "Read", `{"file_path":"z"}`), responsesToolResultItem("Read", "Read", "ok"))
 	}
 	// A fixed history of alternating user and assistant text. The payload budget
 	// covers the historical text (not framing, catalogue, or tool results).
-	var history []aipapi.Message
 	var items []aipapi.Item
 	for i := range 16 {
 		sentence := fmt.Sprintf("Entry %02d: the document review recorded a synthetic observation. ", i)
@@ -46,17 +40,12 @@ func measurementCalls(form string, size int) (*aipapi.Call, *aipapi.Call, *aipap
 		if i%2 == 1 {
 			role = aipapi.RoleAssistant
 		}
-		history = append(history, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(payload)}})
 		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: payload}}})
 	}
 	for _, call := range []*aipapi.Call{start, first, second} {
 		call.Session.AuthoritativeSessionID = "synthetic-measurement-session"
-		if form == "item" {
-			call.Items = append(append([]aipapi.Item(nil), items...), call.Items...)
-		} else {
-			call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Report observations without modifying the file.")}}}
-			call.Messages = append(append([]aipapi.Message(nil), history...), call.Messages...)
-		}
+		call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Report observations without modifying the file.")}}}
+		call.Items = append(append([]aipapi.Item(nil), items...), call.Items...)
 	}
 	return start, first, second
 }
@@ -112,29 +101,22 @@ func TestContinuationMeasurement(t *testing.T) {
 				t.Log("phase park")
 				measurementStep(t, eng, start, "tool_use", "let me look")
 				for _, change := range []string{"instructions", "history", "args", "catalog", "invalid-args"} {
-					if (change == "instructions" || change == "invalid-args") && form == "item" {
-						continue
-					}
 					_, changed, _ := measurementCalls(form, size)
 					switch change {
 					case "instructions":
 						changed.Instructions[0].Parts = []aipapi.Part{aipapi.TextPart("Report observations without modifying the FILE.")}
 					case "history":
-						if form == "item" {
-							changed.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.ToUpper(changed.Items[0].Content[0].Text)}}
-						} else {
-							changed.Messages[0].Parts = []aipapi.Part{aipapi.TextPart(strings.ToUpper(changed.Messages[0].Parts[0].Text))}
-						}
+						changed.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.ToUpper(changed.Items[0].Content[0].Text)}}
 					case "args":
-						if form == "item" {
-							changed.Items[len(changed.Items)-2] = responsesToolCallItem(measurementCallID, "Read", `{"file_path":"y"}`)
-						} else {
-							changed.Messages[len(changed.Messages)-2].Parts[1].Content = []byte(`{"file_path":"y"}`)
+						callID := measurementCallID
+						if form == "name" {
+							callID = ""
 						}
+						changed.Items[len(changed.Items)-2] = responsesToolCallItem(callID, "Read", `{"file_path":"y"}`)
 					case "catalog":
 						changed.Tools[0].Description = "Read a file"
 					case "invalid-args":
-						changed.Messages[len(changed.Messages)-2].Parts[1].Content = []byte(`{"file_path":`)
+						changed.Items[len(changed.Items)-2].ToolCall.Arguments = `{"file_path":`
 					}
 					t.Log("phase changed-" + change)
 					measurementRefusal(t, eng, changed, bridge.CodeContinuationMismatch)

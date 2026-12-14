@@ -39,7 +39,7 @@ func TestCreateAlwaysExecutesCanonicalCall(t *testing.T) {
 			if opens != 1 || call == nil {
 				t.Fatalf("canonical Execute called %d times (HTTP %d), want once", opens, w.Code)
 			}
-			if call.Messages != nil || len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Kind != aipapi.ContentPartText || call.Items[0].Content[0].Text != input || call.Items[0].Content[0].TextBlob != nil {
+			if !call.HasItemAuthority() || len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Kind != aipapi.ContentPartText || call.Items[0].Content[0].Text != input || call.Items[0].Content[0].TextBlob != nil {
 				t.Fatal("canonical Execute did not receive the original inline input")
 			}
 			wantType := "application/json"

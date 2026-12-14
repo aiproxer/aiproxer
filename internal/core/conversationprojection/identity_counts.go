@@ -38,23 +38,13 @@ func countItemIdentities(t itemTrajectory, want map[MessageIdentity]int) map[Mes
 	return counts
 }
 
-// countLegacyIdentities counts want's identities over the whole legacy trajectory,
-// instructions first and then messages.
-func countLegacyIdentities(t legacyTrajectory, want map[MessageIdentity]int) map[MessageIdentity]int {
-	counts := countIdentities(t.instr, want)
-	for id, n := range countIdentities(t.msgs, want) {
-		counts[id] += n
-	}
-	return counts
-}
-
 // traversable reports whether the input describes at least one trajectory region,
 // which is what a caller-supplied frozen baseline must have to prove lineage.
 func (in projectionInput) traversable() bool {
 	if in.itemAuthority {
 		return in.items.len() > 0
 	}
-	return in.legacy.instr.len() > 0 || in.legacy.msgs.len() > 0
+	return in.envelope.len() > 0
 }
 
 // provenanceCounts returns how many provenance entries carry each injected

@@ -29,7 +29,7 @@ func decodeGeminiToolHistory(t *testing.T) *aipapi.Call {
 	})
 	require.NoError(t, err)
 	require.NoError(t, d.Call.Validate())
-	require.Empty(t, d.Call.Messages)
+	require.True(t, d.Call.HasItemAuthority())
 	require.Len(t, d.Call.Instructions, 1)
 	require.Equal(t, aipapi.RoleSystem, d.Call.Instructions[0].Role)
 	require.Equal(t, `"gemini-2.0-flash"`, string(d.Call.Extensions["gemini.model"]))
@@ -48,28 +48,13 @@ func decodeGeminiToolHistory(t *testing.T) *aipapi.Call {
 	return d.Call
 }
 
-func adaptGeminiToolHistoryForLegacy(t *testing.T) aipapi.Call {
-	t.Helper()
-	adapted, err := aipapi.AdaptCallForCandidate(*decodeGeminiToolHistory(t),
-		aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-	require.NoError(t, err)
-	require.Empty(t, adapted.Items)
-	require.Len(t, adapted.Messages, 3)
-	require.Len(t, adapted.Instructions, 1)
-	return adapted
-}
-
 func TestGeminiItemsRoundTrip_sameProviderGeminiGenerateWire(t *testing.T) {
 	t.Parallel()
-	adapted := adaptGeminiToolHistoryForLegacy(t)
-	require.Equal(t, aipapi.RoleAssistant, adapted.Messages[1].Role)
-	require.Equal(t, aipapi.PartJSON, adapted.Messages[1].Parts[0].Kind)
-	require.Equal(t, "gemini-call-1", adapted.Messages[1].Parts[0].ToolCallID)
-	require.Equal(t, "get_weather", adapted.Messages[1].Parts[0].ToolName)
-	require.Equal(t, aipapi.PartToolResult, adapted.Messages[2].Parts[0].Kind)
-	require.Equal(t, "gemini-call-1", adapted.Messages[2].Parts[0].ToolCallID)
+	decoded := decodeGeminiToolHistory(t)
+	require.Len(t, decoded.Items, 3)
+	require.Len(t, decoded.Instructions, 1)
 
-	sp, err := geminigenerate.StreamParamsForCall(&adapted,
+	sp, err := geminigenerate.StreamParamsForCall(decoded,
 		routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}})
 	require.NoError(t, err)
 	contentsJSON, err := json.Marshal(sp.Contents)
@@ -88,8 +73,8 @@ func TestGeminiItemsRoundTrip_sameProviderGeminiGenerateWire(t *testing.T) {
 
 func TestGeminiItemsRoundTrip_crossProviderAnthropicWire(t *testing.T) {
 	t.Parallel()
-	adapted := adaptGeminiToolHistoryForLegacy(t)
-	params, err := anthropicmessages.ParamsForCall(&adapted,
+	decoded := decodeGeminiToolHistory(t)
+	params, err := anthropicmessages.ParamsForCall(decoded,
 		routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-fixture"}})
 	require.NoError(t, err)
 	raw, err := json.Marshal(params)

@@ -111,7 +111,7 @@ func TestProjectSafeBetterLeaksFinding_RequiresPinnedRuleInventory(t *testing.T)
 func TestBetterLeaksScanner_ProjectSafeFindingUsesPinnedInventory(t *testing.T) {
 	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
-	result, err := detector.scanFragments(t.Context(), []LogicalFragment{{
+	result, err := detector.scanFragments(t.Context(), "", []LogicalFragment{{
 		Location: "messages[0].parts[0]",
 		Raw:      []byte("GITHUB_TOKEN=" + adapterGitHubToken),
 	}})

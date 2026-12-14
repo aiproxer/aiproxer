@@ -23,6 +23,22 @@ type Client struct {
 	HTTPClient    *http.Client
 }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared
+// for long-lived SSE exchanges: http.Client.Timeout bounds the whole
+// exchange including body reads, so a streaming response read event by
+// event would die at the timeout even while events keep arriving. The copy
+// shares Transport, Jar, and CheckRedirect with the shared client, which
+// is never mutated, so unary calls on it keep their whole-body timeout.
+// Nil and already-zero-timeout clients pass through unchanged.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 // HTTPError is a bounded watsonx ML API failure. StatusCode drives provider
 // quota classification; RetryAfter carries the verbatim Retry-After response
 // header for threshold-gated rotation (empty when the provider sent no
@@ -153,6 +169,44 @@ func extractTextFromChat(cr *watsonxChatResponse) string {
 	return txt
 }
 
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("watsonx: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("watsonx: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("watsonx: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("watsonx: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
 func (c *Client) openChat(ctx context.Context, call aipapi.Call, modelID, deploymentID string, isStreaming bool) (aipapi.ManagedEventStream, error) {
 	var reqURL string
 	if isStreaming {
@@ -185,7 +239,11 @@ func (c *Client) openChat(ctx context.Context, call aipapi.Call, modelID, deploy
 		chatReq.MaxTokens = &mt
 	}
 
-	for _, msg := range call.Messages {
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
+	for _, msg := range append(append([]aipapi.Message(nil), view.Instructions...), view.Messages...) {
 		var role string
 		switch msg.Role {
 		case aipapi.RoleUser:
@@ -236,6 +294,9 @@ func (c *Client) openChat(ctx context.Context, call aipapi.Call, modelID, deploy
 	httpClient := c.HTTPClient
 	if httpClient == nil {
 		httpClient = http.DefaultClient
+	}
+	if isStreaming {
+		httpClient = streamingHTTPClient(httpClient)
 	}
 
 	resp, err := httpClient.Do(httpReq)
@@ -315,8 +376,13 @@ func (c *Client) openGeneration(ctx context.Context, call aipapi.Call, modelID, 
 		}
 	}
 
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
+
 	var sb strings.Builder
-	for i, msg := range call.Messages {
+	for i, msg := range append(append([]aipapi.Message(nil), view.Instructions...), view.Messages...) {
 		if i > 0 {
 			sb.WriteString("\n")
 		}
@@ -369,6 +435,9 @@ func (c *Client) openGeneration(ctx context.Context, call aipapi.Call, modelID, 
 	httpClient := c.HTTPClient
 	if httpClient == nil {
 		httpClient = http.DefaultClient
+	}
+	if isStreaming {
+		httpClient = streamingHTTPClient(httpClient)
 	}
 
 	resp, err := httpClient.Do(httpReq)

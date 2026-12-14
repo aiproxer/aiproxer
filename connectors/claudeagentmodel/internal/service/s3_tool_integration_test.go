@@ -88,22 +88,15 @@ func responsesContinuation(prompt, assistantText, callID, result string) *aipapi
 }
 
 // geminiContinuation mirrors the canonical shape produced by the Gemini
-// frontend: functionCall carries only a name (ToolCallID is empty) and
-// functionResponse uses the tool name as its correlation key.
+// frontend: the functionCall item carries only a name (CallID is empty) and
+// the functionResponse item uses the tool name as its correlation key.
 func geminiContinuation(prompt, assistantText, name, args, result string) *aipapi.Call {
 	call := chatToolCallCall(prompt)
 	call.ID = "gemini-continuation"
-	call.Messages = append(call.Messages,
-		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart(assistantText),
-			{Kind: aipapi.PartJSON, ToolName: name, Content: json.RawMessage(args)},
-		}},
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: name,
-			ToolName:   name,
-			Text:       result,
-		}}},
+	call.Items = append(call.Items,
+		responsesAssistantItem(assistantText),
+		responsesToolCallItem("", name, args),
+		responsesToolResultItem(name, name, result),
 	)
 	return call
 }
@@ -214,7 +207,7 @@ func TestS3_ResponsesItemTamperRefusesThenCorrectRetrySucceeds(t *testing.T) {
 		{
 			name: "reordered",
 			mutate: func(call *aipapi.Call) {
-				call.Items[1], call.Items[2] = call.Items[2], call.Items[1]
+				call.Items[0], call.Items[1] = call.Items[1], call.Items[0]
 			},
 		},
 		{
@@ -410,28 +403,14 @@ func TestS3_GeminiTwoSerialSameNameLoops(t *testing.T) {
 	}
 
 	second := geminiContinuation("read then run", "let me look", "Read", `{"file_path":"z"}`, "ok")
-	second.Messages = []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read then run")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("let me look"),
-			{Kind: aipapi.PartJSON, ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "contents",
-		}}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("got:contents"),
-			{Kind: aipapi.PartJSON, ToolName: "Read", Content: json.RawMessage(`{"file_path":"z"}`)},
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "ok",
-		}}},
+	second.Items = []aipapi.Item{
+		responsesUserItem("read then run"),
+		responsesAssistantItem("let me look"),
+		responsesToolCallItem("", "Read", `{"file_path":"x"}`),
+		responsesToolResultItem("Read", "Read", "contents"),
+		responsesAssistantItem("got:contents"),
+		responsesToolCallItem("", "Read", `{"file_path":"z"}`),
+		responsesToolResultItem("Read", "Read", "ok"),
 	}
 	resumed, err := eng.Open(context.Background(), second)
 	if err != nil {
@@ -714,7 +693,6 @@ func itemInvocation(id, prompt string) *backendplugin.Invocation {
 			Description:    "read a file",
 			ParametersJSON: parameters,
 		}},
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind:   string(aipapi.ItemKindMessage),
 			ID:     "msg_1",
@@ -751,136 +729,6 @@ func TestS3_OrderedItemInvocationExecutesThroughTheABI(t *testing.T) {
 	}
 	if _, err := eng.sessions.Lookup("toolu_01ABC", ""); err != nil {
 		t.Fatalf("the ordered item call was not parked: %v", err)
-	}
-}
-
-// TestS3_ProjectedResponsesContinuationResumes proves the production host path
-// while the resolved profile keeps message authority: the host projects the
-// materialized item trajectory to legacy messages before the ABI, which does not
-// carry PreviousResponseID. The materializer provenance extension survives and
-// the canonical exact-id prefix proof still releases the parked turn.
-func TestS3_ProjectedResponsesContinuationResumes(t *testing.T) {
-	t.Parallel()
-	eng := toolEngine(t, "")
-	defer func() { _ = eng.Close(context.Background()) }()
-	projectTarget := aipapi.DefaultLegacyProjectionTarget(
-		aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
-		aipapi.ReasoningReplaySupport{},
-	)
-	freshItem := responsesItemCall("read the file")
-	freshProjected, err := aipapi.ProjectItemsToLegacyView(*freshItem, projectTarget)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fresh := *freshItem
-	fresh.Items = nil
-	fresh.Instructions = freshProjected.Instructions
-	fresh.Messages = freshProjected.Messages
-	openAndPark(t, eng, &fresh)
-
-	itemContinuation := responsesContinuation("read the file", "let me look", "toolu_01ABC", "contents")
-	projected, err := aipapi.ProjectItemsToLegacyView(*itemContinuation, aipapi.DefaultLegacyProjectionTarget(
-		aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
-		aipapi.ReasoningReplaySupport{},
-	))
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := *itemContinuation
-	legacy.Items = nil
-	legacy.Instructions = projected.Instructions
-	legacy.Messages = projected.Messages
-	// The backend-plugin ABI has no PreviousResponseID field; only the
-	// provenance extension is preserved.
-	legacy.PreviousResponseID = ""
-	stream, err := eng.Open(context.Background(), &legacy)
-	if err != nil {
-		t.Fatalf("projected continuation was rejected: %v", err)
-	}
-	events, err := drainEvents(t, stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := ""
-	for _, event := range events {
-		if event.Kind == aipapi.EventTextDelta {
-			text += event.Delta
-		}
-	}
-	if text != "got:contents" {
-		t.Fatalf("text=%q events=%v", text, eventKindsOf(events))
-	}
-}
-
-func projectedResponsesCall(t *testing.T, call *aipapi.Call, target aipapi.LegacyProjectionTarget) *aipapi.Call {
-	t.Helper()
-	projected, err := aipapi.ProjectItemsToLegacyView(*call, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := *call
-	out.Items = nil
-	out.Instructions = projected.Instructions
-	out.Messages = projected.Messages
-	// The backend-plugin ABI has no PreviousResponseID field; only the
-	// provenance extension is preserved.
-	out.PreviousResponseID = ""
-	return &out
-}
-
-func TestS3_ProjectedResponsesTwoSerialLoops(t *testing.T) {
-	t.Parallel()
-	eng := toolEngine(t, "second_tool")
-	defer func() { _ = eng.Close(context.Background()) }()
-	target := aipapi.DefaultLegacyProjectionTarget(
-		aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
-		aipapi.ReasoningReplaySupport{},
-	)
-	openProjected := func(call *aipapi.Call) []aipapi.Event {
-		t.Helper()
-		stream, err := eng.Open(context.Background(), projectedResponsesCall(t, call, target))
-		if err != nil {
-			t.Fatal(err)
-		}
-		events, err := drainEvents(t, stream)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return events
-	}
-
-	fresh := responsesItemCall("read then run")
-	fresh.Tools = toolCatalogueTwo()
-	if events := openProjected(fresh); events[len(events)-1].FinishReason != "tool_use" {
-		t.Fatalf("fresh terminal=%v", eventKindsOf(events))
-	}
-
-	first := responsesContinuation("read then run", "let me look", "toolu_01ABC", "contents")
-	first.Tools = toolCatalogueTwo()
-	if events := openProjected(first); events[len(events)-1].FinishReason != "tool_use" {
-		t.Fatalf("first loop terminal=%v", eventKindsOf(events))
-	}
-
-	second := responsesContinuation("read then run", "let me look", "toolu_02SECOND", "ok")
-	second.Tools = toolCatalogueTwo()
-	second.Items = []aipapi.Item{
-		responsesUserItem("read then run"),
-		responsesAssistantItem("let me look"),
-		responsesToolCallItem("toolu_01ABC", "Read", `{"file_path":"x"}`),
-		responsesToolResultItem("toolu_01ABC", "Read", "contents"),
-		responsesAssistantItem("got:contents"),
-		responsesToolCallItem("toolu_02SECOND", "Bash", `{"file_path":"z"}`),
-		responsesToolResultItem("toolu_02SECOND", "Bash", "ok"),
-	}
-	events := openProjected(second)
-	text := ""
-	for _, event := range events {
-		if event.Kind == aipapi.EventTextDelta {
-			text += event.Delta
-		}
-	}
-	if text != "got:ok" {
-		t.Fatalf("final text=%q events=%v", text, eventKindsOf(events))
 	}
 }
 
@@ -1050,23 +898,18 @@ func TestS3_NameContinuationRejectsConflictingSecondOccurrence(t *testing.T) {
 	openAndPark(t, eng, chatToolCallCall("read the file"))
 
 	attack := geminiContinuation("read the file", "let me look", "Read", `{"file_path":"x"}`, "result-for-other-call")
-	attack.Messages = []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("let me look"),
-			{Kind: aipapi.PartJSON, ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("added user content")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("second"),
-			{Kind: aipapi.PartJSON, ToolName: "Read", Content: json.RawMessage(`{"file_path":"y"}`)},
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "result-for-other-call",
-		}}},
+	attack.Items = []aipapi.Item{
+		responsesUserItem("read the file"),
+		responsesAssistantItem("let me look"),
+		responsesToolCallItem("gemini-call-1", "Read", `{"file_path":"x"}`),
+		responsesUserItem("added user content"),
+		responsesAssistantItem("second"),
+		responsesToolCallItem("gemini-call-2", "Read", `{"file_path":"y"}`),
+		responsesToolResultItem("gemini-call-2", "Read", "result-for-other-call"),
+	}
+	attack.Invocation = aipapi.Invocation{Operation: aipapi.OperationGeminiGenerateContent}
+	attack.Extensions = map[string]json.RawMessage{
+		"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
 	}
 	if err := attack.Validate(); err != nil {
 		t.Fatalf("attack fixture must be canonical: %v", err)

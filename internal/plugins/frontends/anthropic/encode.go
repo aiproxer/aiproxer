@@ -376,6 +376,15 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 	thinkingSignature := ""
 	toolBlockIdx := make(map[string]int)
 	sawTool := false
+	// Per-stream delta scratch, reused across events: FlushSSEEventJSON
+	// encodes synchronously and never retains the payload. One grouped
+	// struct so the three delta types cost a single heap allocation per
+	// stream instead of one per type, even on streams that use only one.
+	var deltas struct {
+		text     anthropicSSEDeltaText
+		thinking anthropicSSEDeltaThinking
+		toolArgs anthropicSSEDeltaJSON
+	}
 
 	flushMessageStart := func() error {
 		if msgStarted {
@@ -492,15 +501,11 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 				return false, err
 			}
 			idx := toolBlockIdx[ev.ToolCallID]
-			d := anthropicSSEDeltaJSON{
-				Type:  "content_block_delta",
-				Index: idx,
-				Delta: anthropicSSEPartialJSONDelta{
-					Type:        "input_json_delta",
-					PartialJSON: ev.Delta,
-				},
-			}
-			if err := stream.FlushSSEEventJSON(w, fl, "content_block_delta", &d); err != nil {
+			deltas.toolArgs.Type = "content_block_delta"
+			deltas.toolArgs.Index = idx
+			deltas.toolArgs.Delta.Type = "input_json_delta"
+			deltas.toolArgs.Delta.PartialJSON = ev.Delta
+			if err := stream.FlushSSEEventJSON(w, fl, "content_block_delta", &deltas.toolArgs); err != nil {
 				return false, err
 			}
 		case aipapi.EventToolCallFinished:
@@ -519,24 +524,22 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 			if err := openTextBlock(); err != nil {
 				return false, err
 			}
-			d := anthropicSSEDeltaText{
-				Type:  "content_block_delta",
-				Index: textBlockIdx,
-				Delta: anthropicSSETextDeltaInner{Type: "text_delta", Text: ev.Delta},
-			}
-			if err := stream.FlushSSEEventJSON(w, fl, "content_block_delta", &d); err != nil {
+			deltas.text.Type = "content_block_delta"
+			deltas.text.Index = textBlockIdx
+			deltas.text.Delta.Type = "text_delta"
+			deltas.text.Delta.Text = ev.Delta
+			if err := stream.FlushSSEEventJSON(w, fl, "content_block_delta", &deltas.text); err != nil {
 				return false, err
 			}
 		case aipapi.EventReasoningDelta:
 			if err := openThinkingBlock(); err != nil {
 				return false, err
 			}
-			d := anthropicSSEDeltaThinking{
-				Type:  "content_block_delta",
-				Index: thinkingBlockIdx,
-				Delta: anthropicSSEThinkingDeltaInner{Type: "thinking_delta", Thinking: ev.Delta},
-			}
-			if err := stream.FlushSSEEventJSON(w, fl, "content_block_delta", &d); err != nil {
+			deltas.thinking.Type = "content_block_delta"
+			deltas.thinking.Index = thinkingBlockIdx
+			deltas.thinking.Delta.Type = "thinking_delta"
+			deltas.thinking.Delta.Thinking = ev.Delta
+			if err := stream.FlushSSEEventJSON(w, fl, "content_block_delta", &deltas.thinking); err != nil {
 				return false, err
 			}
 		case aipapi.EventReasoningSignatureDelta:

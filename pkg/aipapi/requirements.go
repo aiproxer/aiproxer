@@ -97,6 +97,9 @@ func normalizeDialectRequirements(in []DialectRequirement) []DialectRequirement 
 	if len(in) == 0 {
 		return nil
 	}
+	if dialectRequirementsCanonical(in) {
+		return slices.Clone(in)
+	}
 	seen := make(map[string]DialectRequirement, len(in))
 	for _, d := range in {
 		key := dialectKey(d)
@@ -112,16 +115,35 @@ func normalizeDialectRequirements(in []DialectRequirement) []DialectRequirement 
 	for _, d := range seen {
 		out = append(out, d)
 	}
-	slices.SortFunc(out, func(a, b DialectRequirement) int {
-		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.Dialect, b.Dialect); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Implementor, b.Implementor)
-	})
+	slices.SortFunc(out, compareDialectRequirement)
 	return out
+}
+
+func compareDialectRequirement(a, b DialectRequirement) int {
+	if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Dialect, b.Dialect); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Implementor, b.Implementor)
+}
+
+func dialectRequirementsCanonical(in []DialectRequirement) bool {
+	for i, d := range in {
+		if d.Kind == "" || d.Dialect == "" {
+			return false
+		}
+		if strings.TrimSpace(d.Kind) != d.Kind || strings.ToLower(d.Kind) != d.Kind ||
+			strings.TrimSpace(d.Dialect) != d.Dialect || strings.ToLower(d.Dialect) != d.Dialect ||
+			strings.TrimSpace(d.Implementor) != d.Implementor || strings.ToLower(d.Implementor) != d.Implementor {
+			return false
+		}
+		if i > 0 && compareDialectRequirement(in[i-1], d) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeExtensionRequirements(in []ExtensionRequirement) []ExtensionRequirement {
@@ -215,10 +237,14 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 		if d == "" {
 			return
 		}
-		req.ReasoningDialects = append(req.ReasoningDialects, DialectRequirement{
+		candidate := DialectRequirement{
 			Kind:    "reasoning",
 			Dialect: string(NormalizeReasoningDialect(d)),
-		})
+		}
+		if slices.Contains(req.ReasoningDialects, candidate) {
+			return
+		}
+		req.ReasoningDialects = append(req.ReasoningDialects, candidate)
 	}
 	addItemDialect := func(dialect, implementor string) {
 		// Item dialects describe item-level wire kinds. Content-part extensions
@@ -254,21 +280,6 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 			Type:        ext.Type,
 			Implementor: ext.Implementor,
 		})
-	}
-
-	if !c.HasItemAuthority() {
-		// Legacy calls reach the same dialect requirements by walking their parts
-		// directly. Projecting the whole trajectory first would allocate one
-		// Item and ContentPart per message part only to discard everything but
-		// reasoning parts; history-proportional allocation on every attempt
-		// admission is the cost this path avoids.
-		for _, msg := range c.Instructions {
-			collectLegacyReasoningDialects(&req, addReasoningDialect, msg.Parts)
-		}
-		for _, msg := range c.Messages {
-			collectLegacyReasoningDialects(&req, addReasoningDialect, msg.Parts)
-		}
-		return finishProtocolRequirements(c, req)
 	}
 
 	for _, item := range NormalizedItems(c) {
@@ -329,22 +340,8 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 	return finishProtocolRequirements(c, req)
 }
 
-// collectLegacyReasoningDialects adds the reasoning dialect requirements a
-// legacy message contributes. partsToContentParts maps only PartReasoning with
-// a reasoning payload onto ContentPartReasoning; every other legacy part kind
-// maps to a content part kind that derives no requirement, so walking the parts
-// directly yields the same requirements without building the item projection.
-func collectLegacyReasoningDialects(req *ProtocolRequirements, addReasoningDialect func(ReasoningDialect), parts []Part) {
-	for _, p := range parts {
-		if p.Kind == PartReasoning && p.Reasoning != nil {
-			addReasoningDialect(p.Reasoning.Dialect)
-		}
-	}
-}
-
 // finishProtocolRequirements applies the tail requirements that depend only on
-// call-level fields, then normalizes. Both the legacy fast path and the ordered
-// item walk finish here so their outputs cannot diverge.
+// call-level fields, then normalizes.
 func finishProtocolRequirements(c Call, req ProtocolRequirements) ProtocolRequirements {
 	if c.HasItemAuthority() {
 		req.Capabilities = append(req.Capabilities, CapabilityOrderedItems)
@@ -388,26 +385,39 @@ func finishProtocolRequirements(c Call, req ProtocolRequirements) ProtocolRequir
 // DeriveCandidateRequirements derives admission requirements against the candidate target view.
 // When projection applies, semantic obligations are computed from the adapted call shape.
 func DeriveCandidateRequirements(call Call, caps BackendCaps, target LegacyProjectionTarget) (ProtocolRequirements, error) {
-	// A trajectory-less legacy call has no parts to project, so its
-	// requirements come from call-level facts alone, which
-	// DeriveProtocolRequirements reads without a trajectory. Projecting it
-	// would fail validation only because the candidate authority differs,
-	// making the verdict depend on candidate authority for identical empty
-	// content; native planning probes use exactly this shape. Semantic
-	// extension validation still applies, and adaptation remains strict:
-	// AdaptCallForCandidate still refuses to materialize such a call as items.
-	if RequiresProjectionAdaptation(call, caps) && !call.HasItemAuthority() &&
-		len(call.Messages) == 0 && len(call.Instructions) == 0 {
+	// A trajectory-less call has no parts to project, so its requirements
+	// come from call-level facts alone, which DeriveProtocolRequirements
+	// reads without a trajectory; native planning probes use exactly this
+	// shape. Semantic extension validation still applies.
+	if RequiresProjectionAdaptation(call, caps) &&
+		len(call.Items) == 0 && len(call.Instructions) == 0 {
 		if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, true); err != nil {
 			return ProtocolRequirements{}, err
 		}
-		return DeriveProtocolRequirements(call), nil
+		return candidateRequirements(call, caps, DeriveProtocolRequirements(call)), nil
 	}
 	adapted, err := projectCandidateView(call, caps, target, nil)
 	if err != nil {
 		return ProtocolRequirements{}, err
 	}
-	return DeriveProtocolRequirements(adapted), nil
+	return candidateRequirements(call, caps, DeriveProtocolRequirements(adapted)), nil
+}
+
+// candidateRequirements re-expresses item-authority obligations for a
+// candidate without ordered-item support: the ordered-items capability and
+// reasoning item dialects that alias a reasoning dialect are waived, exactly
+// as the legacy-projected call shape derived them.
+func candidateRequirements(call Call, caps BackendCaps, req ProtocolRequirements) ProtocolRequirements {
+	if !candidateRequiresLegacyProjection(call, caps) {
+		return req
+	}
+	req.Capabilities = stripOrderedItemsAuthorityCap(req.Capabilities)
+	req.ItemDialects = slices.DeleteFunc(req.ItemDialects, func(item DialectRequirement) bool {
+		return slices.ContainsFunc(req.ReasoningDialects, func(reasoning DialectRequirement) bool {
+			return reasoning.Kind == "reasoning" && reasoning.Dialect == item.Dialect && reasoning.Implementor == item.Implementor
+		})
+	})
+	return req
 }
 
 func candidateRequiresLegacyProjection(call Call, caps BackendCaps) bool {

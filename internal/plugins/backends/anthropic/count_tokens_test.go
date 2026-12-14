@@ -172,10 +172,7 @@ func TestTokenCounterCountCallKeepsMidHistorySystemInPlace(t *testing.T) {
 		Model:   "claude-sonnet-5-5",
 		Call: aipapi.Call{
 			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("stable instruction")}}},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("probe")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("mid-system")}},
-			},
+			Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "probe"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "mid-system"}}}},
 		},
 	})
 	if err != nil {
@@ -225,7 +222,7 @@ func TestTokenCounterCountCallDirectErrorsHaveSentinels(t *testing.T) {
 	t.Run("mapping unsupported", func(t *testing.T) {
 		t.Parallel()
 		counter := NewTokenCounter(Config{BaseURL: "https://example.invalid", APIKey: "secret"})
-		badCall := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: []byte(`{"x":1}`)}}}}}
+		badCall := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"x":1}`}}}}}
 		_, err := counter.CountCall(context.Background(), app.CountCallInput{Backend: ID, Model: "claude-3-5-sonnet-latest", Call: badCall})
 		if !errors.Is(err, app.ErrProviderUnsupported) {
 			t.Fatalf("CountCall() error = %v, want ErrProviderUnsupported", err)
@@ -321,10 +318,7 @@ func TestTokenCounterUnsupportedMethods(t *testing.T) {
 func textCall(text string) aipapi.Call {
 	maxOutputTokens := 64
 	return aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}},
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxOutputTokens},
 	}
 }

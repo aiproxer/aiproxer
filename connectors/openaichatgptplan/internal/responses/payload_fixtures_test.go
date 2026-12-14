@@ -215,9 +215,7 @@ func wireContractCases() []wireContractCase {
 				Instructions: []aipapi.Message{
 					{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("You are a terse assistant.")}},
 				},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say exactly: Hello, world!")}},
-				},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say exactly: Hello, world!"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -245,10 +243,7 @@ func wireContractCases() []wireContractCase {
 				Instructions: []aipapi.Message{
 					{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("You are a terse assistant.")}},
 				},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Never invent citations.")}},
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is the capital of France?")}},
-				},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Never invent citations."}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is the capital of France?"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -294,20 +289,7 @@ func wireContractCases() []wireContractCase {
 						Parameters:  json.RawMessage(`{"type":"object","properties":{"order_id":{"type":"string"}},"required":["order_id"]}`),
 					},
 				},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Where is order 42?")}},
-					{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Never invent citations.")}},
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("Let me look that up.")}},
-					{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("   ")}},
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("And order 43?")}},
-					{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Always name the shipping file.")}},
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-						{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call_order_1","name":"lookup_order","arguments":"{\"order_id\":\"42\"}"}`)},
-					}},
-					{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-						{Kind: aipapi.PartToolResult, ToolCallID: "call_order_1", Content: json.RawMessage(`"shipped"`)},
-					}},
-				},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Where is order 42?"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Never invent citations."}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Let me look that up."}}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "   "}}}, {Kind: aipapi.ItemKindMessage, ID: "m5", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "And order 43?"}}}, {Kind: aipapi.ItemKindMessage, ID: "m6", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Always name the shipping file."}}}, {Kind: aipapi.ItemKindToolCall, ID: "m7", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_order_1", Name: "lookup_order", Arguments: string(json.RawMessage(`{"order_id":"42"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m8", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_order_1", Output: string(json.RawMessage(`"shipped"`)), RawOutput: true}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -367,12 +349,8 @@ func wireContractCases() []wireContractCase {
 			name:  "developer_user_and_assistant_history_keeps_its_order",
 			model: fixtureModel,
 			call: aipapi.Call{
-				ID: "call-history",
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("Answer in one sentence.")}},
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is 2+2?")}},
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("4")}},
-				},
+				ID:    "call-history",
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Answer in one sentence."}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is 2+2?"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "4"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -413,15 +391,7 @@ func wireContractCases() []wireContractCase {
 					},
 					{Name: "ping"},
 				},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is the weather in Paris?")}},
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-						{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call_abc","name":"get_weather","arguments":"{\"city\":\"Paris\"}"}`)},
-					}},
-					{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-						{Kind: aipapi.PartToolResult, ToolCallID: "call_abc", Content: json.RawMessage(`"sunny"`)},
-					}},
-				},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is the weather in Paris?"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_abc", Name: "get_weather", Arguments: string(json.RawMessage(`{"city":"Paris"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_abc", Output: string(json.RawMessage(`"sunny"`)), RawOutput: true}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -479,9 +449,7 @@ func wireContractCases() []wireContractCase {
 					},
 				},
 				ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired, Name: "get_weather"},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is the weather in Paris?")}},
-				},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is the weather in Paris?"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -531,9 +499,7 @@ func wireContractCases() []wireContractCase {
 					},
 				},
 				ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is the weather in Paris?")}},
-				},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is the weather in Paris?"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -575,9 +541,7 @@ func wireContractCases() []wireContractCase {
 			call: aipapi.Call{
 				ID:         "call-tool-choice-none",
 				ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceNone},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say exactly: Hello, world!")}},
-				},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say exactly: Hello, world!"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -609,9 +573,7 @@ func wireContractCases() []wireContractCase {
 					},
 				},
 				ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAny},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is the weather in Paris?")}},
-				},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is the weather in Paris?"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -648,13 +610,8 @@ func wireContractCases() []wireContractCase {
 			name:  "image_input_stays_available",
 			model: fixtureModel,
 			call: aipapi.Call{
-				ID: "call-image",
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-						aipapi.TextPart("What is in this picture?"),
-						{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo=", ImageMIME: "image/png"},
-					}},
-				},
+				ID:    "call-image",
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is in this picture?"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo=", ImageMIME: "image/png"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -679,13 +636,8 @@ func wireContractCases() []wireContractCase {
 			name:  "file_input_stays_available",
 			model: fixtureModel,
 			call: aipapi.Call{
-				ID: "call-file",
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-						aipapi.TextPart("Summarize the attached report."),
-						aipapi.FilePart("data:application/pdf;base64,JVBERi0xLjQK", "application/pdf", "report.pdf"),
-					}},
-				},
+				ID:    "call-file",
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Summarize the attached report."}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64,JVBERi0xLjQK", FileMIME: "application/pdf", FileName: "report.pdf"}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -712,9 +664,7 @@ func wireContractCases() []wireContractCase {
 				Options: aipapi.GenerationOptions{
 					ReasoningEffort: "high",
 				},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Solve 17*23 step by step.")}},
-				},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Solve 17*23 step by step."}}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",
@@ -749,17 +699,7 @@ func wireContractCases() []wireContractCase {
 						Parameters:  json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`),
 					},
 				},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is the weather in Paris?")}},
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-						aipapi.TextPart("Let me look that up."),
-						{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call_xyz","name":"get_weather","arguments":"{\"city\":\"Paris\"}"}`)},
-						aipapi.TextPart("It is 21 degrees there."),
-					}},
-					{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-						{Kind: aipapi.PartToolResult, ToolCallID: "call_xyz", Content: json.RawMessage(`{"temperature_c": 21}`)},
-					}},
-				},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is the weather in Paris?"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Let me look that up."}}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_xyz", Name: "get_weather", Arguments: string(json.RawMessage(`{"city":"Paris"}`))}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "It is 21 degrees there."}}}, {Kind: aipapi.ItemKindToolResult, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_xyz", Output: string(json.RawMessage(`{"temperature_c": 21}`)), RawOutput: true}}},
 			},
 			wantBody: `{
   "model": "gpt-6.1-sol",

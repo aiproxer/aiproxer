@@ -12,7 +12,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "chat-message-v1:214eca0c69536af039bfc4388f6df4a360cb0e31fe63ef01390ac59fbaee6b2f",
+        "group_id": "chat-message-v2:b4d1956cfea45e036c3cb431dd39b338",
         "index": 0,
         "count": 1,
         "origin": "messages",
@@ -32,7 +32,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "chat-message-v1:1b3c594d64752c47b61495c8428cc9ab14b4bc4aa67125d36b471ada84dfb880",
+        "group_id": "chat-message-v2:3fe0b0516d19d242fa8aa9fadf88df50",
         "index": 0,
         "count": 1,
         "origin": "messages",
@@ -51,7 +51,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "chat-message-v1:2dd1403db1f4e85f52898b2e8574e329874c7c42cd82871c5a6367b5aaaa3472",
+        "group_id": "chat-message-v2:5b1cecfb330f1489f7c99ab24ab109c7",
         "index": 0,
         "count": 1,
         "origin": "messages",
@@ -70,7 +70,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "chat-message-v1:8f0e49419eacbe803e5a407b9f3c0a56c5d65124696471ccf34416f8fc7592fe",
+        "group_id": "chat-message-v2:841dad572b4bd9d453c8e7d394b703fd",
         "index": 0,
         "count": 2,
         "origin": "messages",
@@ -88,7 +88,7 @@
         "arguments": "broken {"
       },
       "message_envelope": {
-        "group_id": "chat-message-v1:8f0e49419eacbe803e5a407b9f3c0a56c5d65124696471ccf34416f8fc7592fe",
+        "group_id": "chat-message-v2:841dad572b4bd9d453c8e7d394b703fd",
         "index": 1,
         "count": 2,
         "origin": "messages",

@@ -30,7 +30,7 @@ import (
 func TestRun_UsesRealHostAdapter(t *testing.T) {
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
-	offer := backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorExactOpenResponsesFields, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
+	offer := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorExactOpenResponsesFields, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
 	backendpluginv1.RegisterBackendPluginServer(server, backendplugin.NewGRPCServer(offer, &testkit.FakeService{Mode: testkit.ModeValid}))
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(func() { server.Stop(); _ = lis.Close() })
@@ -46,7 +46,7 @@ func TestRun_UsesRealHostAdapter(t *testing.T) {
 	if profile.EvidenceSource == "" {
 		t.Fatal("resolved profile lacks evidence source")
 	}
-	call := aipapi.Call{ID: "tck", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, TransportMode: aipapi.TransportModeStreaming}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := aipapi.Call{ID: "tck", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, TransportMode: aipapi.TransportModeStreaming}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	backend := adapter.Build(session, profile, adapter.Options{InstanceID: "contract", RoutePrefixes: []string{"fake"}}).Backend
 	stream, err := backend.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Backend: "fake", Model: "fake-model"}})
 	if err != nil {
@@ -75,7 +75,7 @@ func TestRun_Minor6SemanticExtensionCarrier(t *testing.T) {
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureExactReasoningParts},
 			{Name: backendplugin.FeatureOrderedItems},
@@ -112,7 +112,7 @@ func TestRun_Minor6SemanticExtensionCarrier(t *testing.T) {
 
 	call := aipapi.Call{
 		ID: "tck-minor6", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, TransportMode: aipapi.TransportModeStreaming},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{
 			{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: []byte(`"cache-minor6"`)},
 		},
@@ -143,7 +143,7 @@ func TestRun_Minor6SemanticExtensionCarrier_NegotiationMismatch(t *testing.T) {
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureAccountingEvidence},
@@ -169,7 +169,7 @@ func TestRun_Minor6SemanticExtensionCarrier_NegotiationMismatch(t *testing.T) {
 
 	call := aipapi.Call{
 		ID: "tck-minor6-mismatch", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, TransportMode: aipapi.TransportModeStreaming},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{
 			{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: []byte(`"cache-minor6"`)},
 		},
@@ -186,7 +186,7 @@ func TestRun_Minor6SemanticExtensionCarrier_ErrorPropagation(t *testing.T) {
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureExactReasoningParts},
 			{Name: backendplugin.FeatureOrderedItems},
@@ -224,7 +224,7 @@ func TestRun_Minor6SemanticExtensionCarrier_ErrorPropagation(t *testing.T) {
 
 	call := aipapi.Call{
 		ID: "tck-minor6-err", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, TransportMode: aipapi.TransportModeStreaming},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{
 			{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: []byte(`"cache-minor6"`)},
 		},
@@ -247,7 +247,7 @@ func TestRun_PostTerminalRecv_ReturnsEOF(t *testing.T) {
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 	}
 	fakeSvc := &testkit.FakeService{Mode: testkit.ModeValid}
@@ -267,7 +267,7 @@ func TestRun_PostTerminalRecv_ReturnsEOF(t *testing.T) {
 
 	call := aipapi.Call{
 		ID: "tck-post-term", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenResponsesCreate, TransportMode: aipapi.TransportModeStreaming},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	backend := adapter.Build(session, profile, adapter.Options{InstanceID: "post-term", RoutePrefixes: []string{"fake"}, Negotiation: session.Negotiation()}).Backend
 	stream, err := backend.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Backend: "fake", Model: "fake-model"}})
@@ -296,7 +296,7 @@ func TestRun_PostTerminalRecv_ReturnsEOF(t *testing.T) {
 func TestRun_TerminalScenariosInheritCorpusCoverage(t *testing.T) {
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
-	offer := backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorCancellationHandshake, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
+	offer := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorCancellationHandshake, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
 	fakeSvc := &testkit.FakeService{Mode: testkit.ModeValid}
 	backendpluginv1.RegisterBackendPluginServer(server, backendplugin.NewGRPCServer(offer, fakeSvc))
 	go func() { _ = server.Serve(lis) }()
@@ -383,7 +383,7 @@ type cancellationHandshakeService struct {
 
 func (s *cancellationHandshakeService) Describe(ctx context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
 		ProtocolMinor: backendplugin.ProtocolMinorCancellationHandshake,
 		PluginID:      "com.aiproxer.test.cancel",
 		Version:       "0.0.1",
@@ -455,7 +455,7 @@ func TestRun_Minor8CancellationHandshake(t *testing.T) {
 			lis := bufconn.Listen(1 << 20)
 			server := grpc.NewServer()
 			offer := backendplugin.ProtocolOffer{
-				Major: 1, Minor: backendplugin.ProtocolMinorCancellationHandshake, DisableTransportRetries: true,
+				Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorCancellationHandshake, DisableTransportRetries: true,
 				Features: []backendplugin.Feature{
 					{Name: backendplugin.FeatureOrderedItems},
 					{Name: backendplugin.FeatureCancellationHandshake},
@@ -479,7 +479,7 @@ func TestRun_Minor8CancellationHandshake(t *testing.T) {
 
 			client := backendpluginv1.NewBackendPluginClient(gconn)
 			negResp, err := client.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
-				HostMajor: 1,
+				HostMajor: backendplugin.ProtocolMajorV2,
 				HostMinor: backendplugin.ProtocolMinorCancellationHandshake,
 				HostFeatures: []*backendpluginv1.Feature{
 					{Name: backendplugin.FeatureOrderedItems},
@@ -517,12 +517,7 @@ func TestRun_Minor8CancellationHandshake(t *testing.T) {
 				InstanceId: "minor8-cancel",
 				Invocation: &backendpluginv1.Invocation{
 					RequestId: "req-1", AttemptId: "att-1", ALegId: "aleg-1", BLegId: "bleg-1", CanonicalModelId: "cancel-model",
-					Messages: []*backendpluginv1.Message{{
-						Role: backendpluginv1.Role_ROLE_USER,
-						Parts: []*backendpluginv1.Part{{
-							Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text,
-						}},
-					}},
+					Items: []*backendpluginv1.InvocationItem{{Kind: "message", Id: "m1", Status: "completed", Role: backendpluginv1.Role_ROLE_USER, Content: []*backendpluginv1.InvocationContentPart{{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text}}}},
 				},
 			})
 			if err != nil {

@@ -182,6 +182,7 @@ func TestClientCorpus_Consumers(t *testing.T) {
 	keys := standardplugins.UpstreamAPIKeys{
 		OpenAI: []string{"test-openai"}, Anthropic: []string{"test-anthropic"},
 		Gemini: []string{"test-gemini"}, AlibabaTokenPlan: []string{"test-alibaba"},
+		MetaAI: []string{"test-meta-ai"},
 	}
 	if err := standardplugins.InstallStandardBackendsOn(reg, keys); err != nil {
 		t.Fatal(err)

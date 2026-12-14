@@ -16,7 +16,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
-// TestDefaultRoute_ExecutorRunsTheAdvertisedRoute proves the route the
+// TestDeviation2214_DefaultRoute_ExecutorRunsTheAdvertisedRoute proves the route the
 // operator read model advertises is the route the executor runs.
 //
 // The executor expands every selector it receives with the model aliases,
@@ -30,7 +30,9 @@ import (
 // A client model with no route prefix falls back to the default route, so the
 // upstream that serves the request and the model it receives show the route
 // the executor actually ran.
-func TestDefaultRoute_ExecutorRunsTheAdvertisedRoute(t *testing.T) {
+// Deviation #2214: this test pins the known deviation; rename or remove it
+// when the asserted behavior matches the protocol.
+func TestDeviation2214_DefaultRoute_ExecutorRunsTheAdvertisedRoute(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -173,14 +175,16 @@ plugins:
 	}
 }
 
-// TestDefaultRoute_DiscoveredInventoryIsTheAdvertisedRoute proves a deployment
+// TestDeviation2214_DefaultRoute_DiscoveredInventoryIsTheAdvertisedRoute proves a deployment
 // whose backend discovers its models needs no model id in the configuration.
 //
 // The route the operator read model advertises is the default model the
 // instance published in its runtime inventory, and the executor runs that
 // route for a client that omits a route prefix. The model id stays the one the
 // backend serves: the registry binds the canonical id to the native one.
-func TestDefaultRoute_DiscoveredInventoryIsTheAdvertisedRoute(t *testing.T) {
+// Deviation #2214: this test pins the known deviation; rename or remove it
+// when the asserted behavior matches the protocol.
+func TestDeviation2214_DefaultRoute_DiscoveredInventoryIsTheAdvertisedRoute(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -293,7 +297,7 @@ plugins:
 	}
 }
 
-// TestDefaultRoute_InventoryRefreshKeepsTheDefaultModelBinding proves a
+// TestDeviation2214_DefaultRoute_InventoryRefreshKeepsTheDefaultModelBinding proves a
 // generation keeps the model binding its default route needs when a later
 // inventory refresh withdraws that model.
 //
@@ -304,7 +308,9 @@ plugins:
 // never published. The generation keeps the mapping it was compiled with, so
 // the backend receives the model id it published and reports an unavailable
 // model itself.
-func TestDefaultRoute_InventoryRefreshKeepsTheDefaultModelBinding(t *testing.T) {
+// Deviation #2214: this test pins the known deviation; rename or remove it
+// when the asserted behavior matches the protocol.
+func TestDeviation2214_DefaultRoute_InventoryRefreshKeepsTheDefaultModelBinding(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -524,13 +530,15 @@ plugins:
 	}
 }
 
-// TestDefaultRoute_CompositeAliasKeepsEveryLeafBinding proves a default route
+// TestDeviation2214_DefaultRoute_CompositeAliasKeepsEveryLeafBinding proves a default route
 // an operator expanded into a composite route keeps the bindings of every leaf.
 //
 // The expansion is operator-authored, so the proxy runs it: each leaf is a
 // model the default route can address, and each keeps the mapping the
 // generation was compiled with.
-func TestDefaultRoute_CompositeAliasKeepsEveryLeafBinding(t *testing.T) {
+// Deviation #2214: this test pins the known deviation; rename or remove it
+// when the asserted behavior matches the protocol.
+func TestDeviation2214_DefaultRoute_CompositeAliasKeepsEveryLeafBinding(t *testing.T) {
 	t.Parallel()
 
 	var (

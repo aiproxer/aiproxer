@@ -42,7 +42,7 @@ func BenchmarkBuildEncodeOpts(b *testing.B) {
 				if i%2 != 0 {
 					role = aipapi.RoleAssistant
 				}
-				call.Messages = append(call.Messages, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+				call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("m%d", i), Status: aipapi.ItemStatusCompleted, Role: role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}})
 			}
 			decoded := &frontendpipe.Decoded{Call: call}
 			b.ReportAllocs()

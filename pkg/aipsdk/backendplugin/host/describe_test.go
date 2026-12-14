@@ -38,7 +38,7 @@ type describeFake struct {
 
 func (f *describeFake) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: backendplugin.ProtocolMinorProxyOwnedSessionID,
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorProxyOwnedSessionID,
 		PluginID: "public-fake", Version: "v1",
 		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		Factories: []backendplugin.FactoryDescriptor{{

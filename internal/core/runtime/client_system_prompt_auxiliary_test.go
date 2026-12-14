@@ -56,7 +56,7 @@ func TestAuxiliaryInstructions_OmissionPreservesFeatureOwnedPrompts(t *testing.T
 			req, err := tc.build()
 			require.NoError(t, err)
 			require.NotNil(t, req.Call)
-			require.Nil(t, req.Call.Messages)
+			require.True(t, req.Call.HasItemAuthority())
 			require.Len(t, req.Call.Instructions, 1)
 			require.Len(t, req.Call.Items, 1)
 			want := aipapi.CloneCall(*req.Call)
@@ -92,7 +92,7 @@ func TestAuxiliaryInstructions_OmissionPreservesFeatureOwnedPrompts(t *testing.T
 			require.Len(t, opened[0].Instructions, 1, "omit only the client instruction, not the feature envelope")
 			require.Equal(t, want.Instructions, opened[0].Instructions)
 			require.Equal(t, want.Items, opened[0].Items, "preserve exact sanitized input and order")
-			require.Nil(t, opened[0].Messages)
+			require.True(t, opened[0].HasItemAuthority())
 			require.Len(t, req.Call.Instructions, 2, "execution must not mutate the submitted envelope")
 		})
 	}

@@ -1,6 +1,7 @@
 package editprecision
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -352,7 +353,30 @@ func mustDetector(t *testing.T, limits Limits) *Detector {
 
 // messageCall builds an item-authority call whose trajectory is msgs.
 func messageCall(msgs ...aipapi.Message) aipapi.Call {
-	return aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: msgs})}
+	items := make([]aipapi.Item, 0, len(msgs))
+	for i, msg := range msgs {
+		content := make([]aipapi.ContentPart, 0, len(msg.Parts))
+		for _, p := range msg.Parts {
+			switch p.Kind {
+			case aipapi.PartText:
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text, TextBlob: p.TextBlob})
+			case aipapi.PartToolResult:
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartToolResult, Text: p.Text, TextBlob: p.TextBlob})
+			case aipapi.PartJSON:
+				var ann *aipapi.AnnotationPart
+				if len(p.Content) > 0 {
+					ann = &aipapi.AnnotationPart{Type: "json_content", Data: p.Content}
+				}
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(p.Content), Annotation: ann})
+			default:
+				if p.Text != "" {
+					content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text})
+				}
+			}
+		}
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("msg-%d", i), Status: aipapi.ItemStatusCompleted, Role: msg.Role, Content: content})
+	}
+	return aipapi.Call{Items: items}
 }
 
 // toolMessage builds one RoleTool message carrying one tool result.

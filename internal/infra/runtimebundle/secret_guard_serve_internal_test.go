@@ -66,6 +66,7 @@ func assertNoSecretGuardEnvConsultation(t *testing.T, env *countingSecretGuardEn
 // all, so it structurally cannot consult it (unlike BuildHost, which threads
 // an explicit featurehost.HostEnvironment into process construction).
 func TestInspect_DoesNotRequestSecretGuardEnvironment(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("..", "..", "..", "config", "examples", "secrets-guard-block-single-user.yaml")
 	in := InspectInput{
 		ConfigPath: path,
@@ -77,6 +78,7 @@ func TestInspect_DoesNotRequestSecretGuardEnvironment(t *testing.T) {
 }
 
 func TestBuildHost_serveMultiUserSecretGuardDoesNotConsultEnvironment(t *testing.T) {
+	t.Parallel()
 	env := &countingSecretGuardEnv{}
 	host, err := buildHostWithEnv(t.Context(), hostBuildInput{
 		ConfigPath:      MaterializeExampleConfigForTest(t, filepath.Join("..", "..", "..", "config", "examples", "secrets-guard-block-multi-user.yaml")),
@@ -95,6 +97,7 @@ func TestBuildHost_serveMultiUserSecretGuardDoesNotConsultEnvironment(t *testing
 }
 
 func TestBuildHost_serveDisabledSecretGuardDoesNotConsultEnvironment(t *testing.T) {
+	t.Parallel()
 	env := &countingSecretGuardEnv{}
 	base, err := os.ReadFile(MaterializeExampleConfigForTest(t, filepath.Join("..", "..", "..", "config", "examples", "secrets-guard-block-single-user.yaml")))
 	if err != nil {

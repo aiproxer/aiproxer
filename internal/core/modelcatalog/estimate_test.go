@@ -16,11 +16,12 @@ func TestDefaultSizeEstimator_textOnly_available(t *testing.T) {
 	t.Parallel()
 	est := modelcatalog.DefaultSizeEstimator{}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("hello"),
-				aipapi.TextPart(" world"),
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "hello"},
+				{Kind: aipapi.ContentPartText, Text: " world"},
 			},
 		}},
 	}
@@ -31,8 +32,8 @@ func TestDefaultSizeEstimator_textOnly_available(t *testing.T) {
 	if got.Units != "bytes" {
 		t.Fatalf("Units: got %q want bytes", got.Units)
 	}
-	if got.Input != 11 { // "hello" + " world"
-		t.Fatalf("Input: got %d want 11", got.Input)
+	if got.Input != 15 { // role ("user") + "hello" + " world"
+		t.Fatalf("Input: got %d want 15", got.Input)
 	}
 	if got.Basis != modelcatalog.EstimateBasisCanonicalUTF8 {
 		t.Fatalf("Basis: got %q", got.Basis)
@@ -59,9 +60,9 @@ func TestDefaultSizeEstimator_SpilledContentHasSameRoutingSize(t *testing.T) {
 	}
 	textBlob, rawBlob := store(text), store(raw)
 	inline := []aipapi.Call{
-		{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, Content: json.RawMessage(raw), ToolCallID: "c"}}},
+		{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c", Output: raw}},
 		}},
 		{Items: []aipapi.Item{
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartFileRef, FileData: text}}},
@@ -69,13 +70,13 @@ func TestDefaultSizeEstimator_SpilledContentHasSameRoutingSize(t *testing.T) {
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c", Output: text}},
 		}},
 	}
-	for _, call := range inline {
+	for i, call := range inline {
 		spilled := aipapi.CloneCall(call)
-		if len(spilled.Messages) != 0 {
-			p := &spilled.Messages[0].Parts[0]
+		if i == 0 {
+			p := &spilled.Items[0].Content[0]
 			p.Text, p.TextBlob = "", textBlob
-			p = &spilled.Messages[1].Parts[0]
-			p.Content, p.ContentBlob = nil, rawBlob
+			tr := spilled.Items[1].ToolResult
+			tr.Output, tr.OutputBlob = "", rawBlob
 		} else {
 			p := &spilled.Items[0].Content[0]
 			p.FileData, p.FileDataBlob = "", textBlob
@@ -133,13 +134,14 @@ func TestDefaultSizeEstimator_instructions_counted(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("sys")},
 		}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("u")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "u"}},
 		}},
 	}
 	got := est.Estimate(context.Background(), call)
-	if !got.Available || got.Input != 4 { // sys + u
+	if !got.Available || got.Input != 8 { // sys + role ("user") + u
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -148,9 +150,10 @@ func TestDefaultSizeEstimator_tools_add_bytes(t *testing.T) {
 	t.Parallel()
 	est := modelcatalog.DefaultSizeEstimator{}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
 		}},
 		Tools: []aipapi.ToolDef{
 			{Name: "fn", Description: "d", Parameters: json.RawMessage(`{"type":"object"}`)},
@@ -175,9 +178,10 @@ func TestDefaultSizeEstimator_sessionHints_noContribution_unavailable(t *testing
 		Session: aipapi.SessionRef{
 			ResumeToken: "token",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	got := est.Estimate(context.Background(), call)
@@ -196,9 +200,10 @@ func TestDefaultSizeEstimator_sessionHints_withContribution_available(t *testing
 		Session: aipapi.SessionRef{
 			ResumeToken: "token",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("ab")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ab"}},
 		}},
 	}
 	ctx := modelcatalog.WithSessionSizeContribution(context.Background(), 100)
@@ -206,8 +211,8 @@ func TestDefaultSizeEstimator_sessionHints_withContribution_available(t *testing
 	if !got.Available {
 		t.Fatalf("got %+v", got)
 	}
-	if got.Input != 2+100 {
-		t.Fatalf("Input: got %d want 102", got.Input)
+	if got.Input != 4+2+100 { // role ("user") + "ab" + contribution
+		t.Fatalf("Input: got %d want 106", got.Input)
 	}
 	if got.Basis != modelcatalog.EstimateBasisCanonicalUTF8AndSession {
 		t.Fatalf("Basis: got %q", got.Basis)
@@ -219,16 +224,14 @@ func TestDefaultSizeEstimator_jsonPart_bytes(t *testing.T) {
 	est := modelcatalog.DefaultSizeEstimator{}
 	raw := json.RawMessage(`{"k":1}`)
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: raw,
-			}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: string(raw)}},
 		}},
 	}
 	got := est.Estimate(context.Background(), call)
-	if !got.Available || got.Input != int64(len(raw)) {
+	if !got.Available || got.Input != int64(len(raw))+int64(len(aipapi.RoleUser)) {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -241,11 +244,12 @@ func TestDefaultSizeEstimator_countsReasoningParts(t *testing.T) {
 		t.Fatal("opaque must be valid JSON")
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{
+			Content: []aipapi.ContentPart{
 				{
-					Kind: aipapi.PartReasoning,
+					Kind: aipapi.ContentPartReasoning,
 					Reasoning: &aipapi.ReasoningPart{
 						Dialect:   aipapi.ReasoningDialectOpenAIChatTextV1,
 						Text:      "abcd",
@@ -253,7 +257,7 @@ func TestDefaultSizeEstimator_countsReasoningParts(t *testing.T) {
 						Opaque:    opaque,
 					},
 				},
-				aipapi.TextPart("xy"),
+				{Kind: aipapi.ContentPartText, Text: "xy"},
 			},
 		}},
 	}
@@ -261,7 +265,7 @@ func TestDefaultSizeEstimator_countsReasoningParts(t *testing.T) {
 	if !got.Available {
 		t.Fatalf("expected available estimate, got %+v", got)
 	}
-	want := int64(len("abcd") + len("sig") + len(opaque) + len("xy"))
+	want := int64(len(aipapi.RoleAssistant)) + int64(len("abcd")+len("sig")+len(opaque)+len("xy"))
 	if got.Input != want {
 		t.Fatalf("Input=%d want %d (reasoning text+signature+opaque must participate in request sizing)", got.Input, want)
 	}
@@ -271,15 +275,9 @@ func TestDefaultSizeEstimator_countsToolResultText(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("x", 4096)
 	content := json.RawMessage(`{"ok":true}`)
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleTool,
-		Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "call_1",
-			ToolName:   "lookup",
-			Text:       text,
-			Content:    content,
-		}},
+	call := aipapi.Call{Items: []aipapi.Item{{
+		Kind:       aipapi.ItemKindToolResult,
+		ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "lookup", Output: text, Parts: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: string(content)}}},
 	}}}
 	got := (modelcatalog.DefaultSizeEstimator{}).Estimate(t.Context(), call)
 	want := int64(len(text) + len(content) + len("call_1") + len("lookup"))

@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,82 +9,67 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func continuationDigestFixture(tb testing.TB, size int, order string) (aipapi.Call, PendingCall, ToolResult) {
+func continuationDigestFixture(tb testing.TB, size int) (aipapi.Call, PendingCall, ToolResult) {
 	tb.Helper()
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system")}}},
+		Items:        []aipapi.Item{},
 	}
 	for i := range 200 {
-		role := aipapi.RoleUser
+		text := "user"
 		if i%2 == 1 {
-			role = aipapi.RoleAssistant
+			text = "assistant"
 		}
-		call.Messages = append(call.Messages, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("x", size/200))}})
+		call.Items = append(call.Items, aipapi.Item{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", size/200) + text}},
+		})
 	}
 	base, err := VisiblePrefixDigest(call)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	args := []byte(`{"path":"file.go"}`)
-	prefix, err := ExtendPrefixWithCall(base, "reading", "call_digest", "read", args)
+	prefix, err := extendItemPrefixWithCall(base, "reading", "call_digest", "read", args)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	separate, err := extendPrefixWithSeparateText(base, "reading", "call_digest", "read", args)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	part := aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: "call_digest", ToolName: "read", Content: args}
-	assistant := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{part}}
-	text := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("reading")}}
-	switch order {
-	case "inline":
-		assistant.Parts = append([]aipapi.Part{aipapi.TextPart("reading")}, part)
-		call.Messages = append(call.Messages, assistant)
-	case "separate":
-		call.Messages = append(call.Messages, text, assistant)
-	case "call-then-text":
-		call.Messages = append(call.Messages, assistant, text)
-	default:
-		tb.Fatalf("unknown order %q", order)
-	}
-	call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-		Kind: aipapi.PartToolResult, ToolCallID: "call_digest", Text: "result",
-	}}})
-	return call, PendingCall{CallID: "call_digest", Name: "read", Prefix: prefix, PrefixSeparateText: separate}, ToolResult{CallID: "call_digest", Text: "result"}
+	call.Items = append(call.Items,
+		s3AssistantItem("reading"),
+		s3ToolCallItem("call_digest", "read", string(args)),
+		s3ToolResultItem("call_digest", "read", "result"),
+	)
+	return call, PendingCall{CallID: "call_digest", Name: "read", Prefix: prefix}, ToolResult{CallID: "call_digest", Text: "result"}
 }
 
 func TestMatchPendingContinuation_PreservesTranscriptOrderAndResult(t *testing.T) {
-	for _, order := range []string{"inline", "separate", "call-then-text"} {
-		t.Run(order, func(t *testing.T) {
-			call, pending, result := continuationDigestFixture(t, 4096, order)
-			for _, text := range []string{"result", "changed result"} {
-				call.Messages[len(call.Messages)-1].Parts[0].Text = text
-				result.Text = text
-				want, err := VisiblePrefixDigest(call)
-				if err != nil {
-					t.Fatal(err)
-				}
-				proof, err := MatchPendingContinuation(call, &pending, result)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if proof.Prefix != pending.Prefix && proof.Prefix != pending.PrefixSeparateText {
-					t.Fatal("proof lost parked-call authority")
-				}
-				if proof.TranscriptPrefix != want {
-					t.Fatal("next-turn prefix lost actual transcript order or result")
-				}
-			}
-			call.Instructions[0].Parts[0].Text = "tampered system"
-			if _, err := MatchPendingContinuation(call, &pending, result); err == nil {
-				t.Fatal("changed instructions authorized a parked call")
-			}
-		})
+	call, pending, result := continuationDigestFixture(t, 4096)
+	for _, text := range []string{"result", "changed result"} {
+		call.Items[len(call.Items)-1].ToolResult.Output = text
+		result.Text = text
+		want, err := VisiblePrefixDigest(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof, err := MatchPendingContinuation(call, &pending, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if proof.Prefix != pending.Prefix {
+			t.Fatal("proof lost parked-call authority")
+		}
+		if proof.TranscriptPrefix != want {
+			t.Fatal("next-turn prefix lost actual transcript order or result")
+		}
+	}
+	call.Instructions[0].Parts[0].Text = "tampered system"
+	if _, err := MatchPendingContinuation(call, &pending, result); err == nil {
+		t.Fatal("changed instructions authorized a parked call")
 	}
 }
 
-func TestMatchPendingContinuation_ItemHistoryRetainsLegacyPendingProof(t *testing.T) {
+func TestMatchPendingContinuation_LegacyDigestNeverAcceptedAsItemDigest(t *testing.T) {
 	call := aipapi.Call{Items: []aipapi.Item{
 		{Kind: aipapi.ItemKindToolCall, ToolCall: s3ToolCall("call_item", "read", []byte(`{}`))},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_item", Output: "result"}},
@@ -96,21 +82,15 @@ func TestMatchPendingContinuation_ItemHistoryRetainsLegacyPendingProof(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, separate := range []bool{false, true} {
-		pending := PendingCall{CallID: "call_item", Prefix: prefix}
-		if separate {
-			pending.PrefixSeparateText, pending.Prefix = prefix, [32]byte{}
-		}
-		proof, err := MatchPendingContinuation(call, &pending, ToolResult{CallID: "call_item", Text: "result"})
-		if err != nil || proof.Prefix != prefix || proof.TranscriptPrefix != transcript {
-			t.Fatalf("separate=%t: item continuation changed: %v", separate, err)
-		}
-		if separate {
-			pending.ItemAuthority = true
-			if _, err := MatchPendingContinuation(call, &pending, ToolResult{CallID: "call_item", Text: "result"}); err == nil {
-				t.Fatal("item-authoritative pending call accepted the legacy alternate prefix")
-			}
-		}
+	pending := PendingCall{CallID: "call_item", Prefix: prefix}
+	proof, err := MatchPendingContinuation(call, &pending, ToolResult{CallID: "call_item", Text: "result"})
+	if err != nil || proof.Prefix != prefix || proof.TranscriptPrefix != transcript {
+		t.Fatalf("item continuation changed: %v", err)
+	}
+	legacyDigest := sha256.Sum256([]byte("legacy message prefix digest"))
+	legacyPending := PendingCall{CallID: "call_item", Prefix: legacyDigest}
+	if _, err := MatchPendingContinuation(call, &legacyPending, ToolResult{CallID: "call_item", Text: "result"}); err == nil {
+		t.Fatal("a legacy digest was accepted as an item digest")
 	}
 }
 
@@ -145,46 +125,72 @@ func TestItemProofBindsInstructionEnvelope(t *testing.T) {
 }
 
 func BenchmarkContinuationProofAndTranscript(b *testing.B) {
-	for _, order := range []string{"inline", "call-then-text"} {
-		b.Run(order, func(b *testing.B) {
-			call, pending, result := continuationDigestFixture(b, 1<<20, order)
-			want, err := VisiblePrefixDigest(call)
-			if err != nil {
-				b.Fatal(err)
-			}
-			b.ReportAllocs()
-			for b.Loop() {
-				proof, err := MatchPendingContinuation(call, &pending, result)
-				if err != nil || proof.TranscriptPrefix != want {
-					b.Fatalf("continuation transcript mismatch: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func BenchmarkItemContinuationLegacyAlternatePrefix(b *testing.B) {
-	call := s3ItemCall()
-	for range 200 {
-		call.Items = append(call.Items, s3UserItem(strings.Repeat("x", (1<<20)/200)))
-	}
-	call.Items = append(call.Items, s3AssistantItem("reading"), s3ToolCallItem("call_item", "Read", "{}"), s3ToolResultItem("call_item", "Read", "result"))
-	prefix, found, err := VisiblePrefixThroughCall(call, "call_item")
-	if err != nil || !found {
-		b.Fatalf("fixture prefix: %v", err)
-	}
+	call, pending, result := continuationDigestFixture(b, 1<<20)
 	want, err := VisiblePrefixDigest(call)
 	if err != nil {
 		b.Fatal(err)
 	}
-	pending := PendingCall{CallID: "call_item", PrefixSeparateText: prefix}
-	result := ToolResult{CallID: "call_item", Text: "result"}
 	b.ReportAllocs()
 	for b.Loop() {
 		proof, err := MatchPendingContinuation(call, &pending, result)
-		if err != nil || proof.Prefix != prefix || proof.TranscriptPrefix != want {
-			b.Fatalf("continuation proof mismatch: %v", err)
+		if err != nil || proof.TranscriptPrefix != want {
+			b.Fatalf("continuation transcript mismatch: %v", err)
 		}
+	}
+}
+
+func TestItemParityProofReleasesExactAndNameOnly(t *testing.T) {
+	args := []byte(`{"file_path":"x"}`)
+	itemCall := s3ItemCall(s3UserItem("read the file"), s3AssistantItem("let me look"), s3ToolCallItem("call_1", "Read", string(args)), s3ToolResultItem("call_1", "Read", "contents"))
+	itemPrefix, found, err := VisiblePrefixThroughCall(itemCall, "call_1")
+	if err != nil || !found {
+		t.Fatalf("item prefix: found=%v err=%v", found, err)
+	}
+	transcript, err := VisiblePrefixDigest(itemCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemPending := &PendingCall{CallID: "call_1", Name: "Read", Prefix: itemPrefix}
+	proof, err := MatchPendingContinuation(itemCall, itemPending, ToolResult{CallID: "call_1", Text: "contents"})
+	if err != nil || proof.Prefix != itemPrefix || proof.TranscriptPrefix != transcript {
+		t.Fatalf("item parity exact-ID release: proof=%+v err=%v", proof, err)
+	}
+	byNameBase, err := VisiblePrefixDigest(s3ItemCall(s3UserItem("read the file")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byNamePrefix, err := extendItemPrefixWithCall(byNameBase, "let me look", "Read", "Read", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsDigestValue, err := argsDigest(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	geminiCall := s3GeminiItemContinuationFor("read the file", "let me look", "Read", string(args), "contents")
+	geminiPending := &PendingCall{CallID: "toolu_01ABC", Name: "Read", PrefixByName: byNamePrefix, ArgsDigest: argsDigestValue}
+	if _, err := MatchPendingContinuation(geminiCall, geminiPending, ToolResult{CallID: "gemini-call-1", Name: "Read", Text: "contents"}); err != nil {
+		t.Fatalf("item parity name-only release: %v", err)
+	}
+	// The instruction envelope is part of the name-only item prefix: a Gemini
+	// continuation carrying system instructions must reproduce the parked
+	// by-name digest seeded with those instructions.
+	instructions := []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be helpful")}}}
+	geminiInstrCall := geminiCall
+	geminiInstrCall.Instructions = instructions
+	instrFresh := s3ItemCall(s3UserItem("read the file"))
+	instrFresh.Instructions = instructions
+	instrBase, err := VisiblePrefixDigest(instrFresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instrByName, err := extendItemPrefixWithCall(instrBase, "let me look", "Read", "Read", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instrPending := &PendingCall{CallID: "toolu_01ABC", Name: "Read", PrefixByName: instrByName, ArgsDigest: argsDigestValue}
+	if _, err := MatchPendingContinuation(geminiInstrCall, instrPending, ToolResult{CallID: "gemini-call-1", Name: "Read", Text: "contents"}); err != nil {
+		t.Fatalf("item parity name-only release with instructions: %v", err)
 	}
 }
 
@@ -205,7 +211,7 @@ func TestNameProofTranscriptMatchesVisiblePrefix(t *testing.T) {
 	if got != want {
 		t.Fatal("name proof transcript lost the client-visible order or content")
 	}
-	call.Messages[len(call.Messages)-1].Parts[0].Text = "changed result"
+	call.Items[len(call.Items)-1].ToolResult.Output = "changed result"
 	changed, err := proof.Transcript(call)
 	if err != nil {
 		t.Fatal(err)

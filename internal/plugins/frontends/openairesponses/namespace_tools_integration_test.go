@@ -110,16 +110,21 @@ func TestIntegration_NamespaceToolsRoundTrip(t *testing.T) {
 			if call.Tools[0].Description != "NS-DESC\n\nCLOSE-DESC" {
 				t.Fatalf("canonical description = %q", call.Tools[0].Description)
 			}
-			if len(call.Messages) != 4 {
-				t.Fatalf("canonical history = %d messages, want 4", len(call.Messages))
+			adapted, err := aipapi.AdaptCallForCandidate(call, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
+			if err != nil {
+				t.Fatal(err)
 			}
-			callPart := call.Messages[1].Parts[0]
-			if callPart.ToolCallID != "c1" || callPart.ToolName != "multi_agent_v1__close_agent" || string(callPart.Content) != `{"target":"nope"}` {
-				t.Fatalf("canonical history call = %+v", callPart)
+			normalized := adapted.Items
+			if len(normalized) != 4 {
+				t.Fatalf("canonical history = %d items, want 4", len(normalized))
 			}
-			resultPart := call.Messages[2].Parts[0]
-			if resultPart.ToolCallID != "c1" || resultPart.Text != "err" || len(resultPart.Content) != 0 {
-				t.Fatalf("canonical history result = %+v", resultPart)
+			callItem := normalized[1]
+			if callItem.Kind != aipapi.ItemKindToolCall || callItem.ToolCall == nil || callItem.ToolCall.CallID != "c1" || callItem.ToolCall.Name != "multi_agent_v1__close_agent" || callItem.ToolCall.Arguments != `{"target":"nope"}` {
+				t.Fatalf("canonical history call = %+v", callItem)
+			}
+			resultItem := normalized[2]
+			if resultItem.Kind != aipapi.ItemKindToolResult || resultItem.ToolResult == nil || resultItem.ToolResult.CallID != "c1" || resultItem.ToolResult.Output != "err" {
+				t.Fatalf("canonical history result = %+v", resultItem)
 			}
 
 			if !stream {

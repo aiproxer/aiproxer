@@ -15,6 +15,10 @@ type (
 )
 
 func (s *MemoryStore) replaceLeaseLocked(key string, lease domain.Lease) {
+	s.replaceLeaseLockedWithKey(key, lease, "")
+}
+
+func (s *MemoryStore) replaceLeaseLockedWithKey(key string, lease domain.Lease, dimension string) {
 	state := s.state
 	previous, exists := state.leases[key]
 	state.leases[key] = lease
@@ -28,8 +32,14 @@ func (s *MemoryStore) replaceLeaseLocked(key string, lease domain.Lease) {
 		state.buckets, state.sets, state.expiry, state.capacity = nil, nil, nil, nil
 		return
 	}
-	bucket := leaseBucket{store: store, rule: lease.RuleID, dimension: string(lease.Dimensions.Key())}
-	oldBucket := leaseBucket{store: store, rule: previous.RuleID, dimension: string(previous.Dimensions.Key())}
+	if dimension == "" {
+		dimension = string(lease.Dimensions.Key())
+	}
+	bucket := leaseBucket{store: store, rule: lease.RuleID, dimension: dimension}
+	var oldBucket leaseBucket
+	if exists {
+		oldBucket = leaseBucket{store: store, rule: previous.RuleID, dimension: string(previous.Dimensions.Key())}
+	}
 	state.replaceExpiryLocked(oldBucket, bucket, key, previous, lease)
 	state.replaceCapacityLocked(oldBucket, bucket, key, previous, lease, exists)
 	if !exists || oldBucket != bucket {

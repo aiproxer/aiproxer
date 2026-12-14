@@ -222,7 +222,7 @@ func TestCountCallTextOnlyAddsChatFraming(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello world")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello world"}}}}}
 	got, err := counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: call})
 	if err != nil {
 		t.Fatalf("CountCall() error = %v", err)
@@ -256,7 +256,7 @@ func TestCountCallIncludesInstructionsAndMessages(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	messagesOnly := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("summarize")}}}}
+	messagesOnly := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "summarize"}}}}}
 	withInstructions := messagesOnly
 	withInstructions.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("answer tersely")}}}
 
@@ -281,8 +281,8 @@ func TestCountCallRoleEstimatorChangesTokenCount(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("same content")}}}}
-	changedRole := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.Role("custom-diagnostic-role"), Parts: []aipapi.Part{aipapi.TextPart("same content")}}}}
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "same content"}}}}}
+	changedRole := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.Role("custom-diagnostic-role"), Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "same content"}}}}}
 
 	baseCount, err := counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: base})
 	if err != nil {
@@ -305,7 +305,7 @@ func TestCountCallToolDefinitionIncreasesTokens(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("weather")}}}}
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather"}}}}}
 	withTool := base
 	withTool.Tools = []aipapi.ToolDef{{
 		Name:        "get_weather",
@@ -335,11 +335,11 @@ func TestCountCallUnsupportedImageAndFileParts(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	for _, part := range []aipapi.Part{
-		{Kind: aipapi.PartImageRef, ImageRef: "image-1", ImageMIME: "image/png"},
-		aipapi.FilePart("file-1", "application/pdf", "doc.pdf"),
+	for _, part := range []aipapi.ContentPart{
+		{Kind: aipapi.ContentPartImageRef, ImageRef: "image-1", ImageMIME: "image/png"},
+		{Kind: aipapi.ContentPartFileRef, FileRef: "file-1", FileMIME: "application/pdf", FileName: "doc.pdf"},
 	} {
-		call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{part}}}}
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}}}
 		_, err = counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: call})
 		if !errors.Is(err, app.ErrLocalUnavailable) {
 			t.Fatalf("CountCall(%s) error = %v, want ErrLocalUnavailable", part.Kind, err)
@@ -358,9 +358,9 @@ func TestCountCallImageDataURIUsesBaseTokensForLowAndAutoDetail(t *testing.T) {
 				t.Fatalf("NewCounter() error = %v", err)
 			}
 
-			base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("describe")}}}}
-			withImage := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				aipapi.TextPart("describe"), imagePart(dataURIPNG(t, 64, 64), detail),
+			base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}}}}}
+			withImage := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "describe"}, imageContentPart(dataURIPNG(t, 64, 64), detail),
 			}}}}
 
 			baseCount, err := counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: base})
@@ -388,9 +388,9 @@ func TestCountCallImageDataURIUsesHighDetailTiles(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("describe")}}}}
-	withImage := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-		aipapi.TextPart("describe"), imagePart(dataURIPNG(t, 1024, 1024), "high"),
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}}}}}
+	withImage := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+		{Kind: aipapi.ContentPartText, Text: "describe"}, imageContentPart(dataURIPNG(t, 1024, 1024), "high"),
 	}}}}
 
 	baseCount, err := counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: base})
@@ -414,7 +414,7 @@ func TestCountCallImageDataURIRejectsOversizedDecodedData(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{imagePart(dataURIPNG(t, 8, 8), "low")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{imageContentPart(dataURIPNG(t, 8, 8), "low")}}}}
 	_, err = counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: call})
 	if !errors.Is(err, app.ErrLocalUnavailable) {
 		t.Fatalf("CountCall() error = %v, want ErrLocalUnavailable", err)
@@ -435,7 +435,7 @@ func TestCountCallImageDataURIRejectsInvalidBase64AndNonImageData(t *testing.T) 
 	} {
 		t.Run(ref, func(t *testing.T) {
 			t.Parallel()
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{imagePart(ref, "low")}}}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{imageContentPart(ref, "low")}}}}
 			_, err := counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: call})
 			if !errors.Is(err, app.ErrLocalUnavailable) {
 				t.Fatalf("CountCall() error = %v, want ErrLocalUnavailable", err)
@@ -452,7 +452,7 @@ func TestCountCallImageWithoutLocalBytesRequiresDefaultOptIn(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{imagePart("https://example.com/image.png", "low")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{imageContentPart("https://example.com/image.png", "low")}}}}
 	_, err = counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: call})
 	if !errors.Is(err, app.ErrLocalUnavailable) {
 		t.Fatalf("CountCall() error = %v, want ErrLocalUnavailable", err)
@@ -467,9 +467,9 @@ func TestCountCallImageWithoutLocalBytesUsesConfiguredDefault(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("describe")}}}}
-	withImage := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-		aipapi.TextPart("describe"), imagePart("https://example.com/image.png", "high"),
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}}}}}
+	withImage := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+		{Kind: aipapi.ContentPartText, Text: "describe"}, imageContentPart("https://example.com/image.png", "high"),
 	}}}}
 	baseCount, err := counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: base})
 	if err != nil {
@@ -492,7 +492,7 @@ func TestCountCallUnknownModelRecordsFallback(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello world")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello world"}}}}}
 	got, err := counter.CountCall(context.Background(), app.CountCallInput{Model: "custom-model", Call: call})
 	if err != nil {
 		t.Fatalf("CountCall() error = %v", err)
@@ -560,7 +560,7 @@ func TestCountCallRejectsInvalidJSONPart(t *testing.T) {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"bad"`)}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"bad"`}}}}}
 	_, err = counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: call})
 	if !errors.Is(err, app.ErrLocalUnavailable) {
 		t.Fatalf("CountCall() error = %v, want ErrLocalUnavailable", err)
@@ -579,8 +579,8 @@ func TestCountCallRejectsInvalidToolParameters(t *testing.T) {
 	}
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("weather")}}},
-		Tools:    []aipapi.ToolDef{{Name: "get_weather", Parameters: json.RawMessage(`{"bad"`)}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather"}}}},
+		Tools: []aipapi.ToolDef{{Name: "get_weather", Parameters: json.RawMessage(`{"bad"`)}},
 	}
 	_, err = counter.CountCall(context.Background(), app.CountCallInput{Model: "cl100k_base", Call: call})
 	if !errors.Is(err, app.ErrLocalUnavailable) {
@@ -588,21 +588,6 @@ func TestCountCallRejectsInvalidToolParameters(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "invalid tool parameters json") {
 		t.Fatalf("CountCall() error = %q, want invalid tool parameters detail", err)
-	}
-}
-
-func TestCountCallUnsupportedToolResultPart(t *testing.T) {
-	t.Parallel()
-
-	counter, err := NewCounter(Config{DefaultEncoding: "cl100k_base"})
-	if err != nil {
-		t.Fatalf("NewCounter() error = %v", err)
-	}
-
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call-1"}}}}}
-	_, err = counter.CountCall(context.Background(), app.CountCallInput{Model: "gpt-4o", Call: call})
-	if !errors.Is(err, app.ErrLocalUnavailable) {
-		t.Fatalf("CountCall() error = %v, want ErrLocalUnavailable", err)
 	}
 }
 
@@ -618,15 +603,17 @@ func TestCountCall_countsReasoningParts(t *testing.T) {
 	if !json.Valid(opaque) {
 		t.Fatal("opaque must be valid JSON")
 	}
-	baseline := aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleAssistant,
-		Parts: []aipapi.Part{aipapi.TextPart("answer")},
+	baseline := aipapi.Call{Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleAssistant,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "answer"}},
 	}}}
-	withReasoning := aipapi.Call{Messages: []aipapi.Message{{
+	withReasoning := aipapi.Call{Items: []aipapi.Item{{
+		Kind: aipapi.ItemKindMessage,
 		Role: aipapi.RoleAssistant,
-		Parts: []aipapi.Part{
+		Content: []aipapi.ContentPart{
 			{
-				Kind: aipapi.PartReasoning,
+				Kind: aipapi.ContentPartReasoning,
 				Reasoning: &aipapi.ReasoningPart{
 					Dialect:   aipapi.ReasoningDialectAnthropicThinkingV1,
 					Text:      "long reasoning token bait abcdefghijklmnop",
@@ -634,7 +621,7 @@ func TestCountCall_countsReasoningParts(t *testing.T) {
 					Opaque:    opaque,
 				},
 			},
-			aipapi.TextPart("answer"),
+			{Kind: aipapi.ContentPartText, Text: "answer"},
 		},
 	}}}
 
@@ -659,6 +646,14 @@ func imagePart(ref, detail string) aipapi.Part {
 	return aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: ref, ImageMIME: "image/png", Content: content}
 }
 
+func imageContentPart(ref, detail string) aipapi.ContentPart {
+	part := aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: ref, ImageMIME: "image/png"}
+	if detail != "" {
+		part.Annotation = &aipapi.AnnotationPart{Type: "image_detail", Data: json.RawMessage(`{"detail":"` + detail + `"}`)}
+	}
+	return part
+}
+
 func dataURIPNG(t *testing.T, width, height int) string {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
@@ -674,11 +669,11 @@ func TestCountCallHonorsCanceledContextDuringPartLoop(t *testing.T) {
 	t.Parallel()
 
 	codec := &cancelAfterCodec{remaining: 4}
-	parts := make([]aipapi.Part, 0, 32)
+	contents := make([]aipapi.ContentPart, 0, 32)
 	for range 32 {
-		parts = append(parts, aipapi.TextPart("hello world"))
+		contents = append(contents, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "hello world"})
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: parts}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: contents}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	codec.cancel = cancel
 
@@ -690,7 +685,7 @@ func TestCountCallHonorsCanceledContextDuringPartLoop(t *testing.T) {
 
 func toolFormattingCall(parameters json.RawMessage) aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("weather")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "get_weather",
 			Description: "Get weather for a city.",

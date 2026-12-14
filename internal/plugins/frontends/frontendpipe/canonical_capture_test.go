@@ -135,11 +135,13 @@ func TestInjectedCaptureChargesOnlyLiveBacking(t *testing.T) {
 					return nil, err
 				}
 				call := orderingValidCall()
-				call.Messages[0].Parts[0] = aipapi.TextPart(input.Input)
+				call.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: input.Input}
 				return &frontendpipe.Decoded{Call: call}, nil
 			}
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/create", &eofProbe{
-				Reader: strings.NewReader(body), onEOF: func() { checkDecodePermit(true); eof = true },
+				// Two-tier admission (#3126): the count slot is acquired before the
+				// body read, so the permit is held (not free) at EOF.
+				Reader: strings.NewReader(body), onEOF: func() { checkDecodePermit(false); eof = true },
 			})
 			if tc.storageUnavailable {
 				req.ContentLength = int64(len(body))
@@ -317,14 +319,14 @@ func TestInjectedCreateCaptureAndDecodeAdmission(t *testing.T) {
 					return nil, err
 				}
 				call := orderingValidCall()
-				call.Messages[0].Parts[0] = aipapi.TextPart(request.Input)
+				call.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: request.Input}
 				return &frontendpipe.Decoded{Call: call, RouteSelector: dctx.RouteSelector}, nil
 			}
 			spec.AfterDecode = func(_ context.Context, decoded *frontendpipe.Decoded) error {
 				if admission.releases != 1 {
 					t.Fatal("permit retained through after-decode hook")
 				}
-				p := decoded.Call.Messages[0].Parts[0]
+				p := decoded.Call.Items[0].Content[0]
 				blob = p.TextBlob
 				if (blob != nil) != wantBlob {
 					t.Fatalf("blob present = %t; want %t", blob != nil, wantBlob)
@@ -336,7 +338,7 @@ func TestInjectedCreateCaptureAndDecodeAdmission(t *testing.T) {
 					if used := ledger.UsedBytes(); used < int64(len(body)) || used > int64(len(body))+spill.SlabSize {
 						t.Fatalf("duplicate spill backing: used=%d, body=%d", used, len(body))
 					}
-					if blob.SHA256() != (aipapi.Part{Text: tc.payload}).TextSHA256() {
+					if blob.SHA256() != (aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: tc.payload}).TextSHA256() {
 						t.Fatal("borrowed digest does not match decoded bytes")
 					}
 				}

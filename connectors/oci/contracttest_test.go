@@ -64,7 +64,7 @@ func newOCIEmulator() http.Handler {
 
 func bufconnHost(factory string, config []byte, secrets backendplugin.SecretBundle) func(context.Context, backendplugin.Service) (contracttest.HostSession, func(), error) {
 	return bufconnHostWithOffer(factory, config, secrets, backendplugin.ProtocolOffer{
-		Major:                   1,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   backendplugin.ProtocolMinorCancellationHandshake,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
@@ -144,7 +144,7 @@ func TestSupportedContractTCK_LegacyFallback(t *testing.T) {
 	cfgYAML := fmt.Appendf(nil, "region: us-chicago-1\ncompartment_id: ocid1.compartment.oc1..test\ntenancy_ocid: %s\nuser_ocid: %s\nfingerprint: %s\napi_origin: %s\nmodel_id: contract-model\n", tenancy, user, fp, srv.URL)
 
 	legacyOffer := backendplugin.ProtocolOffer{
-		Major:                   1,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   backendplugin.ProtocolMinorProxyOwnedSessionID,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{

@@ -91,17 +91,17 @@ func TestRefreshMemoSteeringFacts_SuppressedVisibleMemoDoesNotMaskSystemChange(t
 	refreshed, ok := ex.refreshMemoSteeringFacts(t.Context(), facts, interleavedstate.State{}, true)
 	require.True(t, ok)
 	require.Equal(t, causeSystemPrompt, refreshed.baseline.StructuralCause)
-	require.Len(t, refreshed.baseline.Instructions, 2)
-	require.Contains(t, refreshed.baseline.Instructions[1].Parts[0].Text, "new instruction")
+	require.Len(t, refreshed.baseline.Instructions, 1)
+	require.Equal(t, "new instruction", refreshed.baseline.Items[0].Content[0].Text)
 }
 
 func memoCauseLegacyCall(role aipapi.Role) aipapi.Call {
 	return aipapi.Call{
 		Instructions: []aipapi.Message{{Role: role, Parts: []aipapi.Part{aipapi.TextPart("standing instruction")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("follow-up")}},
-		},
+		Items: runtimeEnvelopedItems(
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("follow-up")}},
+		),
 	}
 }
 
@@ -160,10 +160,9 @@ func TestRefreshMemoSteeringFacts_OrdinaryMemoUpdateRecordsNothing(t *testing.T)
 	facts := memoRefreshFacts(t, conversationprojection.Snapshot{StateRevision: 7})
 	refreshed, ok := ex.refreshMemoSteeringFacts(t.Context(), facts, interleavedstate.State{}, false)
 	require.True(t, ok)
-	require.Len(t, refreshed.baseline.Instructions, 2, "the standing instruction and memo fixture must reach the refreshed continuation")
+	require.Len(t, refreshed.baseline.Instructions, 1, "the standing instruction must reach the refreshed continuation")
 	require.Equal(t, aipapi.RoleSystem, refreshed.baseline.Instructions[0].Role)
-	require.Equal(t, aipapi.RoleUser, refreshed.baseline.Instructions[1].Role)
-	require.Len(t, refreshed.baseline.Messages, 2)
+	require.Equal(t, []string{"ordinary memo", "hello", "follow-up"}, trajectoryTexts(refreshed.baseline, true))
 	require.Empty(t, refreshed.baseline.StructuralCause)
 }
 
@@ -174,7 +173,7 @@ func TestRefreshMemoSteeringFacts_OrdinaryMemoUpdateRecordsNothing(t *testing.T)
 func TestRefreshMemoSteeringFacts_UserExclusionRecordsNothing(t *testing.T) {
 	t.Parallel()
 	call := memoCauseLegacyCall(aipapi.RoleSystem)
-	helloID, err := conversationprojection.MessageIdentityOf(call.Messages[0])
+	helloID, err := conversationprojection.ItemIdentityOf(call.Items[0])
 	require.NoError(t, err)
 	ex := memoRefreshExecutor(memoVisibilityProcessor{}, conversationprojection.Snapshot{
 		StateRevision: 8,
@@ -183,8 +182,7 @@ func TestRefreshMemoSteeringFacts_UserExclusionRecordsNothing(t *testing.T) {
 	facts := memoRefreshFactsWithCall(t, conversationprojection.Snapshot{StateRevision: 7}, call)
 	refreshed, ok := ex.refreshMemoSteeringFacts(t.Context(), facts, interleavedstate.State{}, false)
 	require.True(t, ok)
-	require.Len(t, refreshed.baseline.Messages, 1, "the excluded user message must leave the refreshed continuation")
-	require.Equal(t, "follow-up", refreshed.baseline.Messages[0].Parts[0].Text)
+	require.Equal(t, []string{"follow-up"}, trajectoryTexts(refreshed.baseline, true), "the excluded user message must leave the refreshed continuation")
 	require.Len(t, refreshed.baseline.Instructions, 1)
 	require.Empty(t, refreshed.baseline.StructuralCause)
 }
@@ -293,7 +291,7 @@ func TestRefreshMemoSteeringFacts_ReasonOnlySteeringReplacementRecordsNothing(t 
 			if authority == "item" {
 				ingress = aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 			} else {
-				ingress = aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+				ingress = aipapi.Call{Items: runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}})}
 			}
 			oldProjected, oldEv, err := conversationprojection.Project(ingress, oldSnap)
 			require.NoError(t, err)
@@ -365,14 +363,14 @@ func TestRefreshMemoSteeringFacts_InstructionMoveRecordsCause(t *testing.T) {
 						anchorBID, err = conversationprojection.ItemIdentityOf(ingress.Items[1])
 						require.NoError(t, err)
 					} else {
-						ingress = aipapi.Call{Messages: []aipapi.Message{
-							{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-							{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
-						}}
+						ingress = aipapi.Call{Items: runtimeEnvelopedItems(
+							aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
+							aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
+						)}
 						var err error
-						anchorAID, err = conversationprojection.MessageIdentityOf(ingress.Messages[0])
+						anchorAID, err = conversationprojection.ItemIdentityOf(ingress.Items[0])
 						require.NoError(t, err)
-						anchorBID, err = conversationprojection.MessageIdentityOf(ingress.Messages[1])
+						anchorBID, err = conversationprojection.ItemIdentityOf(ingress.Items[1])
 						require.NoError(t, err)
 					}
 
@@ -412,7 +410,7 @@ func TestRefreshMemoSteeringFacts_InstructionMoveRecordsCause(t *testing.T) {
 // trajectoryTexts returns the ordered model-facing texts of a projected call
 // for move assertions: legacy messages in order, or item contents in order.
 func trajectoryTexts(call aipapi.Call, itemAuthority bool) []string {
-	if itemAuthority {
+	if itemAuthority || call.HasItemAuthority() {
 		texts := make([]string, 0, len(call.Items))
 		for _, item := range call.Items {
 			if len(item.Content) > 0 {
@@ -421,10 +419,10 @@ func trajectoryTexts(call aipapi.Call, itemAuthority bool) []string {
 		}
 		return texts
 	}
-	texts := make([]string, 0, len(call.Messages))
-	for _, message := range call.Messages {
-		if len(message.Parts) > 0 {
-			texts = append(texts, message.Parts[0].Text)
+	texts := make([]string, 0, len(call.Items))
+	for _, item := range call.Items {
+		if len(item.Content) > 0 {
+			texts = append(texts, item.Content[0].Text)
 		}
 	}
 	return texts
@@ -455,7 +453,7 @@ func TestRefreshMemoSteeringFacts_FallbackSlotChangeRecordsNothing(t *testing.T)
 				require.NoError(t, err)
 				absentID = absent
 			} else {
-				ingress = aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+				ingress = aipapi.Call{Items: runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}})}
 				absent, err := conversationprojection.MessageIdentityOf(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("absent")}})
 				require.NoError(t, err)
 				absentID = absent
@@ -535,14 +533,14 @@ func TestRefreshMemoSteeringFacts_InstructionReorderRecordsCause(t *testing.T) {
 				anchorBID, err = conversationprojection.ItemIdentityOf(ingress.Items[1])
 				require.NoError(t, err)
 			} else {
-				ingress = aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
-				}}
+				ingress = aipapi.Call{Items: runtimeEnvelopedItems(
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
+				)}
 				var err error
-				anchorAID, err = conversationprojection.MessageIdentityOf(ingress.Messages[0])
+				anchorAID, err = conversationprojection.ItemIdentityOf(ingress.Items[0])
 				require.NoError(t, err)
-				anchorBID, err = conversationprojection.MessageIdentityOf(ingress.Messages[1])
+				anchorBID, err = conversationprojection.ItemIdentityOf(ingress.Items[1])
 				require.NoError(t, err)
 			}
 			anchor := func(id conversationprojection.MessageIdentity) *conversationprojection.MessageAnchor {
@@ -584,8 +582,8 @@ func TestRefreshMemoSteeringFacts_InstructionReorderRecordsCause(t *testing.T) {
 				require.Contains(t, refreshed.baseline.Items[2].ID, "moved-first")
 				require.Equal(t, causeSystemPrompt, refreshed.baseline.StructuralCause)
 			} else {
-				require.Equal(t, "same", refreshed.baseline.Messages[1].Parts[0].Text)
-				require.Equal(t, "same", refreshed.baseline.Messages[2].Parts[0].Text)
+				require.Equal(t, "same", refreshed.baseline.Items[1].Content[0].Text)
+				require.Equal(t, "same", refreshed.baseline.Items[2].Content[0].Text)
 				require.Empty(t, refreshed.baseline.StructuralCause)
 			}
 		})
@@ -621,7 +619,7 @@ func TestRefreshMemoSteeringFacts_EquivalentPlacementMoveRecordsNothing(t *testi
 			} else {
 				ingress = aipapi.Call{
 					Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Base instruction")}}},
-					Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Hello")}}},
+					Items:        runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Hello")}}),
 				}
 				var err error
 				baseID, err = conversationprojection.MessageIdentityOf(ingress.Instructions[0])
@@ -659,7 +657,6 @@ func TestRefreshMemoSteeringFacts_EquivalentPlacementMoveRecordsNothing(t *testi
 			refreshed, ok := ex.refreshMemoSteeringFacts(t.Context(), facts, interleavedstate.State{}, false)
 			require.True(t, ok)
 			require.Equal(t, oldProjected.Instructions, refreshed.baseline.Instructions, "the equivalent placement must project identically")
-			require.Equal(t, oldProjected.Messages, refreshed.baseline.Messages, "the equivalent placement must project identically")
 			require.Equal(t, oldProjected.Items, refreshed.baseline.Items, "the equivalent placement must project identically")
 			require.Empty(t, refreshed.baseline.StructuralCause)
 		})
@@ -676,10 +673,10 @@ func TestRefreshMemoSteeringFacts_TransformedBaselineRecordsNothing(t *testing.T
 	t.Parallel()
 	ingress := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Follow policy A")}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Analyze this")}}},
+		Items:        runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Analyze this")}}),
 	}
 	baseline := aipapi.CloneCall(ingress)
-	baseline.Messages[0].Parts[0].Text = "Analyze this [appended reference text]"
+	baseline.Items[0].Content[0].Text = "Analyze this [appended reference text]"
 	memo := conversationprojection.Overlay{
 		OverlayID: "memo", Revision: 1, SlotOrdinal: 1, Active: true,
 		Message:             conversationprojection.OverlayMessage{Role: aipapi.RoleUser, Text: "ordinary memo"},
@@ -723,12 +720,12 @@ func TestRefreshMemoSteeringFacts_DuplicateClientMessageMoveRecordsCause(t *test
 				anchorID, err = conversationprojection.ItemIdentityOf(ingress.Items[0])
 				require.NoError(t, err)
 			} else {
-				ingress = aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-				}}
+				ingress = aipapi.Call{Items: runtimeEnvelopedItems(
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
+				)}
 				var err error
-				anchorID, err = conversationprojection.MessageIdentityOf(ingress.Messages[0])
+				anchorID, err = conversationprojection.ItemIdentityOf(ingress.Items[0])
 				require.NoError(t, err)
 			}
 			put := func(id, text string, role aipapi.Role, anchor *conversationprojection.MessageAnchor, anchorMissingPolicy conversationprojection.AnchorMissingPolicy) conversationview.SteeringState {
@@ -785,17 +782,19 @@ func TestRefreshMemoSteeringFacts_StalePreparedProvenanceRecordsNothing(t *testi
 	t.Parallel()
 	ingress := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Follow policy A")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
-		},
+		Items: runtimeEnvelopedItems(
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
+		),
 	}
 	// The prepared backend call carries an extra user message inserted by a
 	// request-wide hook before the memo's anchor position.
 	baseline := aipapi.CloneCall(ingress)
-	baseline.Messages = append([]aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hook-injected")}}}, baseline.Messages...)
+	hookItems := runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hook-injected")}})
+	hookItems[0].ID = "msg-hook-injected"
+	baseline.Items = append(hookItems, baseline.Items...)
 
-	alphaID, err := conversationprojection.MessageIdentityOf(ingress.Messages[0])
+	alphaID, err := conversationprojection.ItemIdentityOf(ingress.Items[0])
 	require.NoError(t, err)
 	anchor := &conversationprojection.MessageAnchor{Identity: alphaID, Occurrence: 1}
 	oldOverlay := conversationprojection.Overlay{
@@ -861,17 +860,17 @@ func TestRefreshMemoSteeringFacts_NeverBackendCollisionKeepsSteeringMoveRecordsC
 			} else {
 				ingress = aipapi.Call{
 					Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Policy X")}}},
-					Messages: []aipapi.Message{
-						{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-						{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
-					},
+					Items: runtimeEnvelopedItems(
+						aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
+						aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}},
+					),
 				}
 				var err error
 				policyID, err = conversationprojection.MessageIdentityOf(ingress.Instructions[0])
 				require.NoError(t, err)
-				anchorAID, err = conversationprojection.MessageIdentityOf(ingress.Messages[0])
+				anchorAID, err = conversationprojection.ItemIdentityOf(ingress.Items[0])
 				require.NoError(t, err)
-				anchorBID, err = conversationprojection.MessageIdentityOf(ingress.Messages[1])
+				anchorBID, err = conversationprojection.ItemIdentityOf(ingress.Items[1])
 				require.NoError(t, err)
 			}
 			_, err := store.TagNeverBackend(ctx, aLegID, []conversationview.TagRequest{{Identity: policyID, Reason: "collision_test"}})
@@ -941,10 +940,10 @@ func TestRefreshMemoSteeringFacts_NonInstructionOverlayRecordsNothing(t *testing
 				} else {
 					ingress = aipapi.Call{
 						Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Follow policy A")}}},
-						Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}}},
+						Items:        runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}}),
 					}
 					var err error
-					anchorID, err = conversationprojection.MessageIdentityOf(ingress.Messages[0])
+					anchorID, err = conversationprojection.ItemIdentityOf(ingress.Items[0])
 					require.NoError(t, err)
 				}
 				overlay := conversationprojection.Overlay{

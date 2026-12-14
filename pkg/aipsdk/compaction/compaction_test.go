@@ -106,7 +106,7 @@ func TestPreserver_isContentBearingAndDistinctFromObserver(t *testing.T) {
 	if reflect.TypeFor[Preserver]() == reflect.TypeFor[Observer]() {
 		t.Fatal("Preserver must remain distinct from Observer")
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "secret"}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "secret"}}}}}
 	p := preservingStub{}
 	if err := p.BeforeRequest(context.Background(), &call, RequestPreview{Kind: PreviewStartCandidate}, PreservationMeta{}, Services{}); err != nil {
 		t.Fatal(err)

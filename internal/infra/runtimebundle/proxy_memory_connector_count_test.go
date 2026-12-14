@@ -71,7 +71,7 @@ func newConnectorSessionFixture(t *testing.T, instanceID string) *connectorSessi
 func newConnectorSessionFixtureWithProfile(t *testing.T, instanceID string, resolve func(context.Context, *backendpluginv1.ResolveProfileRequest) (*backendpluginv1.ResolveProfileResponse, error)) *connectorSessionFixture {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
-	offer := backendplugin.ProtocolOffer{Major: 1, Minor: 0, DisableTransportRetries: true}
+	offer := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
 	server := &countingPluginServer{GRPCServer: backendplugin.NewGRPCServer(offer, &connectorfake.FakeService{Mode: connectorfake.ModeValid}), resolveProfile: resolve}
 	gs := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(gs, server)
@@ -90,7 +90,8 @@ func newConnectorSessionFixtureWithProfile(t *testing.T, instanceID string, reso
 	client := backendpluginv1.NewBackendPluginClient(conn)
 
 	neg, err := client.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}},
 	})
 	if err != nil {
 		t.Fatalf("negotiate: %v", err)

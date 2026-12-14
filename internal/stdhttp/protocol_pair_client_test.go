@@ -1,6 +1,7 @@
 package stdhttp_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	clientgemini "github.com/aiproxer/aiproxer/internal/refclient/gemini"
 	clientchat "github.com/aiproxer/aiproxer/internal/refclient/openaichat"
 	clientresponses "github.com/aiproxer/aiproxer/internal/refclient/openairesponses"
+	clientopenresponses "github.com/aiproxer/aiproxer/internal/refclient/openresponses"
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/responses"
@@ -36,6 +38,7 @@ var pairFrontends = []pairFrontend{
 	{name: "responses", stream: streamPairResponses, upstreamError: failedPairResponses},
 	{name: "anthropic", stream: streamPairAnthropic, upstreamError: failedPairAnthropic},
 	{name: "gemini", stream: streamPairGemini, upstreamError: failedPairGemini},
+	{name: "openresponses", stream: streamPairOpenResponses, upstreamError: failedPairOpenResponses},
 }
 
 func newPairChat(stack dogfoodHarness) *clientchat.Client {
@@ -280,6 +283,116 @@ func streamPairGemini(t *testing.T, stack dogfoodHarness, opts pairOptions) {
 	require.Equal(t, pairAnswer, text.String())
 	require.Equal(t, genai.FinishReasonStop, finish)
 	require.EqualValues(t, 10, total)
+}
+
+func newPairOpenResponses(stack dogfoodHarness) *clientopenresponses.Client {
+	return clientopenresponses.New(clientopenresponses.Config{
+		BaseURL: stack.baseURL + "/openresponses/v1", APIKey: pairClientKey,
+		HTTPClient: stack.srv.Client(),
+	})
+}
+
+func pairOpenResponsesParams(opts pairOptions) clientopenresponses.CreateParams {
+	items := []clientopenresponses.Item{
+		clientopenresponses.NewMessageItem("user", "input_text", pairLastTurn),
+	}
+	// The pair stack carries no continuation scope, so the client opts out of
+	// response storage (store:false); continuation itself is covered by the
+	// openresponses frontend suites, not by the protocol-pair matrix.
+	store := false
+	params := clientopenresponses.CreateParams{
+		Model:  pairModel,
+		Input:  clientopenresponses.Input{Items: items},
+		Stream: true,
+		Store:  &store,
+	}
+	if opts.history {
+		instructions := pairInstruction
+		params.Instructions = &instructions
+		params.Input.Items = []clientopenresponses.Item{
+			clientopenresponses.NewMessageItem("user", "input_text", pairFirstTurn),
+			clientopenresponses.NewMessageItem("assistant", "output_text", pairPriorAnswer),
+			clientopenresponses.NewMessageItem("user", "input_text", pairLastTurn),
+		}
+	}
+	if opts.sampling {
+		params.Temperature = new(pairTemperature)
+		params.MaxOutputTokens = new(pairMaxTokens)
+	}
+	return params
+}
+
+func streamPairOpenResponses(t *testing.T, stack dogfoodHarness, opts pairOptions) {
+	t.Helper()
+	var text strings.Builder
+	completed := false
+	final, err := newPairOpenResponses(stack).CreateStream(t.Context(), pairOpenResponsesParams(opts), func(event clientopenresponses.Event) error {
+		switch event.Type {
+		case "response.output_text.delta":
+			text.WriteString(event.Delta)
+		case "response.completed":
+			completed = true
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, completed, "missing response.completed")
+	require.NotNil(t, final)
+	require.Equal(t, "completed", final.Status)
+	require.Equal(t, pairAnswer, text.String())
+	require.EqualValues(t, 10, final.Usage.TotalTokens)
+}
+
+func failedPairOpenResponses(t *testing.T, stack dogfoodHarness) {
+	t.Helper()
+	cli := newPairOpenResponses(stack)
+	params := pairOpenResponsesParams(pairOptions{})
+	params.Stream = false
+	_, err := cli.Create(t.Context(), params)
+	require.Error(t, err)
+	require.Equal(t, 500, cli.LastStatusCode())
+	require.Contains(t, err.Error(), "internal error")
+	require.NotContains(t, err.Error(), pairPrivateError)
+}
+
+func pairOpenResponsesToolRoundTrip(t *testing.T, stack dogfoodHarness) string {
+	t.Helper()
+	cli := newPairOpenResponses(stack)
+	schema, err := json.Marshal(pairToolSchema())
+	require.NoError(t, err)
+	params := pairOpenResponsesParams(pairOptions{})
+	params.Input = clientopenresponses.Input{Items: []clientopenresponses.Item{
+		clientopenresponses.NewMessageItem("user", "input_text", pairToolPrompt),
+	}}
+	params.Tools = []clientopenresponses.Tool{{
+		Type: "function", Name: pairToolName, Parameters: schema,
+	}}
+	first, err := cli.Create(t.Context(), params)
+	require.NoError(t, err)
+	var call *clientopenresponses.Item
+	for i := range first.Output {
+		if first.Output[i].Type == "function_call" {
+			call = &first.Output[i]
+		}
+	}
+	require.NotNil(t, call, "missing function_call item in first response")
+	require.Equal(t, pairToolName, call.Name)
+	require.JSONEq(t, pairToolArgs, call.Arguments)
+	require.NotEmpty(t, call.CallID)
+	params.Input.Items = append(params.Input.Items,
+		clientopenresponses.NewFunctionCallItem(call.ID, call.CallID, call.Name, call.Arguments),
+		clientopenresponses.NewFunctionCallOutputItem(call.CallID, pairToolResult),
+	)
+	second, err := cli.Create(t.Context(), params)
+	require.NoError(t, err)
+	var text string
+	for _, item := range second.Output {
+		for _, part := range item.Content {
+			text += part.Text
+		}
+	}
+	require.Equal(t, pairAnswer, text)
+	return call.CallID
 }
 
 func failedPairGemini(t *testing.T, stack dogfoodHarness) {

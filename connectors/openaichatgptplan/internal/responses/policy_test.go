@@ -51,9 +51,7 @@ import (
 // policyMinimalCall is the smallest valid canonical call the policy admits.
 func policyMinimalCall() aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say hello.")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say hello."}}}},
 	}
 }
 
@@ -525,19 +523,16 @@ func TestPreviewPolicyPropagatesInheritedProjectorRefusals(t *testing.T) {
 			call: aipapi.Call{
 				Tools:      []aipapi.ToolDef{{Name: "lookup"}},
 				ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto, AllowedTools: []string{"lookup"}},
-				Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 			},
 			reason: responses.ProjectionReasonToolChoiceSubset,
 			field:  "ToolChoice.AllowedTools",
 		},
 		{
-			name: "system non-text content",
-			call: aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo="}}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			}},
+			name:   "system non-text content",
+			call:   aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo="}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}},
 			reason: responses.ProjectionReasonSystemContent,
-			field:  "Messages[0].Parts[0]",
+			field:  "Items[0].Content[0]",
 		},
 	}
 	for _, tc := range cases {
@@ -796,11 +791,6 @@ func TestPreviewPolicyDistinguishesMaterializedHistoryFromMissingHistory(t *test
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "answer"}}},
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}},
 	}
-	messageHistory := []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("answer")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}},
-	}
 	// The positive fixture is produced by the REAL materializer, so a policy
 	// that only accepts a hand-set marker still fails the positive proof.
 	materialized := materializeParentThenChild(t, itemHistory[:1], itemHistory[2:])
@@ -808,13 +798,6 @@ func TestPreviewPolicyDistinguishesMaterializedHistoryFromMissingHistory(t *test
 		t.Fatalf("the materialized fixture must be a valid canonical call: %v", err)
 	}
 	assertMaterializedContinuationServed(t, materialized)
-
-	t.Run("message authority with the materializer marker", func(t *testing.T) {
-		t.Parallel()
-		call := aipapi.Call{Messages: messageHistory, PreviousResponseID: "resp_parent"}
-		aipcont.MarkMaterialized(&call)
-		assertMaterializedContinuationServed(t, call)
-	})
 
 	for _, tc := range []struct {
 		name string
@@ -1104,11 +1087,7 @@ func TestPreviewPolicyAdmitsEverySupportedFixture(t *testing.T) {
 // positive shapes the task requires, independent of the fixture loop.
 func TestPreviewPolicyAdmitsMinimalToolAndMultimodalRequests(t *testing.T) {
 	t.Parallel()
-	multimodal := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-		aipapi.TextPart("Summarize the picture and the report."),
-		{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo=", ImageMIME: "image/png"},
-		aipapi.FilePart("data:application/pdf;base64,JVBERi0xLjQK", "application/pdf", "report.pdf"),
-	}}}}
+	multimodal := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Summarize the picture and the report."}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo=", ImageMIME: "image/png"}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64,JVBERi0xLjQK", FileMIME: "application/pdf", FileName: "report.pdf"}}}}}
 	cases := []struct {
 		name  string
 		call  aipapi.Call
@@ -1116,8 +1095,8 @@ func TestPreviewPolicyAdmitsMinimalToolAndMultimodalRequests(t *testing.T) {
 	}{
 		{name: "minimal", call: policyMinimalCall(), types: []string{"message"}},
 		{name: "tool", call: aipapi.Call{
-			Tools:    []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("look it up")}}},
+			Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "look it up"}}}},
 		}, types: []string{"additional_tools", "message"}},
 		{name: "multimodal", call: multimodal, types: []string{"message"}},
 	}
@@ -1250,7 +1229,7 @@ func TestPreviewPolicyRefusalDiagnosticsCarryNoContent(t *testing.T) {
 			name: "generation option",
 			call: func() aipapi.Call {
 				call := policyMinimalCall()
-				call.Messages[0].Parts = []aipapi.Part{aipapi.TextPart("SECRET-CONVERSATION-TEXT")}
+				call.Items[0].Content[0].Text = "SECRET-CONVERSATION-TEXT"
 				call.Options = aipapi.GenerationOptions{Temperature: &temperature}
 				return call
 			}(),

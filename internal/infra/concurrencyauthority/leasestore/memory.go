@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,7 +159,7 @@ func countLiveLocked(s *MemoryStore, ruleID, dimKey string, now time.Time) int {
 	return countLiveExcludingLocked(s, ruleID, dimKey, now, nil)
 }
 
-func countLiveExcludingLocked(s *MemoryStore, ruleID, dimKey string, now time.Time, exclude map[string]struct{}) int {
+func countLiveExcludingLocked(s *MemoryStore, ruleID, dimKey string, now time.Time, exclude []string) int {
 	if !s.state.legacy {
 		return s.state.countCapacityLocked(leaseBucket{store: s.cfg.StoreID, rule: ruleID, dimension: dimKey}, now, exclude)
 	}
@@ -174,10 +175,8 @@ func countLiveExcludingLocked(s *MemoryStore, ruleID, dimKey string, now time.Ti
 		if string(lease.Dimensions.Key()) != dimKey {
 			continue
 		}
-		if exclude != nil {
-			if _, skip := exclude[strings.TrimSpace(lease.LeaseID)]; skip {
-				continue
-			}
+		if slices.Contains(exclude, strings.TrimSpace(lease.LeaseID)) {
+			continue
 		}
 		if lease.IsLive(now) {
 			n++

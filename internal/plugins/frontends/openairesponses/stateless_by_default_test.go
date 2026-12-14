@@ -57,6 +57,7 @@ func mountStatelessByDefault(t *testing.T, cfgYAML string, noOptOut bool) (*http
 	var logs bytes.Buffer
 	var outgoing sync.Map
 	ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOpaqueExtensions), "unused", &outgoing)
+	ex.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	if !noOptOut {
 		ex.Backends["stub"] = backend.New(backend.Config{BaseURL: upstream.URL + "/v1", APIKey: "sk-test"})
 	}
@@ -183,14 +184,18 @@ func TestMountedResponses_StatelessByDefault(t *testing.T) {
 		assert.NotContains(t, logs.String(), "reason=stateless_by_default")
 	})
 
-	t.Run("route without opt-out rejects omitted", func(t *testing.T) {
+	t.Run("route without opt-out serves omitted with logged degradation", func(t *testing.T) {
 		t.Parallel()
-		mux, _, _ := mountStatelessByDefault(t, "stateless_by_default: true", true)
+		mux, _, logs := mountStatelessByDefault(t, "stateless_by_default: true", true)
 		rr, envelope := postStatelessResponses(t, mux, `{"model":"gpt-4o-mini","input":"`+prompt+`"}`, true)
 
-		require.Equal(t, http.StatusBadRequest, rr.Code, "%s", rr.Body)
-		assert.Equal(t, "unsupported_parameter", envelope.Error.Code)
-		assert.Equal(t, "store", envelope.Error.Param)
+		require.Equal(t, http.StatusOK, rr.Code, "%s", rr.Body)
+		require.NotNil(t, envelope.Store)
+		assert.False(t, *envelope.Store)
+		assert.False(t, strings.HasPrefix(envelope.ID, "resp_aip_s_"))
+		assert.Contains(t, logs.String(), "reason=stateless_by_default")
+		assert.Contains(t, logs.String(), "reason=store_not_forwarded")
+		assert.NotContains(t, logs.String(), prompt)
 	})
 
 	t.Run("null store is not retained", func(t *testing.T) {

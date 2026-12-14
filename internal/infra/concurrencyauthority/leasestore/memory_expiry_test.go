@@ -34,6 +34,12 @@ func TestMemoryExpiryChoosesClockViews(t *testing.T) {
 	require.False(t, now.Before(monoViews[1].entries[0].deadline))
 }
 
+func TestExpiryEligibleZeroLease(t *testing.T) {
+	// replaceLeaseLockedWithKey passes the zero lease as the previous value
+	// for a new key; replaceExpiryLocked must never touch the zero bucket.
+	require.False(t, expiryEligible(domain.Lease{}))
+}
+
 func TestMemoryExpiryUsesRawKeyAndDropsLegacyViews(t *testing.T) {
 	s := NewMemory(MemoryConfig{StoreID: "store"})
 	now := time.Now()

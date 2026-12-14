@@ -109,13 +109,6 @@ func prefixCall(s aipapi.SessionRef, selector string) *aipapi.Call {
 	return &aipapi.Call{Session: s, Route: aipapi.RouteIntent{Selector: selector}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "synthetic")}}
 }
 
-func prefixLegacyBillableCall(s aipapi.SessionRef) aipapi.Call {
-	return aipapi.Call{
-		Session: s, Route: aipapi.RouteIntent{Selector: prefixReferenceSelector},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("synthetic")}}},
-	}
-}
-
 func TestPrefixReuse_RealOwnersNoTouch(t *testing.T) {
 	f := newPrefixFixture(t, time.Minute, 2*time.Minute)
 	before, err := f.mem.LoadByALegID(f.ctx, f.session.ALegID)

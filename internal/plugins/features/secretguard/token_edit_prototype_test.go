@@ -134,6 +134,7 @@ func prototypeApplyTokenEdits(ctx context.Context, raw []byte, edits []prototype
 }
 
 func TestTokenEditPrototype_ValidatesMembershipAndPreservesUntouchedBytes(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{` {"b": 2, "a": "secret"} `, `{"a":"discarded","a":"secret"}`, `{"a":"\u0073ecret"}`} {
 		start := bytes.LastIndexByte([]byte(raw[:len(raw)-2]), ':')
 		for raw[start] != '"' {

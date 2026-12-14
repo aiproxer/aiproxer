@@ -194,6 +194,30 @@ func TestDecodeConfig_sequenceType(t *testing.T) {
 	}
 }
 
+func TestDecodeConfig_retentionLimits(t *testing.T) {
+	t.Parallel()
+	var n yaml.Node
+	if err := yaml.Unmarshal([]byte("max_retained_rows: 17\nmax_retained_bytes: 4096"), &n); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DecodeConfig(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxRetainedRows != 17 || cfg.MaxRetainedBytes != 4096 {
+		t.Fatalf("retention limits = %+v", cfg)
+	}
+	for _, input := range []string{"max_retained_rows: -1", "max_retained_bytes: -1"} {
+		var bad yaml.Node
+		if err := yaml.Unmarshal([]byte(input), &bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeConfig(bad); err == nil {
+			t.Fatalf("expected error for %q", input)
+		}
+	}
+}
+
 func TestDecodeConfig_decodeError(t *testing.T) {
 	t.Parallel()
 	var n yaml.Node

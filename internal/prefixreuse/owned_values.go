@@ -9,12 +9,19 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// One fixed traversal counts without allocating, then clones after reservation.
-// This deliberately does not retain maps, interfaces or blob-backed content.
+// One fixed traversal counts without allocating, then clones the mutable
+// graph (slices, pointed-to structs, []byte fields) after reservation.
+// Staging additionally clones strings (cloneText): a producer string can
+// be a substring of a much larger allocation (for example TrimSpace of a
+// padded ID), and charges cover string capacities, so the retained entry
+// must own compact copies. Verified egress shares the entry's strings
+// instead: they are already compact and strings are immutable. This
+// deliberately does not retain maps, interfaces or blob-backed content.
 type valueOwner struct {
-	bytes int64
-	ok    bool
-	clone bool
+	bytes     int64
+	ok        bool
+	clone     bool
+	cloneText bool
 }
 
 func (o *valueOwner) add(n int64) {
@@ -25,7 +32,7 @@ func (o *valueOwner) add(n int64) {
 
 func (o *valueOwner) text(s string) string {
 	o.add(int64(len(s)))
-	if o.clone {
+	if o.cloneText {
 		return strings.Clone(s)
 	}
 	return s
@@ -99,7 +106,9 @@ func (o *valueOwner) reasoning(r *aipapi.ReasoningPart) *aipapi.ReasoningPart {
 	}
 	o.add(int64(unsafe.Sizeof(aipapi.ReasoningPart{})))
 	out := *r
+	out.ID = o.text(out.ID)
 	out.Dialect = aipapi.ReasoningDialect(o.text(string(out.Dialect)))
+	out.Status = aipapi.ItemStatus(o.text(string(out.Status)))
 	out.Text = o.text(out.Text)
 	out.Signature = o.text(out.Signature)
 	out.Opaque = o.raw(out.Opaque)

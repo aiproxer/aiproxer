@@ -377,7 +377,12 @@ func buildDiscoveredPhysical(
 			prefixes = append(prefixes, p)
 		}
 	}
-	neg := backendplugin.Negotiation{Compatible: true}
+	neg := backendplugin.Negotiation{
+		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
+		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+	}
 	if ns, ok := session.(adapter.NegotiatedSession); ok {
 		neg = ns.Negotiation()
 	}

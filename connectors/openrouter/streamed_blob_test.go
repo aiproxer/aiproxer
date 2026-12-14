@@ -41,9 +41,9 @@ func TestStreamedBlobReachesOpenRouterRequestBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	offer := backendplugin.ProtocolOffer{
-		Major:                   desc.ProtocolMajor,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   desc.ProtocolMinor,
-		Features:                desc.Features,
+		Features:                append([]backendplugin.Feature(nil), desc.Features...),
 		DisableTransportRetries: true,
 	}
 	start := bufconnHostWithOffer(
@@ -61,15 +61,15 @@ func TestStreamedBlobReachesOpenRouterRequestBody(t *testing.T) {
 	text := ""
 	inv := backendplugin.Invocation{
 		RequestID: "streamed-request", AttemptID: "attempt", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "emu-model",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Blobs: []backendplugin.InvocationBlob{{
 			ID:     "0",
 			Length: uint64(len(payload)),
 			SHA256: sha256.Sum256([]byte(payload)),
-			Slot:   backendplugin.InvocationBlobSlot{Plane: backendplugin.InvocationBlobPlaneMessage, ItemIndex: 0, PartIndex: 0, Field: backendplugin.InvocationBlobFieldText},
+			Slot:   backendplugin.InvocationBlobSlot{Plane: backendplugin.InvocationBlobPlaneItemContent, ItemIndex: 0, PartIndex: 0, Field: backendplugin.InvocationBlobFieldText},
 		}},
 	}
 	frames := []backendplugin.ClientFrame{{

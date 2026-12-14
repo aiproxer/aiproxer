@@ -47,7 +47,7 @@ func TestCaptureBackendIngress_UsesTraceIDNotFEStream(t *testing.T) {
 	snap, err := checkpoint.CaptureBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
 			ID: "req-be", Session: aipapi.SessionRef{ALegID: "a-1"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		},
 		AttemptID: "att-1", BLegID: "b-1", ALegID: "a-1",
 		BackendID: "backend-1", Model: "model-1",
@@ -78,7 +78,7 @@ func TestCaptureBackendIngress_DefaultsTraceToCallID(t *testing.T) {
 	snap, err := checkpoint.CaptureBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
 			ID: "req-only", Session: aipapi.SessionRef{ALegID: "a-1"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		},
 		AttemptID: "att-1", BLegID: "b-1", ALegID: "a-1",
 		CheckpointID: "be", StreamID: "be-ingress:att-1",
@@ -96,8 +96,8 @@ func TestImmutableFEIngress_SurvivesCallMutation(t *testing.T) {
 	t.Parallel()
 	work := aipapi.Call{
 		ID: "req-immut",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("original")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "original"}},
 		}},
 	}
 	holder := &checkpoint.RequestHolder{}
@@ -108,7 +108,7 @@ func TestImmutableFEIngress_SurvivesCallMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	public := holder.FrontendIngress.Public
-	work.Messages[0].Parts[0].Text = "mutated-by-hook"
+	work.Items[0].Content[0].Text = "mutated-by-hook"
 	if holder.FrontendIngress.Public.CheckpointID != public.CheckpointID ||
 		holder.FrontendIngress.Public.StreamID != public.StreamID ||
 		!slices.Equal(holder.FrontendIngress.Public.Quantities, public.Quantities) {
@@ -119,8 +119,8 @@ func TestImmutableFEIngress_SurvivesCallMutation(t *testing.T) {
 func TestBindScope_DoesNotMutatePublicQuantities(t *testing.T) {
 	t.Parallel()
 	snap, err := checkpoint.CaptureFrontendIngress(checkpoint.FrontendIngressInput{
-		Call: aipapi.Call{ID: "req-scope", Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")},
+		Call: aipapi.Call{ID: "req-scope", Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
 		}}},
 		CheckpointID: "fe", StreamID: "fe-s", Now: time.Unix(1, 0).UTC(),
 	})

@@ -100,7 +100,7 @@ func TestPrivateSmoke_OwnPlan(t *testing.T) {
 		t.Fatal("private smoke discovered no models")
 	}
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Reply with the single word: ok.")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{responsesUserItem("Reply with the single word: ok.")}}
 	prefix, err := bridge.VisiblePrefixDigest(call)
 	if err != nil {
 		t.Fatal(err)

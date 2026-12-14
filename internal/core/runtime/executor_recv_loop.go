@@ -84,11 +84,13 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 	p := s.responsePipeline
 	terminal := s.terminal
 	p.toolRelease.current = nil
+	p.recvGatesCurrent = false
 	recovery := s.recovery
 	// The one client-release seam of this stream: every explicit return below
 	// assigns these results before the deferred latch observes them, so an
 	// event that never became a released frame can never latch.
 	defer func() {
+		p.recvGatesCurrent = false
 		if terminal == nil {
 			return
 		}
@@ -646,7 +648,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		recovery.exclude(attempt.cand.Key)
 		return aipapi.Event{}, true, nil
 	}
-	ctx = p.withDecisionEvidence(p.projectedRecvContext(ctx, facts), terminal)
+	ctx = p.recvContextWithDecisionEvidence(ctx, facts, terminal)
 	// The private publication drains completely before the stream may report EOF,
 	// so an accepted result, its refreshed customer usage, and its finish are never
 	// stranded. The first drain of this receive ALWAYS selects the retained
@@ -1070,6 +1072,13 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		// Evidence may be published during the receive itself. Drain after the
 		// call so a final event, EOF, or error cannot discard that evidence.
 		attempt.drainSidebandEvidence(ctx, facts, p)
+		// The committed-text-delta fast rail latches off permanently on the
+		// first committed non-text event or receive error for this attempt:
+		// such an event re-engages slow stages whose quiescence the rail
+		// would otherwise have to re-prove (executor_recv_fastrail.go).
+		if terminal.committed() && (err != nil || ev.Kind != aipapi.EventTextDelta) {
+			attempt.disableFastRail()
+		}
 		if scopeErr := terminal.executionErr(attempt); terminal.isALegCanceled(scopeErr) && (err != nil || errors.Is(scopeErr, leglifecycle.ErrOperatorTerminated)) {
 			terminal.terminalizeCancellation(ctx, facts.terminalFacts(), attempt, p, "a-leg canceled", false)
 			terminal.endALeg(aLegEndBase)
@@ -1088,6 +1097,13 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		if err == nil {
 			if p.consumeContinuationLifecycleMarker(ev) {
 				continue
+			}
+			// Committed plain text deltas on an eligible attempt take the fast
+			// rail: the preamble above already proved every drain queue empty
+			// for this receive, and the rail replicates the remaining
+			// observable effects in slow-path order (executor_recv_fastrail.go).
+			if s.tryFastRailTextDelta(ctx, facts, attempt, terminal, recovery, ev) {
+				return ev, nil
 			}
 			// The steer gate is built by the receive-loop coordinator for the
 			// only event that can consult it: a completed tool call.

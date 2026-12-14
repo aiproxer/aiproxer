@@ -10,7 +10,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // resolveModel returns the wire model for the request from the route candidate.
@@ -34,6 +33,18 @@ func representableContentPartKind(k aipapi.ContentPartKind) bool {
 	switch k {
 	case aipapi.ContentPartText, aipapi.ContentPartImageRef, aipapi.ContentPartRefusal,
 		aipapi.ContentPartFileRef, aipapi.ContentPartVideoRef, aipapi.ContentPartExtension:
+		return true
+	}
+	return false
+}
+
+// isExactReasoningDialect reports whether an embedded reasoning part's
+// dialect carries the exact-field reasoning item form the OpenResponses
+// encoder expands losslessly (Responses or OpenResponses item v1).
+// Foreign-dialect embedded reasoning stays fail-closed.
+func isExactReasoningDialect(d aipapi.ReasoningDialect) bool {
+	switch aipapi.NormalizeReasoningDialect(d) {
+	case aipapi.ReasoningDialectOpenAIResponsesItemV1, aipapi.ReasoningDialectOpenResponsesItemV1:
 		return true
 	}
 	return false
@@ -183,39 +194,77 @@ func buildCreateSkeleton(id string, spec BackendSpec, call aipapi.Call, cand rou
 	if model == "" {
 		return nil, fmt.Errorf("%s: %w: model is required", id, ErrUnrepresentable)
 	}
+	if !call.HasItemAuthority() {
+		return nil, fmt.Errorf("%s: %w: legacy-authority call cannot be encoded to the OpenResponses profile", id, ErrUnrepresentable)
+	}
 	if len(call.Tools) == 0 {
 		call.ToolChoice = aipapi.ToolChoice{}
 	}
+	// Gate embedded reasoning dialects during the single expansion
+	// pass (exact-field dialects only; foreign dialects fail closed),
+	// then validate and measure exactly the item stream finally
+	// encoded (EncodeOutboundRequest's own expansion is then a no-op).
+	expanded := make([]aipapi.Item, 0, len(call.Items))
+	for i, item := range call.Items {
+		if item.Kind == aipapi.ItemKindMessage {
+			for j, cp := range item.Content {
+				if cp.Kind == aipapi.ContentPartReasoning &&
+					(cp.Reasoning == nil || !isExactReasoningDialect(cp.Reasoning.Dialect)) {
+					return nil, fmt.Errorf("%s: %w: message item %d content part %d kind %q cannot be encoded to the OpenResponses profile", id, ErrUnrepresentable, i, j, cp.Kind)
+				}
+			}
+		}
+		parts, err := proto.ExpandMessageReasoningParts(item)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w: item %d: %v", id, ErrUnrepresentable, i, err)
+		}
+		expanded = append(expanded, parts...)
+	}
+	call.Items = expanded
 	if err := checkRepresentable(id, call, spec.RequestLimits); err != nil {
 		return nil, err
 	}
 
-	for i, item := range call.Items {
-		w, err := proto.EncodeItem(item)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w: item %d: %v", id, ErrUnrepresentable, i, err)
+	// Measure per-item bytes inside the single outbound encode pass
+	// instead of pre-encoding every item a second time; the hook
+	// records the fully formatted limit/measure error (call-site
+	// index = post-expansion sequence) and aborts the encode.
+	var measureErr error
+	itemIdx := 0
+	measure := func(encoded []byte) error {
+		if measureErr != nil {
+			return measureErr
 		}
-		encoded, err := jsoncodec.Marshal(w)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w: item %d: %v", id, ErrUnrepresentable, i, err)
-		}
+		idx := itemIdx
+		itemIdx++
 		length := len(encoded)
 		if itemLength != nil {
-			length, err = itemLength(encoded)
+			measured, err := itemLength(encoded)
 			if err != nil {
-				return nil, err
+				// Measurement failures (request cancellation, spilled-blob
+				// reads) keep their own identity; they are not semantic
+				// unrepresentability verdicts.
+				measureErr = err
+				return measureErr
 			}
+			length = measured
 		}
 		if length > spec.RequestLimits.MaxItemBytes {
-			return nil, fmt.Errorf("%s: %w", id, limitError(fmt.Sprintf("request_items[%d]", i), length, spec.RequestLimits.MaxItemBytes))
+			measureErr = fmt.Errorf("%s: %w", id, limitError(fmt.Sprintf("request_items[%d]", idx), length, spec.RequestLimits.MaxItemBytes))
+			return measureErr
 		}
+		return nil
 	}
 
 	body, err := proto.EncodeOutboundRequest(call, proto.OutboundEncodeOptions{
 		Model:             model,
 		Stream:            stream,
 		IncludeExtensions: false,
+		MeasureItem:       measure,
 	})
+	if measureErr != nil {
+		return nil, measureErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w: %v", id, ErrUnrepresentable, err)
 	}

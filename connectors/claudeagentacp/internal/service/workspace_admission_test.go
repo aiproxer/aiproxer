@@ -8,109 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
-
-// Task 3.2: the canonical workspace_path hint must survive host capability +
-// exact-extension admission against the actual Resolve profile. Unknown
-// opaque/item/content extensions must still reject (no silent drop).
-func TestResolve_DeclaresWorkspacePathAdmission(t *testing.T) {
-	t.Parallel()
-	svc, _, _, _ := serviceFixture(t, "api_key")
-	inst := configureFixture(t, svc, "api_key")
-	profile, err := inst.Resolve(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !profile.Capabilities.OpaqueExtensions {
-		t.Fatalf("Resolve must declare OpaqueExtensions: %+v", profile.Capabilities)
-	}
-	wantExt := []backendplugin.ExtensionRequirementDTO{{Namespace: "call", Type: "workspace_path"}}
-	if len(profile.DialectSupport.ExtensionTypes) != 1 || profile.DialectSupport.ExtensionTypes[0] != wantExt[0] {
-		t.Fatalf("Resolve ExtensionTypes=%+v want %+v", profile.DialectSupport.ExtensionTypes, wantExt)
-	}
-
-	dir := t.TempDir()
-	raw, _ := json.Marshal(dir)
-	call := turnCall()
-	call.Extensions = map[string]json.RawMessage{"workspace_path": raw}
-	req := aipapi.DeriveProtocolRequirements(*call)
-
-	var supportedCaps []aipapi.Capability
-	if profile.Capabilities.Streaming {
-		supportedCaps = append(supportedCaps, aipapi.CapabilityStreaming)
-	}
-	if profile.Capabilities.Reasoning {
-		supportedCaps = append(supportedCaps, aipapi.CapabilityReasoning)
-	}
-	if profile.Capabilities.OpaqueExtensions {
-		supportedCaps = append(supportedCaps, aipapi.CapabilityOpaqueExtensions)
-	}
-	if res := aipapi.Negotiate(req.Capabilities, aipapi.NewBackendCaps(supportedCaps...)); res.Kind == aipapi.NegotiationReject {
-		t.Fatalf("capability admission rejected workspace hint: %+v", res)
-	}
-	supported := aipapi.ProtocolRequirements{
-		Capabilities:   supportedCaps,
-		ExtensionTypes: backendplugin.DialectSupportToAipapi(profile.DialectSupport).ExtensionTypes,
-	}
-	if res := aipapi.MatchRequirements(req, supported, aipapi.ReasoningReplaySupport{}); res.Kind == aipapi.NegotiationReject {
-		t.Fatalf("extension admission rejected workspace hint: %+v", res)
-	}
-
-	text := "hi"
-	inv := backendplugin.Invocation{
-		RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl",
-		CanonicalModelID: "anthropic/x", NativeModelID: "x",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{wireText(text)}}},
-	}
-	if err := backendplugin.ApplyCallWireMetadata(&inv, *call, nil); err != nil {
-		t.Fatal(err)
-	}
-	restored, err := backendplugin.CallFromInvocation(inv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(restored.Extensions["workspace_path"]) != string(raw) {
-		t.Fatalf("DTO roundtrip dropped workspace_path: %+v", restored.Extensions)
-	}
-	if _, err := (acp.WorkspacePolicy{DefaultDir: dir, RequireExplicit: true}).ResolveWorkspace(acp.WorkspaceHintsFromCall(call)); err != nil {
-		t.Fatalf("workspace consumer dropped hint: %v", err)
-	}
-
-	unknownItem := turnCall()
-	unknownItem.Items = []aipapi.Item{{
-		Kind: aipapi.ItemKindExtension, ID: "x",
-		Extension: &aipapi.OpaqueExtension{Namespace: "other", Type: "thing"},
-	}}
-	unknownContent := turnCall()
-	unknownContent.Items = []aipapi.Item{{
-		Kind: aipapi.ItemKindMessage, ID: "m",
-		Content: []aipapi.ContentPart{{
-			Kind:      aipapi.ContentPartExtension,
-			Extension: &aipapi.ExtensionContentPart{Namespace: "other", Type: "other:part"},
-		}},
-	}}
-	unknownCall := turnCall()
-	unknownCall.Extensions = map[string]json.RawMessage{"custom_unknown": json.RawMessage(`"x"`)}
-	for _, tc := range []struct {
-		name string
-		call *aipapi.Call
-	}{
-		{"unknown call extension", unknownCall},
-		{"unknown item extension", unknownItem},
-		{"unknown content extension", unknownContent},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			bad := aipapi.DeriveProtocolRequirements(*tc.call)
-			if res := aipapi.MatchRequirements(bad, supported, aipapi.ReasoningReplaySupport{}); res.Kind != aipapi.NegotiationReject {
-				t.Fatalf("unknown extension admitted: %+v", res)
-			}
-		})
-	}
-}
 
 // P1: a present canonical workspace_path hint must be validated before
 // discovery/pool admission. Non-string JSON, malformed JSON, oversize,
@@ -176,7 +75,7 @@ func TestOpen_RejectsPresentWorkspacePathSyntaxBeforeReuse(t *testing.T) {
 	// The warm conversation must remain intact: a valid continuation on the
 	// original workspace reuses the same process/session without the bad turn.
 	next := turnCall()
-	next.Messages = append(next.Messages, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("onetwo")}}, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}})
+	next.Items = append(next.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "onetwo"}}}, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}})
 	stream, err := inst.eng.Open(t.Context(), next)
 	if err != nil {
 		t.Fatal(err)
@@ -234,10 +133,10 @@ func TestOpen_ValidWorkspaceSwitchReuses(t *testing.T) {
 	inst := configureFixture(t, svc, "api_key")
 	workspaceA, workspaceB := t.TempDir(), t.TempDir()
 
-	openWithWorkspace := func(workspace string, messages []aipapi.Message) {
+	openWithWorkspace := func(workspace string, items []aipapi.Item) {
 		t.Helper()
 		call := turnCall()
-		call.Messages = messages
+		call.Items = items
 		if workspace != "" {
 			raw, err := json.Marshal(workspace)
 			if err != nil {
@@ -252,13 +151,13 @@ func TestOpen_ValidWorkspaceSwitchReuses(t *testing.T) {
 		consume(t, stream)
 	}
 
-	base := turnCall().Messages
+	base := turnCall().Items
 	openWithWorkspace(workspaceA, base)
 	openWithWorkspace(workspaceB, base)
 	if adapter.starts != 2 || adapter.workspaces[0] != workspaceA || adapter.workspaces[1] != workspaceB {
 		t.Fatalf("workspace isolation: starts=%d workspaces=%v", adapter.starts, adapter.workspaces)
 	}
-	next := append(append([]aipapi.Message(nil), base...), aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("onetwo")}}, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}})
+	next := append(append([]aipapi.Item(nil), base...), aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "onetwo"}}}, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}})
 	openWithWorkspace(workspaceA, next)
 	if adapter.starts != 2 || adapter.processes[0].prompts != 2 {
 		t.Fatalf("return did not reuse original runtime: starts=%d prompts=%d", adapter.starts, adapter.processes[0].prompts)

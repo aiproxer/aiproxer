@@ -9,6 +9,9 @@ on:
       runner:
         default: ubuntu-latest
         type: string
+    secrets:
+      OSS_EXPORT_ENTERPRISE_READ_TOKEN:
+        required: true
 
 permissions:
   contents: read

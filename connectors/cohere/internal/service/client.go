@@ -37,6 +37,22 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string { return e.Message }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared
+// for long-lived SSE exchanges: http.Client.Timeout bounds the whole
+// exchange including body reads, so a streaming response read event by
+// event would die at the timeout even while events keep arriving. The copy
+// shares Transport, Jar, and CheckRedirect with the shared client, which
+// is never mutated, so unary calls on it keep their whole-body timeout.
+// Nil and already-zero-timeout clients pass through unchanged.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 type cohereMessage struct {
 	Role       string           `json:"role"`
 	Content    string           `json:"content,omitempty"`
@@ -90,6 +106,57 @@ type cohereChatResponse struct {
 	FinishReason string `json:"finish_reason"`
 }
 
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	// Cohere replays chat-text reasoning as tool_plan (see
+	// buildAssistantMessage); the projection target must admit that
+	// dialect so the connector mapping — not the projector — owns the
+	// signature/opaque fail-closed verdicts.
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	// Cohere maps a nameless required choice to REQUIRED
+	// (cohereToolChoiceValue on the original call), but canonical
+	// validation requires ToolChoice.Name for required mode and the
+	// projection enforces it via Validate. The legacy view carries no
+	// tool choice, so normalize the local copy to any-equivalent to let
+	// projection represent the conversation.
+	if normalized.ToolChoice.Mode == aipapi.ToolChoiceRequired && strings.TrimSpace(normalized.ToolChoice.Name) == "" {
+		normalized.ToolChoice.Mode = aipapi.ToolChoiceAny
+	}
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
 func sanitizeSecret(s, secret string) string {
 	if secret == "" {
 		return s
@@ -111,8 +178,26 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		return nil, fmt.Errorf("cohere: model is required")
 	}
 
+	// Build connector tool definitions and the tool-choice mapping
+	// before projecting the conversation: their fail-closed errors
+	// (malformed parameters naming the tool, unsupported per-tool
+	// choice) must surface instead of generic projection validation.
+	tools, err := buildCohereTools(call.Tools)
+	if err != nil {
+		return nil, err
+	}
+	toolChoice, err := cohereToolChoiceValue(call.ToolChoice, len(call.Tools))
+	if err != nil {
+		return nil, err
+	}
+
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
+
 	var messages []cohereMessage
-	for _, inst := range call.Instructions {
+	for _, inst := range view.Instructions {
 		var sb strings.Builder
 		for _, p := range inst.Parts {
 			if p.Kind != aipapi.PartText {
@@ -123,7 +208,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		messages = append(messages, cohereMessage{Role: "system", Content: sb.String()})
 	}
 
-	for _, msg := range call.Messages {
+	for _, msg := range view.Messages {
 		switch msg.Role {
 		case aipapi.RoleSystem:
 			var sb strings.Builder
@@ -172,15 +257,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		mt := uint32(*call.Options.MaxOutputTokens)
 		chatReq.MaxTokens = &mt
 	}
-	tools, err := buildCohereTools(call.Tools)
-	if err != nil {
-		return nil, err
-	}
 	chatReq.Tools = tools
-	toolChoice, err := cohereToolChoiceValue(call.ToolChoice, len(call.Tools))
-	if err != nil {
-		return nil, err
-	}
 	chatReq.ToolChoice = toolChoice
 
 	bodyBytes, err := jsoncodec.Marshal(chatReq)
@@ -209,6 +286,9 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 	httpClient := c.HTTPClient
 	if httpClient == nil {
 		httpClient = http.DefaultClient
+	}
+	if isStreaming {
+		httpClient = streamingHTTPClient(httpClient)
 	}
 
 	resp, err := httpClient.Do(httpReq)

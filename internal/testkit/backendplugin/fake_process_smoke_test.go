@@ -13,6 +13,7 @@ import (
 	"time"
 
 	backendpluginv1 "github.com/aiproxer/aiproxer/api/backendplugin/v1"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -58,9 +59,11 @@ func TestFakeExecutable_ProcessSmokeNegotiateConfigureExecuteClose(t *testing.T)
 	client := backendpluginv1.NewBackendPluginClient(conn)
 
 	neg, err := client.Negotiate(ctx, &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorStreamingBlobs, DisableTransportRetries: true,
 		HostFeatures: []*backendpluginv1.Feature{
-			{Name: "count_tokens"}, {Name: "finalize_billing"},
+			{Name: backendplugin.FeatureOrderedItems},
+			{Name: "count_tokens"},
+			{Name: "finalize_billing"},
 		},
 	})
 	if err != nil || !neg.GetCompatible() || neg.GetNegotiationToken() == "" {
@@ -86,9 +89,10 @@ func TestFakeExecutable_ProcessSmokeNegotiateConfigureExecuteClose(t *testing.T)
 		InstanceId: "smoke",
 		Invocation: &backendpluginv1.Invocation{
 			RequestId: "r", AttemptId: "a", ALegId: "a", BLegId: "b", CanonicalModelId: "fake-model",
-			Messages: []*backendpluginv1.Message{{
+			Items: []*backendpluginv1.InvocationItem{{
+				Kind: "message", Id: "msg-0", Status: "completed",
 				Role: backendpluginv1.Role_ROLE_USER,
-				Parts: []*backendpluginv1.Part{{
+				Content: []*backendpluginv1.InvocationContentPart{{
 					Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text,
 				}},
 			}},

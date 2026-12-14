@@ -32,10 +32,8 @@ func TestAssistantRefusalProjectionUsesTheRichContentFormLosslessly(t *testing.T
 			require.NoError(t, err)
 			want := aipapi.Part{Kind: aipapi.PartRefusal, Text: "  declined\n", ChatRefusalContent: aipapi.ChatRefusalContent(form)}
 			require.Equal(t, want, view.Messages[0].Parts[len(content)-1])
-			replayed, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{Messages: view.Messages}, aipapi.DefaultOrderedItemProjectionTarget())
-			require.NoError(t, err)
+			replayed := envelopeItems(t, view.Messages[0])
 			require.Equal(t, content, replayed[0].Content)
-			require.Equal(t, content, aipapi.NormalizedItems(aipapi.Call{Messages: view.Messages})[0].Content)
 			require.Equal(t, form != "", slices.Contains(aipapi.RequiredCapabilities(call), aipapi.CapabilityAssistantRefusal))
 		})
 	}
@@ -78,12 +76,11 @@ func TestRefusalProjectionRejectsUnrepresentableShapesWithoutPartialOutput(t *te
 }
 
 func TestRefusalProjectionValidatesTheRestoredMessageEnvelope(t *testing.T) {
-	legacy := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+	legacy := []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
 		{Kind: aipapi.PartRefusal, Text: "no", ChatRefusalContent: aipapi.ChatRefusalContentNull},
 		{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "f", Content: []byte(`{}`)},
-	}}}}
-	ordered, err := aipapi.AdaptCallForCandidate(legacy, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
-	require.NoError(t, err)
+	}}}
+	ordered := envelopeCall(t, nil, legacy)
 	require.Len(t, ordered.Items, 2)
 	companion := &ordered.Items[1]
 	companion.Kind, companion.Role, companion.ToolCall = aipapi.ItemKindMessage, aipapi.RoleAssistant, nil
@@ -142,8 +139,7 @@ func TestEmptyRefusalSurvivesBlobMaterializationAndReverse(t *testing.T) {
 			view, err := aipapi.ProjectItemsToLegacyView(inline, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityAssistantRefusal), aipapi.ReasoningReplaySupport{}))
 			require.NoError(t, err)
 			require.Equal(t, []aipapi.Part{{Kind: aipapi.PartRefusal, ChatRefusalContent: aipapi.ChatRefusalContent(form)}}, view.Messages[0].Parts)
-			replayed, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{Messages: view.Messages}, aipapi.DefaultOrderedItemProjectionTarget())
-			require.NoError(t, err)
+			replayed := envelopeItems(t, view.Messages[0])
 			require.Equal(t, inline.Items[0].Content, replayed[0].Content)
 		})
 	}

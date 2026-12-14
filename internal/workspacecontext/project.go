@@ -132,18 +132,9 @@ func projectFromExtensions(ext map[string]jsoncodec.RawMessage) (string, bool) {
 }
 
 // projectFromInstructions scans the instruction line sources in order:
-// call.Instructions, then system/developer messages, then system/developer
-// message items.
+// call.Instructions, then system/developer message items.
 func projectFromInstructions(call *aipapi.Call) (string, bool, error) {
 	for _, message := range call.Instructions {
-		if label, ok, err := instructionLabelFromMessage(message); ok || err != nil {
-			return label, ok, err
-		}
-	}
-	for _, message := range call.Messages {
-		if !isInstructionRole(message.Role) {
-			continue
-		}
 		if label, ok, err := instructionLabelFromMessage(message); ok || err != nil {
 			return label, ok, err
 		}
@@ -354,24 +345,11 @@ func isAbsolutePathSyntax(p string) bool {
 	return ok && share != "" && share[0] != '\\'
 }
 
-// projectFromEnvironmentContext scans user-role text parts: messages first,
-// then user message items. Only a part whose trimmed text starts with the
+// projectFromEnvironmentContext scans user-role text parts of user message
+// items. Only a part whose trimmed text starts with the
 // Codex environment-context tag is considered, so rendered transcripts that
 // merely embed the tag are not mistaken for a live environment block.
 func projectFromEnvironmentContext(call *aipapi.Call) (string, bool, error) {
-	for _, message := range call.Messages {
-		if message.Role != aipapi.RoleUser {
-			continue
-		}
-		for _, part := range message.Parts {
-			if part.Kind != aipapi.PartText {
-				continue
-			}
-			if label, ok, err := labelFromPart(part.Text, part.TextBlob, environmentContextLabel); ok || err != nil {
-				return label, ok, err
-			}
-		}
-	}
 	for _, item := range call.Items {
 		if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser {
 			continue

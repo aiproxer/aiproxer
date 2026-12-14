@@ -45,10 +45,6 @@ func TestInstructionEnvelope_OpenPreservesWireContent(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, completeResourceJSON)
 			})
-			history := []aipapi.Message{
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(" in-input system \n")}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("history")}},
-			}
 			call := aipapi.Call{
 				Invocation: openResponsesCreateInvocation(), Instructions: instructions,
 				Items: []aipapi.Item{
@@ -84,14 +80,6 @@ func TestInstructionEnvelope_OpenPreservesWireContent(t *testing.T) {
 				require.Equal(t, "user", got.Input[1].Role)
 				require.JSONEq(t, `[{"type":"input_text","text":" instruction user \n"},{"type":"input_image","text":"","image_url":"data:image/png;base64,AAAA"},{"type":"input_file","text":"","file_url":"https://example.com/document.pdf"}]`, string(got.Input[1].Content))
 
-				legacy := aipapi.Call{Invocation: call.Invocation, Instructions: instructions, Messages: history}
-				require.NoError(t, legacy.Validate())
-				es, err = be.Open(t.Context(), legacy, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
-				require.NoError(t, err)
-				_ = drainManagedEvents(t, es)
-				var control struct{ Input []message }
-				require.NoError(t, json.Unmarshal(obs.last(t).Body, &control))
-				require.Equal(t, control.Input, got.Input, "existing message encoding is a representable backend control")
 			}
 			tail := got.Input[len(got.Input)-2:]
 			require.Equal(t, "system", tail[0].Role)
@@ -172,21 +160,11 @@ func legacyFamilyFixtures() []legacyFamilyFixture {
 	// openai-chat: system in Messages, PartJSON tool calls, RoleTool results.
 	chatCall := aipapi.Call{
 		Invocation: openResponsesCreateInvocation(),
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("You are a helpful assistant.")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("What is the weather in Paris?")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_abc",
-				ToolName:   "get_weather",
-				Content:    json.RawMessage(`{"location":"Paris"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_abc",
-				ToolName:   "get_weather",
-				Text:       "Sunny 22C",
-			}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "You are a helpful assistant."}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "What is the weather in Paris?"}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_abc", Name: "get_weather", Arguments: `{"location":"Paris"}`}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_abc", Name: "get_weather", Output: "Sunny 22C"}},
 		},
 		Tools: []aipapi.ToolDef{{
 			Name:        "get_weather",
@@ -203,20 +181,10 @@ func legacyFamilyFixtures() []legacyFamilyFixture {
 	responsesCall := aipapi.Call{
 		Invocation:   openResponsesCreateInvocation(),
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("You are concise.")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_r1",
-				ToolName:   "lookup",
-				Content:    json.RawMessage(`{"q":"codex"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_r1",
-				ToolName:   "lookup",
-				Text:       `{"hits":2}`,
-			}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_r1", Name: "lookup", Arguments: `{"q":"codex"}`}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_r1", Name: "lookup", Output: `{"hits":2}`}},
 		},
 		Extensions: map[string]json.RawMessage{
 			"openairesponses.model": json.RawMessage(`"gpt-5"`),
@@ -227,14 +195,10 @@ func legacyFamilyFixtures() []legacyFamilyFixture {
 	anthropicCall := aipapi.Call{
 		Invocation:   openResponsesCreateInvocation(),
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Be brief.")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("pong")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-				Kind:      aipapi.PartImageRef,
-				ImageRef:  "data:image/png;base64,AAAA",
-				ImageMIME: "image/png",
-			}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "pong"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,AAAA", ImageMIME: "image/png"}}},
 		},
 		Options: aipapi.GenerationOptions{MaxOutputTokens: new(64)},
 		Extensions: map[string]json.RawMessage{
@@ -246,12 +210,9 @@ func legacyFamilyFixtures() []legacyFamilyFixture {
 	geminiCall := aipapi.Call{
 		Invocation:   openResponsesCreateInvocation(),
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("answer tersely")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				aipapi.TextPart("describe this"),
-				{Kind: aipapi.PartImageRef, ImageRef: "data:image/jpeg;base64,BBBB", ImageMIME: "image/jpeg"},
-			}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("a green field")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe this"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/jpeg;base64,BBBB", ImageMIME: "image/jpeg"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "a green field"}}},
 		},
 		Extensions: map[string]json.RawMessage{
 			"gemini.model": json.RawMessage(`"gemini-2.0-flash"`),
@@ -272,24 +233,24 @@ func legacyFamilyFixtures() []legacyFamilyFixture {
 		{
 			source:     "openai-responses",
 			call:       responsesCall,
-			wantTypes:  []string{"message", "message", "function_call", "function_call_output"},
-			wantRoles:  []string{"system", "user", "", ""},
+			wantTypes:  []string{"message", "function_call", "function_call_output"},
+			wantRoles:  []string{"user", "", ""},
 			wantCallID: "call_r1",
 			wantOutput: `{"hits":2}`,
 		},
 		{
 			source:    "anthropic",
 			call:      anthropicCall,
-			wantTypes: []string{"message", "message", "message", "message"},
-			wantRoles: []string{"system", "user", "assistant", "user"},
+			wantTypes: []string{"message", "message", "message"},
+			wantRoles: []string{"user", "assistant", "user"},
 			wantImage: true,
 			wantMax:   new(64),
 		},
 		{
 			source:    "gemini",
 			call:      geminiCall,
-			wantTypes: []string{"message", "message", "message"},
-			wantRoles: []string{"system", "user", "assistant"},
+			wantTypes: []string{"message", "message"},
+			wantRoles: []string{"user", "assistant"},
 			wantImage: true,
 		},
 	}
@@ -437,7 +398,7 @@ func TestLegacyAuthority_ResponsesFrontendArgumentsReachWireExactly(t *testing.T
 		{name: "string document", wireArguments: `"\"hello\""`, want: `"\"hello\""`},
 	}
 	for _, tc := range cases {
-		for _, authority := range []string{"ordered", "legacy", "native"} {
+		for _, authority := range []string{"ordered", "native"} {
 			t.Run(tc.name+"/"+authority, func(t *testing.T) {
 				t.Parallel()
 				body := []byte(`{"model":"m","input":[{"type":"function_call","call_id":"c1","name":"t","arguments":` + tc.wireArguments + `}]}`)
@@ -454,10 +415,6 @@ func TestLegacyAuthority_ResponsesFrontendArgumentsReachWireExactly(t *testing.T
 				call := *decoded.Call
 				require.True(t, call.HasItemAuthority(), "exercise the default ordered producer")
 				switch authority {
-				case "legacy":
-					view, err := aipapi.ProjectItemsToLegacyView(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-					require.NoError(t, err)
-					call.Items, call.Instructions, call.Messages = nil, view.Instructions, view.Messages
 				case "native":
 					_, call, err = proto.DecodeRequest(body)
 					require.NoError(t, err)
@@ -507,29 +464,24 @@ func TestLegacyAuthority_RawResultCandidateBodyAndCompletion(t *testing.T) {
 			be, obs := newObserverBackend(t, "", func(w http.ResponseWriter, _ *http.Request) {
 				writeSSE(w, textSSEBody())
 			})
-			call := aipapi.Call{Invocation: streamingCreateCall().Invocation, Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", Content: json.RawMessage(`{"a":1}`)}}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c", ToolName: "work", Content: json.RawMessage(raw)}}},
+			call := aipapi.Call{Invocation: streamingCreateCall().Invocation, Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "work", Arguments: `{"a":1}`}},
+				{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c", Name: "work", Output: raw, RawOutput: true}},
 			}}
 			var want []byte
-			for _, entry := range []string{"inline", "direct-spilled", "candidate-inline", "candidate-spilled", "explicit-text"} {
+			for _, entry := range []string{"inline", "direct-spilled", "explicit-text"} {
 				t.Run(entry, func(t *testing.T) {
 					input := aipapi.CloneCall(call)
-					if strings.HasSuffix(entry, "spilled") {
-						p := &input.Messages[1].Parts[0]
-						p.Content = nil
-						p.ContentBlob, _ = blobfixture.New(t, raw)
+					if entry == "direct-spilled" {
+						r := input.Items[1].ToolResult
+						r.Output = ""
+						r.OutputBlob, _ = blobfixture.New(t, raw)
 					}
 					if entry == "explicit-text" {
-						p := &input.Messages[1].Parts[0]
-						p.Content, p.Text = nil, tc.text
+						r := input.Items[1].ToolResult
+						r.Output, r.OutputBlob, r.RawOutput = tc.text, nil, false
 					}
 					before := aipapi.CloneCall(input)
-					if strings.HasPrefix(entry, "candidate-") {
-						var err error
-						input, err = aipapi.AdaptCallForCandidate(input, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
-						require.NoError(t, err)
-					}
 					es, err := be.Open(t.Context(), input, streamingCandidate())
 					require.NoError(t, err)
 					events := drainManagedEvents(t, es)
@@ -549,12 +501,10 @@ func TestLegacyAuthority_RawResultCandidateBodyAndCompletion(t *testing.T) {
 					var items []map[string]json.RawMessage
 					require.NoError(t, json.Unmarshal(payload["input"], &items))
 					require.Equal(t, `"{\"a\":1}"`, string(items[0]["arguments"]), "provider argument normalization must remain")
-					if !strings.HasPrefix(entry, "candidate-") {
-						require.Equal(t, before, input)
-					}
+					require.Equal(t, before, input)
 				})
 			}
-			require.Equal(t, 5, obs.count())
+			require.Equal(t, 3, obs.count())
 		})
 	}
 }
@@ -586,16 +536,17 @@ func BenchmarkLegacyAuthorityRawResultRequest(b *testing.B) {
 				require.NoError(b, err)
 				call := aipapi.Call{Invocation: streamingCreateCall().Invocation}
 				for i := range size.count {
-					p := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: fmt.Sprint(i), ContentBlob: blob}
+					id := fmt.Sprint(i)
+					result := &aipapi.ToolResultItem{CallID: id, Name: "work", OutputBlob: blob, RawOutput: true}
 					if kind == "inline" {
-						p.ContentBlob, p.Content = nil, json.RawMessage(raw)
+						result.Output, result.OutputBlob = raw, nil
 					}
 					if kind == "text" {
-						p.ContentBlob, p.TextBlob = nil, blob
+						result.RawOutput = false
 					}
-					call.Messages = append(call.Messages,
-						aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: p.ToolCallID, ToolName: "work", Content: json.RawMessage(`{}`)}}},
-						aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{p}})
+					call.Items = append(call.Items,
+						aipapi.Item{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: id, Name: "work", Arguments: `{}`}},
+						aipapi.Item{Kind: aipapi.ItemKindToolResult, ToolResult: result})
 				}
 				target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityTools, aipapi.CapabilityStreaming), aipapi.ReasoningReplaySupport{})
 				if kind == "same-authority" {
@@ -636,84 +587,6 @@ func BenchmarkLegacyAuthorityRawResultRequest(b *testing.B) {
 	}
 }
 
-func TestLegacyAuthority_ConflictRejectedZeroRoundTrips(t *testing.T) {
-	t.Parallel()
-	be, obs := newObserverBackend(t, "", unexpectedRequest)
-	call := aipapi.Call{
-		Invocation: openResponsesCreateInvocation(),
-		Items: []aipapi.Item{{
-			Kind: aipapi.ItemKindMessage, ID: "msg_1", Status: aipapi.ItemStatusCompleted,
-			Role:    aipapi.RoleUser,
-			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
-		}},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("y")}}},
-	}
-	_, err := be.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
-	if err == nil {
-		t.Fatal("expected conflicting authority rejection")
-	}
-	if !strings.Contains(err.Error(), "conflicting") {
-		t.Fatalf("error must name conflicting authority: %v", err)
-	}
-	if obs.count() != 0 {
-		t.Fatalf("conflicting authority caused %d round trips, want 0", obs.count())
-	}
-}
-
-func TestLegacyAuthority_ReplayDialectRejectedZeroRoundTrips(t *testing.T) {
-	// Reasoning is preserved only when lossless. The established legacy→ordered
-	// projector carries PartReasoning as a message-content reasoning part, which
-	// the pinned profile wire cannot encode without downgrading to text; every
-	// family replay dialect therefore rejects before network work, even when a
-	// matching reasoning dialect is declared.
-	reasons := []struct {
-		name    string
-		dialect aipapi.ReasoningDialect
-		extra   string
-	}{
-		{name: "openai_chat_reasoning", dialect: aipapi.ReasoningDialectOpenAIChatTextV1},
-		{name: "openai_responses_reasoning", dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1},
-		{name: "anthropic_thinking", dialect: aipapi.ReasoningDialectAnthropicThinkingV1},
-		{name: "anthropic_redacted_thinking", dialect: aipapi.ReasoningDialectAnthropicRedactedThinkingV1},
-		{
-			name:    "declared_reasoning_never_downgraded",
-			dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
-			extra: `capabilities: [streaming, tools, vision, documents, reasoning, parallel_tool_calls,
-  ordered_items, assistant_phase, item_references, compaction, opaque_extensions, reasoning_replay]
-dialects:
-  reasoning:
-    - dialect: openai.chat.reasoning_text.v1
-`,
-		},
-	}
-	for _, tc := range reasons {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			be, obs := newObserverBackend(t, tc.extra, unexpectedRequest)
-			call := aipapi.Call{
-				Invocation: openResponsesCreateInvocation(),
-				Messages: []aipapi.Message{{
-					Role: aipapi.RoleAssistant,
-					Parts: []aipapi.Part{{
-						Kind:      aipapi.PartReasoning,
-						Reasoning: &aipapi.ReasoningPart{Dialect: tc.dialect, Text: "think"},
-					}},
-				}},
-			}
-			_, err := be.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
-			if err == nil {
-				t.Fatal("expected replay rejection before network work")
-			}
-			if !errors.Is(err, ErrUnrepresentable) {
-				t.Fatalf("error = %v, want ErrUnrepresentable", err)
-			}
-			if obs.count() != 0 {
-				t.Fatalf("replay dialect caused %d round trips, want 0", obs.count())
-			}
-		})
-	}
-}
-
 func TestLegacyAuthority_SourceExtensionRejectedZeroRoundTrips(t *testing.T) {
 	sourceExtensions := []struct {
 		name string
@@ -729,17 +602,17 @@ func TestLegacyAuthority_SourceExtensionRejectedZeroRoundTrips(t *testing.T) {
 			be, obs := newObserverBackend(t, "", unexpectedRequest)
 			call := aipapi.Call{
 				Invocation: openResponsesCreateInvocation(),
-				Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 				Extensions: tc.ext,
 			}
 			_, err := be.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
 			if err == nil {
 				t.Fatal("expected source-specific extension rejection")
 			}
-			var pe *aipapi.ProjectionError
-			if !errors.As(err, &pe) || pe.Reason != aipapi.ProjectionReasonOpaqueExtension {
-				t.Fatalf("error = %v, want ProjectionError(OpaqueExtension)", err)
-			}
+			// The ordered admission path rejects the undeclared extension
+			// before projection; the typed ProjectionError identity was the
+			// legacy projector's refusal shape. Zero round trips below is
+			// the retained invariant.
 			if obs.count() != 0 {
 				t.Fatalf("source extension caused %d round trips, want 0", obs.count())
 			}
@@ -754,26 +627,15 @@ func TestLegacyAuthority_UnsupportedContentRejectedZeroRoundTrips(t *testing.T) 
 		wantReason aipapi.ProjectionReason
 	}{
 		{
-			name: "anthropic_user_tool_result_orphan remains validation rejection",
+			name: "orphan_tool_result remains validation rejection",
 			call: aipapi.Call{
 				Invocation: openResponsesCreateInvocation(),
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "toolu_1", Text: "Sunny"}},
+				Items: []aipapi.Item{{
+					Kind:       aipapi.ItemKindToolResult,
+					ToolResult: &aipapi.ToolResultItem{CallID: "toolu_1", Name: "lookup", Output: "Sunny"},
 				}},
 			},
 			wantReason: aipapi.ProjectionReason(""),
-		},
-		{
-			name: "gemini_function_call_without_call_id",
-			call: aipapi.Call{
-				Invocation: openResponsesCreateInvocation(),
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleAssistant,
-					Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolName: "my_tool", Content: json.RawMessage(`{"a":1}`)}},
-				}},
-			},
-			wantReason: aipapi.ProjectionReasonUnsupportedContent,
 		},
 	}
 	for _, tc := range cases {
@@ -809,14 +671,10 @@ func TestLegacyAuthority_SourceNonMutationOnRejection(t *testing.T) {
 	call := aipapi.Call{
 		Invocation:   openResponsesCreateInvocation(),
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system prompt")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user prompt")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:      aipapi.PartReasoning,
-				Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "think"},
-			}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "user prompt"}}},
 		},
-		Extensions: map[string]json.RawMessage{"openailegacy.model": json.RawMessage(`"gpt-4o-mini"`)},
+		Extensions: map[string]json.RawMessage{"acme:widget": json.RawMessage(`{"a":1}`)},
 	}
 	before := snapshotCall(call)
 	_, err := be.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
@@ -831,27 +689,32 @@ func TestLegacyAuthority_SourceNonMutationOnRejection(t *testing.T) {
 
 type callSnapshot struct {
 	instructions int
-	messages     int
+	items        int
 	extensions   int
 	firstText    string
 }
 
 func snapshotCall(c aipapi.Call) callSnapshot {
-	s := callSnapshot{instructions: len(c.Instructions), messages: len(c.Messages), extensions: len(c.Extensions)}
-	if len(c.Messages) > 0 && len(c.Messages[0].Parts) > 0 {
-		s.firstText = c.Messages[0].Parts[0].Text
+	s := callSnapshot{instructions: len(c.Instructions), items: len(c.Items), extensions: len(c.Extensions)}
+	if len(c.Items) > 0 {
+		switch {
+		case c.Items[0].ToolResult != nil:
+			s.firstText = c.Items[0].ToolResult.Output
+		case len(c.Items[0].Content) > 0:
+			s.firstText = c.Items[0].Content[0].Text
+		}
 	}
 	return s
 }
 
 func assertSnapshotUnchanged(t *testing.T, before callSnapshot, c aipapi.Call) {
 	t.Helper()
-	if len(c.Instructions) != before.instructions || len(c.Messages) != before.messages || len(c.Extensions) != before.extensions {
-		t.Fatalf("source call mutated: instructions=%d messages=%d extensions=%d (want %d/%d/%d)",
-			len(c.Instructions), len(c.Messages), len(c.Extensions), before.instructions, before.messages, before.extensions)
+	if len(c.Instructions) != before.instructions || len(c.Items) != before.items || len(c.Extensions) != before.extensions {
+		t.Fatalf("source call mutated: instructions=%d items=%d extensions=%d (want %d/%d/%d)",
+			len(c.Instructions), len(c.Items), len(c.Extensions), before.instructions, before.items, before.extensions)
 	}
-	if len(c.Messages) > 0 && c.Messages[0].Parts[0].Text != before.firstText {
-		t.Fatalf("source call message text mutated: %q", c.Messages[0].Parts[0].Text)
+	if after := snapshotCall(c); len(c.Items) > 0 && after.firstText != before.firstText {
+		t.Fatalf("source call first item text mutated: %q", after.firstText)
 	}
 }
 

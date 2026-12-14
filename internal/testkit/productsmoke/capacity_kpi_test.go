@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 func TestParseCapacityPprof(t *testing.T) {
@@ -36,10 +38,10 @@ func TestParseCapacityPprof(t *testing.T) {
 
 func TestComputeCapacityKPICold(t *testing.T) {
 	t.Parallel()
-	plan := minimalCapacityPlan()
-	plan.Workload = CapacityWorkloadCold
+	plan := capacity.MinimalCapacityPlan()
+	plan.Workload = capacity.CapacityWorkloadCold
 	plan.Normalize()
-	result := CapacityTierResult{
+	result := capacity.CapacityTierResult{
 		Concurrency:           8,
 		Requests:              11,
 		Completed:             10,
@@ -111,9 +113,9 @@ func TestCapacityGCCPUUsesBusyRuntimeClasses(t *testing.T) {
 
 func TestComputeCapacityKPIMissingIsNotZero(t *testing.T) {
 	t.Parallel()
-	plan := minimalCapacityPlan()
+	plan := capacity.MinimalCapacityPlan()
 	plan.Normalize()
-	kpi := computeCapacityKPI(&plan, CapacityTierResult{Concurrency: 1}, capacityKPIInputs{})
+	kpi := computeCapacityKPI(&plan, capacity.CapacityTierResult{Concurrency: 1}, capacityKPIInputs{})
 	if kpi.CPUmsPerRequest != nil || kpi.RequestMiBPerCPUSecond != nil || kpi.AllocBytesPerRequestByte != nil ||
 		kpi.GCCPUFraction != nil || kpi.ProxyAddedTTFTP50 != nil || kpi.ProxyAddedTTFTP99 != nil {
 		t.Fatalf("missing metrics were reported as values: %+v", kpi)
@@ -126,7 +128,7 @@ func TestComputeCapacityKPIMissingIsNotZero(t *testing.T) {
 func TestComputeCapacityKPISessionTurn(t *testing.T) {
 	t.Parallel()
 	plan := sessionTestPlan("openai-legacy")
-	result := CapacityTierResult{Concurrency: 1, Completed: 2, CompletedRequestBytes: 2 << 20}
+	result := capacity.CapacityTierResult{Concurrency: 1, Completed: 2, CompletedRequestBytes: 2 << 20}
 	kpi := computeCapacityKPI(plan, result, capacityKPIInputs{CPUStart: 0, CPUEnd: 2, CPUOK: true})
 	if kpi.CPUmsPerTurn == nil || kpi.CPUmsPerRequest == nil || *kpi.CPUmsPerTurn != *kpi.CPUmsPerRequest {
 		t.Fatalf("session CPU KPIs = per-request %v per-turn %v", kpi.CPUmsPerRequest, kpi.CPUmsPerTurn)
@@ -147,21 +149,21 @@ func TestCapacityPairedTTFTRejectsDimensionMismatch(t *testing.T) {
 	if len(deltas) != 1 || mismatches != 1 || deltas[0] != 100 {
 		t.Fatalf("deltas=%v mismatches=%d", deltas, mismatches)
 	}
-	if len(workload) != 1 || workload[0] != (CapacityWorkloadCount{CapacityWorkloadDimensions: CapacityWorkloadDimensions{Shape: "a", RequestBytes: 100}, Count: 1}) {
+	if len(workload) != 1 || workload[0] != (capacity.CapacityWorkloadCount{CapacityWorkloadDimensions: capacity.CapacityWorkloadDimensions{Shape: "a", RequestBytes: 100}, Count: 1}) {
 		t.Fatalf("paired workload must exclude mismatches: %+v", workload)
 	}
 }
 
 func TestCapacityAggregatorSessionSummary(t *testing.T) {
 	t.Parallel()
-	plan := minimalCapacityPlan()
+	plan := capacity.MinimalCapacityPlan()
 	plan.Normalize()
 	agg := newCapacityAggregator(8, "proxy", time.Now(), &plan, nil)
 	agg.add(capacitySample{Tier: 8, Worker: 0, Seq: 0, Session: "s0", Turn: 0, RequestSize: 1000, TTFT: time.Millisecond})
 	agg.add(capacitySample{Tier: 8, Worker: 0, Seq: 1, Session: "s0", Turn: 1, RequestSize: 1100, PreviousRequestSize: 1000, CommonPrefixBytes: 100, TTFT: time.Millisecond})
 	agg.add(capacitySample{Tier: 8, Worker: 0, Seq: 2, Session: "s0", Turn: 2, RequestSize: 1200, PreviousRequestSize: 1100, CommonPrefixBytes: 200, TTFT: time.Millisecond})
 	agg.add(capacitySample{Tier: 8, Worker: 0, Seq: 3, Session: "s1", Turn: 0, Reset: true, RequestSize: 1000, TTFT: time.Millisecond})
-	result := agg.finish(time.Second, CapacityUpstreamSnapshot{MaxActive: 1}, nil, nil)
+	result := agg.finish(time.Second, capacity.CapacityUpstreamSnapshot{MaxActive: 1}, nil, nil)
 	if result.Session == nil {
 		t.Fatal("session summary missing")
 	}
@@ -175,7 +177,7 @@ func TestCapacityAggregatorSessionSummary(t *testing.T) {
 	if result.Completed != 4 || result.CompletedRequestBytes != 4300 {
 		t.Fatalf("aggregate = %+v", result)
 	}
-	if len(result.CompletedWorkload) != 3 || result.CompletedWorkload[0] != (CapacityWorkloadCount{CapacityWorkloadDimensions: CapacityWorkloadDimensions{RequestBytes: 1000}, Count: 2}) || result.CompletedWorkload[2].Turn != 2 {
+	if len(result.CompletedWorkload) != 3 || result.CompletedWorkload[0] != (capacity.CapacityWorkloadCount{CapacityWorkloadDimensions: capacity.CapacityWorkloadDimensions{RequestBytes: 1000}, Count: 2}) || result.CompletedWorkload[2].Turn != 2 {
 		t.Fatalf("completed workload = %+v", result.CompletedWorkload)
 	}
 }
@@ -196,19 +198,6 @@ func TestCapacitySamplesTSVIncludesSession(t *testing.T) {
 	}
 }
 
-func TestCapacityStableConfigIgnoresLoopbackPorts(t *testing.T) {
-	t.Parallel()
-	first := []byte("server:\n  address: \"127.0.0.1:41001\"\n    base_url: \"http://127.0.0.1:41002/v1\"\n")
-	second := []byte("server:\n  address: \"127.0.0.1:52001\"\n    base_url: \"http://127.0.0.1:52002/v1\"\n")
-	if string(capacityStableConfig(first)) != string(capacityStableConfig(second)) {
-		t.Fatalf("loopback ports changed the stable config hash:\n%s\n%s", capacityStableConfig(first), capacityStableConfig(second))
-	}
-	changed := append(append([]byte(nil), first...), []byte("logging:\n  level: debug\n")...)
-	if string(capacityStableConfig(first)) == string(capacityStableConfig(changed)) {
-		t.Fatal("a real config change was normalized away")
-	}
-}
-
 func TestCapacityPprofPathOptIn(t *testing.T) {
 	for _, value := range []string{"", "0", "false"} {
 		t.Setenv("AIP_CAPACITY_PPROF", value)
@@ -219,5 +208,16 @@ func TestCapacityPprofPathOptIn(t *testing.T) {
 	t.Setenv("AIP_CAPACITY_PPROF", "1")
 	if got := capacityPprofPath(); got != "/debug/pprof" {
 		t.Fatalf("enabled pprof path = %q", got)
+	}
+}
+
+func TestCapacityProfileOutDirOptIn(t *testing.T) {
+	t.Setenv(capacityProfileOutEnv, "")
+	if got := capacityProfileOutDir(); got != "" {
+		t.Fatalf("unset profile out dir = %q, want empty", got)
+	}
+	t.Setenv(capacityProfileOutEnv, " /tmp/profiles ")
+	if got := capacityProfileOutDir(); got != "/tmp/profiles" {
+		t.Fatalf("profile out dir = %q, want trimmed %q", got, "/tmp/profiles")
 	}
 }

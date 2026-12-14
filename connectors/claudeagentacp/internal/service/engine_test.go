@@ -44,9 +44,9 @@ func TestService_AllSourcesOrderedTwoTurnsAndCleanup(t *testing.T) {
 			if err != nil || len(models.Models) != 2 || models.Models[1].CanonicalModelID != "anthropic/other-family-8.2" {
 				t.Fatalf("inventory: %+v %v", models, err)
 			}
-			messages := []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{wireText("first")}}}
+			items := []backendplugin.InvocationItem{wireItem("m1", backendplugin.RoleUser, "first")}
 			for turn := range 2 {
-				inv := backendplugin.Invocation{RequestID: fmt.Sprintf("turn-%d", turn), AttemptID: "attempt", ALegID: "a", BLegID: "b", NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3", ProxyOwnedSessionID: "client", Messages: messages}
+				inv := backendplugin.Invocation{RequestID: fmt.Sprintf("turn-%d", turn), AttemptID: "attempt", ALegID: "a", BLegID: "b", NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3", ProxyOwnedSessionID: "client", Items: items}
 				if turn == 0 {
 					effort := "high"
 					inv.Options.ReasoningEffort = &effort
@@ -67,7 +67,7 @@ func TestService_AllSourcesOrderedTwoTurnsAndCleanup(t *testing.T) {
 				if last := wire.frames[len(wire.frames)-1]; last.Terminal == nil || last.Terminal.Status != backendplugin.TerminalSuccess {
 					t.Fatalf("terminal: %+v", last)
 				}
-				messages = append(messages, backendplugin.Message{Role: backendplugin.RoleAssistant, Parts: []backendplugin.Part{wireText("onetwo")}}, backendplugin.Message{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{wireText("second")}})
+				items = append(items, wireItem("m2", backendplugin.RoleAssistant, "onetwo"), wireItem("m3", backendplugin.RoleUser, "second"))
 			}
 			if adapter.starts != 2 || len(*probes) != 2 {
 				t.Fatalf("runtime/probes: %d/%d", adapter.starts, len(*probes))
@@ -291,7 +291,34 @@ func TestService_UnknownModelNeverSpawnsAndMissingWorkspaceUsesPrivateFallback(t
 
 func turnCall() *aipapi.Call {
 	// Pooling tests model a genuinely resumed, host-authorized session.
-	return &aipapi.Call{ID: "turn", Session: aipapi.SessionRef{AuthoritativeSessionID: "client"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	return &aipapi.Call{ID: "turn", Session: aipapi.SessionRef{AuthoritativeSessionID: "client"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
+}
+
+// Ordered equivalent of the legacy harness-strip: instructions and
+// system/developer message items must never reach the runtime (2601-02-01).
+func TestWithoutClientInstructions_orderedItemsStripped(t *testing.T) {
+	t.Parallel()
+	call := &aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("persona")}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "system"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "developer"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}},
+		},
+	}
+	out, dropped, err := withoutClientInstructions(call)
+	if err != nil {
+		t.Fatalf("withoutClientInstructions: %v", err)
+	}
+	if dropped != 3 {
+		t.Fatalf("dropped = %d, want 3 (1 instructions + 2 items)", dropped)
+	}
+	if len(out.Instructions) != 0 || len(out.Items) != 1 || out.Items[0].Role != aipapi.RoleUser {
+		t.Fatalf("stripped call = %+v", out)
+	}
+	if len(call.Items) != 3 || len(call.Instructions) != 1 {
+		t.Fatal("caller call must not be modified")
+	}
 }
 
 func consume(t *testing.T, stream aipapi.ManagedEventStream) {
@@ -427,7 +454,7 @@ func TestService_ColdOpenDiscoversOnceAndKeepsCallWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 		consume(t, stream)
-		call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("onetwo")}}, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}})
+		call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "onetwo"}}}, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}})
 	}
 	if adapter.starts != 2 || len(*probes) != 2 || !adapter.processes[0].stopped() || adapter.processes[0].prompts != 0 || adapter.processes[1].prompts != 2 {
 		t.Fatal("cold Open did not retire one discovery and reuse one turn process")
@@ -1349,6 +1376,13 @@ func wireText(text string) backendplugin.Part {
 	return backendplugin.Part{Kind: backendplugin.PartKindText, Text: &text}
 }
 
+func wireItem(id string, role backendplugin.Role, text string) backendplugin.InvocationItem {
+	return backendplugin.InvocationItem{
+		Kind: "message", ID: id, Status: "completed", Role: role,
+		Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
+	}
+}
+
 // Claude Code runs as the agent itself: a client harness's system prompt,
 // developer messages and instructions (persona, tool catalogues) must never
 // reach the runtime. They are dropped with a content-free warning and the turn
@@ -1364,10 +1398,10 @@ func TestService_ClientHarnessInstructionsNeverReachRuntime(t *testing.T) {
 		RequestID: "harness", AttemptID: "attempt", ALegID: "a", BLegID: "b",
 		NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3", ProxyOwnedSessionID: "client",
 		Instructions: []backendplugin.Message{{Role: backendplugin.RoleSystem, Parts: []backendplugin.Part{wireText("You are " + canary + " with tools acme_run_shell")}}},
-		Messages: []backendplugin.Message{
-			{Role: backendplugin.RoleSystem, Parts: []backendplugin.Part{wireText("system " + canary)}},
-			{Role: backendplugin.RoleDeveloper, Parts: []backendplugin.Part{wireText("developer " + canary)}},
-			{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{wireText("question")}},
+		Items: []backendplugin.InvocationItem{
+			wireItem("sys-1", backendplugin.RoleSystem, "system "+canary),
+			wireItem("dev-1", backendplugin.RoleDeveloper, "developer "+canary),
+			wireItem("m1", backendplugin.RoleUser, "question"),
 		},
 	}
 	wire := &executeCapture{ctx: t.Context(), invocation: &inv}

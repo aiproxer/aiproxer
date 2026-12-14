@@ -82,9 +82,12 @@ func TestStateMachine_RollbackJournalIsReused(t *testing.T) {
 	requireClearedCheckpoints(t, journal.toolChanges)
 	require.Equal(t, beforeSeq, sm.sequenceNum)
 	require.NotEqual(t, StateTerminal, sm.state)
-	require.Equal(t, "committed", sm.textBuilders[1].String())
-	require.Equal(t, `{"x":1}`, sm.toolArgBuilders[2].String())
-	require.Equal(t, 2, sm.activeToolCalls["call_journal"])
+	// Trajectory indexes: 0 = complete reasoning part, 1 = reasoning delta
+	// item (a delta after a complete part opens its own item), 2 = message,
+	// 3 = tool call.
+	require.Equal(t, "committed", sm.textBuilders[2].String())
+	require.Equal(t, `{"x":1}`, sm.toolArgBuilders[3].String())
+	require.Equal(t, 3, sm.activeToolCalls["call_journal"])
 
 	sm.limits.MaxResourceSizeBytes = originalLimit
 	events, err = sm.ProcessCanonicalEvent(finish)

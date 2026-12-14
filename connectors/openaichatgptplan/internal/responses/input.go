@@ -4,12 +4,10 @@ package responses
 //
 // # Authority
 //
-// The canonical call has two authorities, and the projection reads the one the
-// call actually carries: Call.Items when the item authority is present, and
-// Call.Messages/Instructions otherwise. It never rebuilds one authority from
-// the other, so chronology and call ids come from the canonical call and not
-// from a reconstructed copy. aipapi.Call.Validate has already refused a call
-// that carries both.
+// The projection reads Call.Items only. ProjectCall converts the call
+// once through the checked legacy projection (payload.go) before this
+// file runs, so chronology and call ids come from the canonical call and
+// not from a reconstructed copy.
 //
 // # What the public route accepts
 //
@@ -111,8 +109,10 @@ type wireFunctionCallOutput struct {
 }
 
 // projectInput projects the canonical conversation into the input array.
+// The call carries item authority here: ProjectCall converted legacy input
+// through the checked projection before calling.
 func projectInput(call aipapi.Call) ([]any, error) {
-	input := make([]any, 0, len(call.Messages)+len(call.Items)+1)
+	input := make([]any, 0, len(call.Items)+1)
 	if len(call.Tools) > 0 {
 		input = append(input, wireAdditionalToolsItem{
 			Type:  "additional_tools",
@@ -120,18 +120,8 @@ func projectInput(call aipapi.Call) ([]any, error) {
 			Tools: projectTools(call.Tools),
 		})
 	}
-	if call.HasItemAuthority() {
-		for i, item := range call.Items {
-			projected, err := projectItem(item, fmt.Sprintf("Items[%d]", i))
-			if err != nil {
-				return nil, err
-			}
-			input = append(input, projected...)
-		}
-		return input, nil
-	}
-	for i, msg := range call.Messages {
-		projected, err := projectMessage(msg, fmt.Sprintf("Messages[%d]", i))
+	for i, item := range call.Items {
+		projected, err := projectItem(item, fmt.Sprintf("Items[%d]", i))
 		if err != nil {
 			return nil, err
 		}
@@ -152,134 +142,6 @@ func projectTools(tools []aipapi.ToolDef) []wireTool {
 		})
 	}
 	return out
-}
-
-// projectMessage projects one message-authority message.
-func projectMessage(msg aipapi.Message, field string) ([]any, error) {
-	switch msg.Role {
-	case aipapi.RoleSystem:
-		// System text lives in the instructions string. Emitting it as an
-		// input item would be rejected by the public route.
-		return nil, nil
-	case aipapi.RoleTool:
-		return projectToolResultParts(msg.Parts, field)
-	case aipapi.RoleAssistant:
-		return projectAssistantParts(msg.Parts, field)
-	case aipapi.RoleDeveloper, aipapi.RoleUser:
-		content, err := projectMessageParts(msg.Parts, msg.Role, field)
-		if err != nil {
-			return nil, err
-		}
-		return []any{wireMessageItem{Type: "message", Role: msg.Role, Content: content}}, nil
-	default:
-		return nil, projectionError(ProjectionReasonRole, field+".Role",
-			fmt.Sprintf("role %q has no legal public input position", msg.Role))
-	}
-}
-
-// projectMessageParts projects the content parts of one message-authority
-// message, preserving their order and count.
-func projectMessageParts(parts []aipapi.Part, role aipapi.Role, field string) ([]any, error) {
-	content := make([]any, 0, len(parts))
-	for i, part := range parts {
-		projected, err := projectMessagePart(part, role, fmt.Sprintf("%s.Parts[%d]", field, i))
-		if err != nil {
-			return nil, err
-		}
-		content = append(content, projected)
-	}
-	return content, nil
-}
-
-// projectMessagePart projects one message-authority content part.
-func projectMessagePart(part aipapi.Part, role aipapi.Role, field string) (any, error) {
-	switch part.Kind {
-	case aipapi.PartText:
-		return wireInputText{Type: "input_text", Text: part.Text}, nil
-	case aipapi.PartImageRef:
-		if role == aipapi.RoleAssistant {
-			return nil, projectionError(ProjectionReasonAssistantMedia, field,
-				"an assistant message has no documented image input form on this route")
-		}
-		return wireInputImage{Type: "input_image", ImageURL: part.ImageRef}, nil
-	case aipapi.PartFileRef:
-		if role == aipapi.RoleAssistant {
-			return nil, projectionError(ProjectionReasonAssistantMedia, field,
-				"an assistant message has no documented file input form on this route")
-		}
-		return projectFile(part.FileRef, "", part.FileName, field)
-	default:
-		return nil, projectionError(ProjectionReasonPart, field,
-			fmt.Sprintf("part kind %q has no lawful public input representation", part.Kind))
-	}
-}
-
-// projectAssistantParts splits an assistant message at its function calls.
-//
-// The text before a call is one message item, the call is the next item, and
-// the text after it is the item after that. Model-authored content is never
-// reordered and no empty message item is invented for an empty segment.
-func projectAssistantParts(parts []aipapi.Part, field string) ([]any, error) {
-	items := make([]any, 0, len(parts))
-	pending := make([]aipapi.Part, 0, len(parts))
-	flush := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		content, err := projectMessageParts(pending, aipapi.RoleAssistant, field)
-		if err != nil {
-			return err
-		}
-		items = append(items, wireMessageItem{Type: "message", Role: aipapi.RoleAssistant, Content: content})
-		pending = pending[:0]
-		return nil
-	}
-	for i, part := range parts {
-		partField := fmt.Sprintf("%s.Parts[%d]", field, i)
-		switch part.Kind {
-		case aipapi.PartJSON:
-			call, err := projectFunctionCallPart(part, partField)
-			if err != nil {
-				return nil, err
-			}
-			if err := flush(); err != nil {
-				return nil, err
-			}
-			items = append(items, call)
-		case aipapi.PartReasoning:
-			return nil, projectionError(ProjectionReasonReasoningReplay, partField,
-				"optional reasoning replay belongs to spec task 8.2")
-		default:
-			pending = append(pending, part)
-		}
-	}
-	if err := flush(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-// projectToolResultParts projects every tool result part of a tool-role
-// message, in canonical order.
-func projectToolResultParts(parts []aipapi.Part, field string) ([]any, error) {
-	items := make([]any, 0, len(parts))
-	for i, part := range parts {
-		partField := fmt.Sprintf("%s.Parts[%d]", field, i)
-		if part.Kind != aipapi.PartToolResult {
-			return nil, projectionError(ProjectionReasonPart, partField,
-				"a tool-role message may carry only tool_result parts")
-		}
-		output, err := toolResultOutput(part)
-		if err != nil {
-			return nil, projectionError(ProjectionReasonToolResult, partField, err.Error())
-		}
-		items = append(items, wireFunctionCallOutput{
-			Type:   "function_call_output",
-			CallID: part.ToolCallID,
-			Output: output,
-		})
-	}
-	return items, nil
 }
 
 // projectItem projects one item-authority item.
@@ -395,10 +257,18 @@ func projectToolResultItem(item aipapi.Item, field string) ([]any, error) {
 		return nil, projectionError(ProjectionReasonToolResult, field+".ToolResult",
 			"structured tool result parts have no pinned public wire shape")
 	}
+	output := item.ToolResult.Output
+	if item.ToolResult.RawOutput {
+		decoded, err := toolResultText([]byte(output))
+		if err != nil {
+			return nil, projectionError(ProjectionReasonToolResult, field+".ToolResult", err.Error())
+		}
+		output = decoded
+	}
 	return []any{wireFunctionCallOutput{
 		Type:   "function_call_output",
 		CallID: item.ToolResult.CallID,
-		Output: item.ToolResult.Output,
+		Output: output,
 	}}, nil
 }
 
@@ -453,172 +323,6 @@ func hasBase64Flag(metadata string) bool {
 	return strings.EqualFold(strings.TrimSpace(metadata[separator+1:]), "base64")
 }
 
-// projectFunctionCallPart projects one assistant JSON part as a function call.
-//
-// Two canonical carriers exist and the carrier that owns the identity decides
-// the reading. The stream-observer shape puts complete identity on the Part
-// (ToolCallID/ToolName) and argument JSON in Content, so Content stays argument
-// data verbatim: a member named "type", or even data shaped like a function
-// call object, is model-authored JSON and never a second identity authority.
-// Only when the Part identity is empty does Content own identity, in the
-// Responses function_call or Chat Completions function envelope.
-//
-// An incomplete Part identity is refused: merging it with the JSON copy would
-// invent the identity authority the call did not carry.
-//
-// Presence and completeness are decided on trimmed copies; the identity bytes
-// themselves are never rewritten. Trimming the call id here would rename one
-// side of the call/result join and break a valid canonical history.
-func projectFunctionCallPart(part aipapi.Part, field string) (wireFunctionCall, error) {
-	idPresent := strings.TrimSpace(part.ToolCallID) != ""
-	namePresent := strings.TrimSpace(part.ToolName) != ""
-	if idPresent || namePresent {
-		if !idPresent || !namePresent {
-			return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field,
-				"the canonical tool call identity is incomplete")
-		}
-		arguments, err := canonicalPartArgumentsText(part.Content)
-		if err != nil {
-			return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field, err.Error())
-		}
-		return wireFunctionCall{Type: "function_call", CallID: part.ToolCallID, Name: part.ToolName, Arguments: arguments}, nil
-	}
-	envelope, hasEnvelope, err := decodeToolCallEnvelope(part.Content)
-	if err != nil {
-		return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field, err.Error())
-	}
-	if !hasEnvelope {
-		return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field,
-			"the json part is not a function call with a call id and a name")
-	}
-	if strings.TrimSpace(envelope.callID) == "" {
-		if envelope.chatCompletions {
-			return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field,
-				"the Chat Completions function entry carries no id, so the call has no join key")
-		}
-		return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field,
-			"the Responses function_call item carries no call_id; its item id is a different identity")
-	}
-	if strings.TrimSpace(envelope.name) == "" {
-		return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field,
-			"the function call envelope carries no name")
-	}
-	arguments, err := argumentsText(envelope.arguments)
-	if err != nil {
-		return wireFunctionCall{}, projectionError(ProjectionReasonToolCall, field, err.Error())
-	}
-	return wireFunctionCall{Type: "function_call", CallID: envelope.callID, Name: envelope.name, Arguments: arguments}, nil
-}
-
-// toolCallEnvelope is the Responses/Chat-Completions function-call JSON shape.
-type toolCallEnvelope struct {
-	Type      string               `json:"type"`
-	ID        string               `json:"id"`
-	CallID    string               `json:"call_id"`
-	Name      string               `json:"name"`
-	Arguments jsoncodec.RawMessage `json:"arguments"`
-	Function  struct {
-		Name      string               `json:"name"`
-		Arguments jsoncodec.RawMessage `json:"arguments"`
-	} `json:"function"`
-}
-
-// decodedToolCall is the identity and arguments of one function-call object.
-type decodedToolCall struct {
-	callID    string
-	name      string
-	arguments jsoncodec.RawMessage
-	// chatCompletions records which envelope shape owned the identity. Only the
-	// Chat Completions entry uses its id as the call id; a Responses item id is
-	// the item's own identity, not the key its output joins.
-	chatCompletions bool
-}
-
-// decodeToolCallEnvelope reads the function-call JSON shape when the content
-// carries one. A content that is not a function-call object is reported as
-// absent so the caller can treat it as the stream-observer arguments carrier.
-//
-// The envelope's identity bytes are the identity a producer put in the JSON, so
-// they are returned as authored. Presence and the fallback decision use trimmed
-// copies; replacing the bytes would rename the join key one side of the history
-// still carries.
-func decodeToolCallEnvelope(raw jsoncodec.RawMessage) (decodedToolCall, bool, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return decodedToolCall{}, false, nil
-	}
-	if !jsoncodec.Valid(trimmed) {
-		return decodedToolCall{}, false, errors.New("the json part is not valid JSON")
-	}
-	var envelope toolCallEnvelope
-	if err := jsoncodec.Unmarshal(trimmed, &envelope); err != nil {
-		return decodedToolCall{}, false, nil
-	}
-	chatCompletions := false
-	switch envelope.Type {
-	case "function_call":
-	case "function":
-		chatCompletions = true
-	default:
-		return decodedToolCall{}, false, nil
-	}
-	call := decodedToolCall{
-		callID:          envelope.CallID,
-		name:            envelope.Name,
-		arguments:       envelope.Arguments,
-		chatCompletions: chatCompletions,
-	}
-	if strings.TrimSpace(call.callID) == "" && chatCompletions {
-		call.callID = envelope.ID
-	}
-	if strings.TrimSpace(call.name) == "" {
-		call.name = envelope.Function.Name
-	}
-	if len(bytes.TrimSpace(call.arguments)) == 0 {
-		call.arguments = envelope.Function.Arguments
-	}
-	return call, true, nil
-}
-
-// canonicalPartArgumentsText renders a message-authority PartJSON argument
-// document as the wire's JSON-text string. Message authority stores the
-// document itself, including a JSON string document that is its own argument
-// text, so the bytes are the text and are never decoded a second time.
-func canonicalPartArgumentsText(raw jsoncodec.RawMessage) (string, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return "", nil
-	}
-	if !jsoncodec.Valid(trimmed) {
-		return "", errors.New("the tool call arguments are not valid JSON")
-	}
-	return string(raw), nil
-}
-
-// argumentsText renders a wire-carrier canonical argument as the wire's
-// JSON-text string.
-//
-// A canonical JSON string carries argument text and is decoded once; any other
-// JSON value is its own text. The projector never re-encodes or reorders the
-// model-authored argument object.
-func argumentsText(raw jsoncodec.RawMessage) (string, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return "", nil
-	}
-	if !jsoncodec.Valid(trimmed) {
-		return "", errors.New("the tool call arguments are not valid JSON")
-	}
-	if trimmed[0] == '"' {
-		var text string
-		if err := jsoncodec.Unmarshal(trimmed, &text); err != nil {
-			return "", errors.New("the tool call arguments are not a JSON string")
-		}
-		return text, nil
-	}
-	return string(trimmed), nil
-}
-
 // toolResultText renders a canonical tool-result content value as the output
 // string. A JSON string is decoded once; any other JSON value keeps its text.
 func toolResultText(raw jsoncodec.RawMessage) (string, error) {
@@ -637,36 +341,4 @@ func toolResultText(raw jsoncodec.RawMessage) (string, error) {
 		return text, nil
 	}
 	return string(trimmed), nil
-}
-
-// toolResultOutput resolves a tool result's output from its populated carrier.
-//
-// Two canonical forms carry the same answer. The item authority's literal
-// output is Part.Text - this is what aipapi.ProjectItemsToLegacyView emits for
-// an ordinary ToolResultItem - while the stream-observer form carries it as JSON
-// in Part.Content. A single populated carrier decides on its own.
-//
-// When both carry a value they must agree: an agreeing pair is one answer and
-// projects once, while a disagreeing pair is two answers and is refused with
-// the tool_result reason instead of one value being picked silently.
-func toolResultOutput(part aipapi.Part) (string, error) {
-	hasText := part.Text != ""
-	hasContent := len(bytes.TrimSpace(part.Content)) > 0
-	switch {
-	case hasText && hasContent:
-		fromContent, err := toolResultText(part.Content)
-		if err != nil {
-			return "", err
-		}
-		if fromContent != part.Text {
-			return "", errors.New("the literal tool result text and its JSON copy disagree")
-		}
-		return part.Text, nil
-	case hasText:
-		return part.Text, nil
-	case hasContent:
-		return toolResultText(part.Content)
-	default:
-		return "", nil
-	}
 }

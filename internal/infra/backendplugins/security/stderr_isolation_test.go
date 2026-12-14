@@ -41,7 +41,10 @@ func TestAdversarial_PluginStderrNeverReachesClientSurface(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeSecretTerminal}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "stderr-adv", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation: backendplugin.Negotiation{
+			Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2,
+			PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+		},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -60,7 +63,7 @@ func TestAdversarial_PluginStderrNeverReachesClientSurface(t *testing.T) {
 		ID:         "stderr-req",
 		Session:    aipapi.SessionRef{ALegID: "aleg"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "fake", Model: "fake-model"},

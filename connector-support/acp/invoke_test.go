@@ -10,10 +10,8 @@ import (
 func TestValidateACPCall_rejectsTools(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "x",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "x",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Tools: []aipapi.ToolDef{{Name: "n", Parameters: json.RawMessage(`{}`)}},
 	}
 	if err := validateACPCall(&call); err == nil {
@@ -25,10 +23,8 @@ func TestSessionIDFromExtensions(t *testing.T) {
 	t.Parallel()
 	raw, _ := json.Marshal("sess_ref_42")
 	call := aipapi.Call{
-		ID: "x",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "x",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Extensions: map[string]json.RawMessage{
 			extSessionJSONKey: raw,
 		},
@@ -41,14 +37,8 @@ func TestSessionIDFromExtensions(t *testing.T) {
 func TestPromptBlocksForCall_textAndResource(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "x",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("hi"),
-				{Kind: aipapi.PartFileRef, FileRef: "file:///tmp/a.py", FileMIME: "text/x-python", FileName: "x"},
-			},
-		}},
+		ID:    "x",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}, {Kind: aipapi.ContentPartFileRef, FileRef: "file:///tmp/a.py", FileMIME: "text/x-python", FileName: "x"}}}},
 	}
 	blocks, err := promptBlocksForCall(&call)
 	if err != nil {

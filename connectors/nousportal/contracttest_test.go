@@ -81,7 +81,7 @@ func newNousPortalTCKEmulator() http.Handler {
 
 func bufconnHost(factory string, config []byte, secrets backendplugin.SecretBundle) func(context.Context, backendplugin.Service) (contracttest.HostSession, func(), error) {
 	return bufconnHostWithOffer(factory, config, secrets, backendplugin.ProtocolOffer{
-		Major:                   1,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   backendplugin.ProtocolMinorCancellationHandshake,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
@@ -171,7 +171,7 @@ func TestSupportedContractTCK_LegacyFallback(t *testing.T) {
 	}
 
 	legacyOffer := backendplugin.ProtocolOffer{
-		Major:                   1,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   backendplugin.ProtocolMinorProxyOwnedSessionID,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{

@@ -143,6 +143,9 @@ func promptCacheHistory(t *testing.T, body []byte) (roles, texts []string) {
 //   - the provider observes no prompt_cache_key field and never the client
 //     cache id, and the authored history is replayed exactly.
 func TestHostIntegration_OpenAIChatGPTPlanPromptCacheKeyIsOmittedNotForwarded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	backend := buildPlanHostBackend(t, reference, stagePlanHostStore(t), "plan-prompt-cache", nil)
@@ -200,6 +203,9 @@ func TestHostIntegration_OpenAIChatGPTPlanPromptCacheKeyIsOmittedNotForwarded(t 
 // test first requires Open to succeed: negotiation must hand the hint to the
 // policy, and only the policy may make the refusal.
 func TestHostIntegration_OpenAIChatGPTPlanStrictPromptCacheKeyRefusalStopsBeforeProvider(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	backend := buildPlanHostBackend(t, reference, stagePlanHostStore(t), "plan-prompt-cache-strict",
@@ -245,6 +251,9 @@ func TestHostIntegration_OpenAIChatGPTPlanStrictPromptCacheKeyRefusalStopsBefore
 // adaptation and shows the connector still refuses it before provider I/O
 // instead of dropping it, without echoing the extension's value.
 func TestHostIntegration_OpenAIChatGPTPlanUnknownSemanticExtensionFailsClosed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	backend := buildPlanHostBackend(t, reference, stagePlanHostStore(t), "plan-prompt-cache-unknown", nil)

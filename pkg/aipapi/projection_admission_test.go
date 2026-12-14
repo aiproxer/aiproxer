@@ -24,7 +24,7 @@ func TestAdmitCandidate_transportPrecedesCapability(t *testing.T) {
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	res := aipapi.AdmitCandidate(aipapi.CandidateAdmissionInput{
 		Call:       call,
@@ -44,34 +44,18 @@ func TestAdmitCandidate_transportPrecedesCapability(t *testing.T) {
 	}
 }
 
-func TestProjectLegacyToOrderedItems_toolResultValidates(t *testing.T) {
+func TestToolResultItemValidates(t *testing.T) {
 	t.Parallel()
 
-	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{{
-					Kind:       aipapi.PartJSON,
-					ToolCallID: "call_1",
-					ToolName:   "weather",
-					Content:    json.RawMessage(`{"city":"SF"}`),
-				}},
-			},
-			{
-				Role: aipapi.RoleTool,
-				Parts: []aipapi.Part{{
-					Kind:       aipapi.PartToolResult,
-					ToolCallID: "call_1",
-					ToolName:   "weather",
-					Text:       "72F",
-				}},
-			},
+	items := []aipapi.Item{
+		{
+			Kind:     aipapi.ItemKindToolCall,
+			ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "weather", Arguments: `{"city":"SF"}`},
 		},
-	}
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget())
-	if err != nil {
-		t.Fatalf("ProjectLegacyToOrderedItems: %v", err)
+		{
+			Kind:       aipapi.ItemKindToolResult,
+			ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "weather", Output: "72F"},
+		},
 	}
 	if len(items) != 2 {
 		t.Fatalf("items=%#v", items)

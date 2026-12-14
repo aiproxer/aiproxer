@@ -54,7 +54,7 @@ func TestBlobReadErrorAtWindowBoundary(t *testing.T) {
 			text := strings.Repeat("sample text ", tc.size/12+1)[:tc.size]
 			blob, err := aipapi.NewContentBlob(boundaryReadErrorSource(text))
 			require.NoError(t, err)
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("earlier text"), {Kind: aipapi.PartText, TextBlob: blob}}}}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "earlier text"}, {Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 			require.NoError(t, call.Validate())
 			facts, err := compactionfacts.ReadFactsFromCall(call)
 			require.ErrorIs(t, err, aipapi.ErrContentBlobRead)
@@ -71,9 +71,9 @@ func TestBlobFactsMatchInlineAcrossChunks(t *testing.T) {
 	require.NoError(t, err)
 	blob, err := aipapi.NewContentBlob(source)
 	require.NoError(t, err)
-	inline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}}}
+	inline := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}}
 	spilled := aipapi.CloneCall(inline)
-	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	spilled.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	want := compactionfacts.ExtractFactsFromCall(inline)
 	require.Equal(t, compactionfacts.RuleCodexLocalCheckpoint, want.StartRuleID)
 	got, err := compactionfacts.ReadFactsFromCall(spilled)
@@ -94,10 +94,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		Invocation: aipapi.Invocation{
 			Operation: aipapi.OperationContextCompaction,
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				aipapi.TextPart("context checkpoint compaction and summarize objective"),
-			}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "context checkpoint compaction and summarize objective"}}},
 		},
 	}
 	facts := compactionfacts.ExtractFactsFromCall(callProtocolWithText)
@@ -125,8 +123,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "codex_local_checkpoint",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Context Checkpoint Compaction in progress")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Context Checkpoint Compaction in progress"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleCodexLocalCheckpoint,
@@ -136,8 +134,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "pi_openclaw_compaction_summary",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("<conversation> please summarize checkpoint </conversation>")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "<conversation> please summarize checkpoint </conversation>"}}},
 				},
 			},
 			wantRule: compactionfacts.RulePiOpenClawCompactionSummary,
@@ -147,8 +145,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "cline_agentic_compaction",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("continuation-note: please summarize progress")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "continuation-note: please summarize progress"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleClineAgenticCompaction,
@@ -158,8 +156,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "opencode_anchored_summary",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("<conversation> summarize objective and work state </conversation>")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "<conversation> summarize objective and work state </conversation>"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleOpenCodeAnchoredSummary,
@@ -169,8 +167,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "opencode_custom_compaction_history",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("The following is the conversation history:\n...")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "The following is the conversation history:\n..."}}},
 				},
 			},
 			wantRule: compactionfacts.RuleOpenCodeCustomCompactionHistory,
@@ -180,8 +178,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "kilocode_anchored_summary",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("objective: x, important details: y, work state: z, next move: a, relevant files: b")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "objective: x, important details: y, work state: z, next move: a, relevant files: b"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleKiloCodeAnchoredSummary,
@@ -191,8 +189,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "claude_code_compaction_no_tools",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("text only compaction of conversation")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "text only compaction of conversation"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleClaudeCodeCompaction,
@@ -202,8 +200,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "gemini_cli_state_snapshot_generate",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("state snapshot generate new turn")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "state snapshot generate new turn"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleGeminiCLIStateSnapshot,
@@ -213,8 +211,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "gemini_cli_state_snapshot_verify",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("state snapshot verify state")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "state snapshot verify state"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleGeminiCLIStateSnapshot,
@@ -224,8 +222,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "roo_code_condense",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("condense and summarize conversation")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "condense and summarize conversation"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleRooCodeCondense,
@@ -235,8 +233,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "aider_chat_summary",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("# user\nquestion\n# assistant\nsummarize details")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "# user\nquestion\n# assistant\nsummarize details"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleAiderChatSummary,
@@ -246,8 +244,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 		{
 			name: "crush_session_summary",
 			call: aipapi.Call{
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("session summary to preserve context")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "session summary to preserve context"}}},
 				},
 			},
 			wantRule: compactionfacts.RuleCrushSessionSummary,
@@ -278,8 +276,8 @@ func TestRulePrioritiesAndFamilies(t *testing.T) {
 	// Claude Code rule requires no tools; verify it does NOT match when tools exist
 	claudeWithTools := aipapi.Call{
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("text only compaction of conversation")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "text only compaction of conversation"}}},
 		},
 	}
 	fTools := compactionfacts.ExtractFactsFromCall(claudeWithTools)
@@ -297,8 +295,8 @@ func TestTokenEstimation(t *testing.T) {
 		t.Fatalf("expected 4 runes, got %d", utf8.RuneCountInString(text))
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}},
 		},
 	}
 	facts := compactionfacts.ExtractFactsFromCall(call)
@@ -393,9 +391,7 @@ func TestItemCanonicalHashing(t *testing.T) {
 		Instructions: []aipapi.Message{
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system prompt")}},
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	itemsCall := aipapi.Call{
 		Items: []aipapi.Item{
@@ -563,11 +559,8 @@ func TestFieldBoundary_DistinctFieldsVsChunksWithinField(t *testing.T) {
 		// Also verify canonical Call path
 		call := aipapi.Call{
 			Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					aipapi.TextPart("context checkpoint comp"),
-					aipapi.TextPart("action"),
-				}},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "context checkpoint comp"}, {Kind: aipapi.ContentPartText, Text: "action"}}},
 			},
 		}
 		callFacts := compactionfacts.ExtractFactsFromCall(call)
@@ -729,10 +722,10 @@ func TestDetector_MultiTurnAndResponseCompletion(t *testing.T) {
 	tail1 := "tail 1 message"
 	tail2 := "tail 2 message"
 	turn1Call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(bigText)}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(tail1)}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart(tail2)}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: bigText}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: tail1}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: tail2}}},
 		},
 	}
 	events1 := d.RequestOpened(meta, turn1Call)
@@ -744,10 +737,10 @@ func TestDetector_MultiTurnAndResponseCompletion(t *testing.T) {
 	meta2 := meta
 	meta2.TraceID = "trace-det-2"
 	turn2Call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("compacted summary")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(tail1)}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart(tail2)}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "compacted summary"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: tail1}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: tail2}}},
 		},
 	}
 	events2 := d.RequestOpened(meta2, turn2Call)
@@ -768,8 +761,8 @@ func TestDetector_MultiTurnAndResponseCompletion(t *testing.T) {
 	meta3 := meta
 	meta3.TraceID = "trace-det-3"
 	turn3Call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("continuation-note: summarize progress")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "continuation-note: summarize progress"}}},
 		},
 	}
 	startEvents := d.RequestOpened(meta3, turn3Call)

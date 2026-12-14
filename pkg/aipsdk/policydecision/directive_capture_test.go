@@ -31,12 +31,74 @@ func TestDirectiveIngress_BindsExactCallAndConsumesOnce(t *testing.T) {
 	}
 }
 
-func TestDirectiveIngress_StaleRoleMappingIsUnavailable(t *testing.T) {
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser}}}
+func TestDirectiveIngress_ItemAuthorityWithInstructionsEnvelope(t *testing.T) {
+	call := &aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem}},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser}},
+	}
 	ctx := policydecision.WithDirectiveIngress(t.Context(), call, true)
-	call.Messages[0].Role = aipapi.RoleSystem
+	if !policydecision.TakeDirectiveIngress(ctx, call) || policydecision.TakeDirectiveIngress(ctx, call) {
+		t.Fatal("item-authority ingress with an Instructions envelope was not consumed exactly once")
+	}
+	ctx = policydecision.WithDirectiveIngress(t.Context(), call, true)
+	call.Instructions[0].Role = aipapi.RoleDeveloper
 	if policydecision.TakeDirectiveIngress(ctx, call) {
-		t.Fatal("stale source mapping was accepted")
+		t.Fatal("stale Instructions mapping was accepted")
+	}
+	call.Instructions[0].Role = aipapi.RoleSystem
+	ctx = policydecision.WithDirectiveIngress(t.Context(), call, true)
+	call.Items[0].Role = aipapi.RoleSystem
+	if policydecision.TakeDirectiveIngress(ctx, call) {
+		t.Fatal("stale item mapping was accepted")
+	}
+}
+
+func TestDirectiveRegions_MessagesRegionPositionRejected(t *testing.T) {
+	turnCtx := policydecision.WithTurn(t.Context(), policydecision.NewTurn(policydecision.TurnFacts{}))
+	var receipts []policydecision.DirectiveMutation
+	scoped := policydecision.WithDirectiveReporter(turnCtx, func(r policydecision.DirectiveMutation) bool {
+		receipts = append(receipts, r)
+		return true
+	})
+	legacy := policydecision.DirectiveMutation{
+		PreservesExisting: true,
+		Emitted:           []policydecision.DirectivePosition{{Region: aipapi.AuthorityMessages, Index: 0}},
+	}
+	if policydecision.ReportDirectiveMutation(scoped, legacy) {
+		t.Fatal("legacy-message region receipt was accepted")
+	}
+	if len(receipts) != 1 || receipts[0].PreservesExisting || len(receipts[0].Emitted) != 0 {
+		t.Fatalf("malformed receipt was not reduced to unavailable: %+v", receipts)
+	}
+	for _, region := range []policydecision.DirectiveRegion{policydecision.DirectiveRegionItems, policydecision.DirectiveRegionInstructions} {
+		report := policydecision.DirectiveMutation{
+			PreservesExisting: true,
+			Emitted:           []policydecision.DirectivePosition{{Region: region, Index: 0}},
+		}
+		if !policydecision.ReportDirectiveMutation(scoped, report) {
+			t.Fatalf("region %d receipt was refused", region)
+		}
+	}
+}
+
+func TestDirectiveOwnership_MessagesRegionUnavailable(t *testing.T) {
+	turnCtx := policydecision.WithTurn(t.Context(), policydecision.NewTurn(policydecision.TurnFacts{}))
+	legacy := policydecision.WithDirectiveOwnership(turnCtx, policydecision.DirectiveOwnership{
+		Complete: true,
+		Owned:    []policydecision.OwnedDirective{{ID: 1, Position: policydecision.DirectivePosition{Region: aipapi.AuthorityMessages, Index: 0}}},
+	})
+	if got := policydecision.DirectiveOwnershipFromContext(legacy); got.Complete || len(got.Owned) != 0 {
+		t.Fatalf("legacy-message region ownership retained coverage: %+v", got)
+	}
+	for _, region := range []policydecision.DirectiveRegion{policydecision.DirectiveRegionItems, policydecision.DirectiveRegionInstructions} {
+		facts := policydecision.WithDirectiveOwnership(turnCtx, policydecision.DirectiveOwnership{
+			Complete: true,
+			Owned:    []policydecision.OwnedDirective{{ID: 1, Position: policydecision.DirectivePosition{Region: region, Index: 0}}},
+		})
+		got := policydecision.DirectiveOwnershipFromContext(facts)
+		if !got.Complete || len(got.Owned) != 1 || got.Owned[0].Position.Region != region {
+			t.Fatalf("region %d ownership lost coverage: %+v", region, got)
+		}
 	}
 }
 
