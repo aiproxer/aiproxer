@@ -178,12 +178,11 @@ type Manager struct {
 	started   bool
 	autoStart bool
 
-	releaseQueue   []releaseJob
-	releasing      handleKey
-	releaseWake    chan struct{}
-	releaseStarted bool
-	releaseClosed  bool
-	releaseWG      sync.WaitGroup
+	releaseQueue []releaseJob
+	releasing    handleKey
+	// releaseDrained is non-nil while releaseLoop is running and is closed
+	// when the loop drains the queue and exits.
+	releaseDrained chan struct{}
 	quiesceDone    chan struct{}
 
 	operationSeq   atomic.Uint64
@@ -207,8 +206,7 @@ func NewManager(cfg Config, clock Clock, hooks Hooks) (*Manager, error) {
 		namespace: namespace,
 		cfg:       cfg, clock: clock, hooks: hooks,
 		epochs: make(map[string]*idleEpoch), disabled: make(map[string]bool),
-		releaseWake: make(chan struct{}, 1),
-		metrics:     make(map[string]uint64),
+		metrics: make(map[string]uint64),
 	}, nil
 }
 

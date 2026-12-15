@@ -238,6 +238,11 @@ type MetricsConfig struct {
 }
 
 // TracingConfig enables OpenTelemetry traces (incoming otelhttp + OTLP export via standard OTEL_* env vars).
+// otelhttp 0.73 makes some HTTP metric attributes opt-in: body-size metrics
+// and similar attributes are recorded only when listed in
+// OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN (and http.client.active_requests
+// via OTEL_GO_X_HTTP_METRICS_OPTIN). Query strings are never recorded on
+// spans (see internal/infra/tracing).
 type TracingConfig struct {
 	// Enabled turns on SDK wiring, W3C propagation, and outbound HTTP tracing on the shared upstream client.
 	Enabled bool `yaml:"enabled"`

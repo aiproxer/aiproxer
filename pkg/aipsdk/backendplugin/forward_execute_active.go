@@ -200,14 +200,14 @@ func effectiveCancellationTiming(streamCtx context.Context, req controlCancelReq
 // forwardActiveExecute coordinates bidirectional execution for a negotiated stream.
 // The calling goroutine acts as coordinator and is the sole sender through sequencer.
 func forwardActiveExecute(stream ExecuteStream, sequencer *frameSequencer, ms aipapi.ManagedEventStream, negotiation Negotiation) error {
+	var closeOnce sync.Once
+	closeManaged := func() { closeOnce.Do(func() { _ = ms.Close() }) }
+	defer closeManaged()
+
 	// Initial accounting evidence created while opening is sent before any canonical frames.
 	if err := forwardAllAccountingEvidence(sequencer, ms, negotiation); err != nil {
 		return err
 	}
-
-	var closeOnce sync.Once
-	closeManaged := func() { closeOnce.Do(func() { _ = ms.Close() }) }
-	defer closeManaged()
 
 	streamCtx := stream.Context()
 	execCtx, execCancel := context.WithCancel(streamCtx)

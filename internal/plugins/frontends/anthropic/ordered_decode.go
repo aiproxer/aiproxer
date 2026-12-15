@@ -1,8 +1,10 @@
 package anthropic
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
@@ -111,9 +113,17 @@ func parseAnthropicItemMessage(raw jsoncodec.RawMessage, source int) ([]aipapi.I
 	if role == aipapi.RoleSystem {
 		facts = declaredInlineSystemControls(raw)
 	}
-	groupID := fmt.Sprintf("anthropic-message-v2:%x", aipapi.GroupIDHash128(raw))
+	groupHash := aipapi.GroupIDHash128(raw)
+	var groupBuf [53]byte
+	copy(groupBuf[:], "anthropic-message-v2:")
+	hex.Encode(groupBuf[21:], groupHash[:])
+	groupID := string(groupBuf[:])
 	for i := range items {
-		items[i].ID = fmt.Sprintf("anthropic-item-%d-%d", source, i)
+		var idBuf [48]byte
+		id := strconv.AppendInt(append(idBuf[:0], "anthropic-item-"...), int64(source), 10)
+		id = append(id, '-')
+		id = strconv.AppendInt(id, int64(i), 10)
+		items[i].ID = string(id)
 		items[i].Status = aipapi.ItemStatusCompleted
 		items[i].MessageEnvelope = &aipapi.MessageEnvelope{GroupID: groupID, Index: i, Count: len(items), Origin: aipapi.MessageOriginMessages, Role: role}
 	}

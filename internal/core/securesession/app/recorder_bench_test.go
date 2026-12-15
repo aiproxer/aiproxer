@@ -11,12 +11,22 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 )
 
+// benchRetentionOptions lifts the memory store's production
+// retention caps for benchmarks: every recorded event is retained
+// for the whole bench run by design, so the default 10k-item /
+// 64MiB limits fail the bench (storage unavailable) long before
+// benchtime elapses instead of measuring the recording path.
+var benchRetentionOptions = memory.Options{
+	MaxItemsPerSession: 1_000_000_000,
+	MaxEvidenceBytes:   1 << 60,
+}
+
 // BenchmarkRecorder_PostHookStream_fullPolicy exercises transcript, usage touch, and audit paths
 // (operator audit row per event) in per-delta mode. Expect bounded allocations: one stream event does store I/O
 // (touch, transcript append, audit append, optional usage); seqs allocate inside the appends.
 func BenchmarkRecorder_PostHookStream_fullPolicy(b *testing.B) {
 	ctx := context.Background()
-	st := memory.New(memory.Options{})
+	st := memory.New(benchRetentionOptions)
 	sid := domain.SessionID("bench-sess-full")
 	fp := domain.TokenFingerprint{}
 	fp[5] = 0x11
@@ -103,7 +113,7 @@ func BenchmarkRecorder_PostHookStream_boundaryDeltas(b *testing.B) {
 // identical fixed count (e.g. -benchtime=100x).
 func BenchmarkRecorder_PostHookStream_boundaryFinish(b *testing.B) {
 	ctx := context.Background()
-	st := memory.New(memory.Options{})
+	st := memory.New(benchRetentionOptions)
 	sid := domain.SessionID("bench-sess-finish")
 	fp := domain.TokenFingerprint{}
 	fp[5] = 0x44
@@ -169,7 +179,7 @@ func BenchmarkDigestJSONFields_typicalWire(b *testing.B) {
 // touch skipped for pure-usage events without EventKind; this variant uses only usage + audit meta.
 func BenchmarkRecorder_PostHookStream_minimalPolicy(b *testing.B) {
 	ctx := context.Background()
-	st := memory.New(memory.Options{})
+	st := memory.New(benchRetentionOptions)
 	sid := domain.SessionID("bench-sess-min")
 	fp := domain.TokenFingerprint{}
 	fp[6] = 0x22

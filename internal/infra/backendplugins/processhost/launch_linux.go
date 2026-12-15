@@ -56,12 +56,14 @@ func (PlatformLauncher) Launch(ctx context.Context, spec LaunchSpec) (Process, e
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = held.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w: stderr pipe: %w", ReasonLaunchFailed, err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stderr.Close()
+		closeChildPipeEnds(cmd)
 		_ = held.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w: stdout pipe: %w", ReasonLaunchFailed, err)
 	}
 	if err := cmd.Start(); err != nil {
 		_ = held.Close()
@@ -74,6 +76,18 @@ func (PlatformLauncher) Launch(ctx context.Context, spec LaunchSpec) (Process, e
 		cmd: cmd, gen: spec.Generation, stdout: stdout, stderr: stderr,
 		pgid: cmd.Process.Pid, held: held,
 	}, nil
+}
+
+// closeChildPipeEnds closes the child ends of pipes created on cmd.
+// os/exec closes them inside Start; a pipe-creation failure never reaches
+// Start, so the caller must release them deterministically instead of
+// relying on GC finalization of the underlying files.
+func closeChildPipeEnds(cmd *exec.Cmd) {
+	for _, end := range []io.Writer{cmd.Stdout, cmd.Stderr} {
+		if closer, ok := end.(io.Closer); ok {
+			_ = closer.Close()
+		}
+	}
 }
 
 type linuxProc struct {
