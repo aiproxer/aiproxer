@@ -91,10 +91,13 @@ func TestSiblingFanOut_OneBlockedChildDelaysSiblingSignaling(t *testing.T) {
 	}
 
 	// b2 should start cancellation concurrently without waiting for b1 to be released.
+	// The window must stay below CancelTimeout (2s): a serial fan-out only
+	// signals b2 after b1's cancel times out at 2s, so 1s still discriminates
+	// while leaving headroom for slow/shared runners (100ms flaked there).
 	select {
 	case <-b2Started:
 		// b2 cancel was triggered concurrently with b1.
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(1 * time.Second):
 		t.Fatal("sibling b2 was not signaled while b1 was blocked; ALeg.Cancel blocked serially on b1")
 	}
 

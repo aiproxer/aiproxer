@@ -71,7 +71,7 @@ stale_kill_delay_seconds: 0.2
 	if !cfg.AutoAccept || !cfg.TrustWorkspace || cfg.CursorAPIEndpoint == "" || len(cfg.ExtraArgs) != 1 {
 		t.Fatalf("%+v", cfg)
 	}
-	if cfg.IdleTimeoutS <= 0 || cfg.StaleKillDelayS <= 0 {
+	if cfg.IdleTimeoutS <= 0 || cfg.StaleKillDelayS == nil || *cfg.StaleKillDelayS <= 0 {
 		t.Fatalf("timers %+v", cfg)
 	}
 }

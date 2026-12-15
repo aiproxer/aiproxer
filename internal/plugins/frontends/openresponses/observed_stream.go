@@ -15,6 +15,16 @@ type observedEventStream struct {
 	observer aipcont.StreamObserver
 }
 
+// EventReady forwards the readiness peek without observing: the custody
+// observer describes delivered events, and a peek delivers nothing.
+func (s *observedEventStream) EventReady(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	peeker, ok := s.EventStream.(interface{ EventReady(context.Context) bool })
+	return ok && peeker.EventReady(ctx)
+}
+
 func (s *observedEventStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	event, err := s.EventStream.Recv(ctx)
 	if err == nil {

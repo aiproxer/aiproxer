@@ -291,6 +291,47 @@ func (a *attemptSession) disableFastRail() {
 	}
 }
 
+// fastRailPerEventRechecksClear reports whether every per-event condition
+// that would divert a committed text delta from the fast rail is clear:
+// no withholding or correction hold, no assembler failed enrollment or
+// pending certified drain work, no completion gates for this context, a
+// recorder that does not block the rail, no active final-stream observers,
+// and every drain queue empty. It is the single definition shared by
+// tryFastRailTextDelta (which has the delta in hand) and
+// retryRecvStream.EventReady (which must prove the following Recv would not
+// divert through a buffering stage), so the two can never drift apart.
+// Wiring-only gates (traffic noop, compaction, control capture,
+// response-part hooks, snapshot gates) stay attempt-open mask bits because
+// those authorities are frozen at pipeline/session construction (see the
+// file header).
+func fastRailPerEventRechecksClear(ctx context.Context, facts recvTurnFacts, attempt *attemptSession, p *responsePipeline) bool {
+	if attempt.isWithholding() || attempt.correctionHoldOpen() {
+		return false
+	}
+	// An enabled assembler ingests a plain text delta state-free, but a
+	// failed enrollment fails every event before the kind switch and
+	// pending certified drain work is preamble-delivered before the next
+	// backend read; either forces the slow path for this delta. The
+	// predicate lives on the assembler, which owns the ingest control
+	// flow it mirrors.
+	if attempt.toolCallAssembler().blocksTextDeltaFastRail() {
+		return false
+	}
+	if len(p.completionGatesForTransform(ctx)) > 0 {
+		return false
+	}
+	if p.recorderBlocksFastRail(facts) {
+		return false
+	}
+	if attempt.finalStreamObs != nil && attempt.finalStreamObs.HasActiveSlots() {
+		return false
+	}
+	if !p.fastRailQueuesEmpty() {
+		return false
+	}
+	return true
+}
+
 // tryFastRailTextDelta delivers one backend text delta through the fast
 // rail when every eligibility condition holds, replicating the observable
 // slow-path effects in order (see the file header). It reports false to
@@ -323,28 +364,7 @@ func tryFastRailTextDelta(ctx context.Context, facts recvTurnFacts, attempt *att
 	if !attempt.fastRailEligibleMask(p, facts) {
 		return false
 	}
-	if attempt.isWithholding() || attempt.correctionHoldOpen() {
-		return false
-	}
-	// An enabled assembler ingests a plain text delta state-free, but a
-	// failed enrollment fails every event before the kind switch and
-	// pending certified drain work is preamble-delivered before the next
-	// backend read; either forces the slow path for this delta. The
-	// predicate lives on the assembler, which owns the ingest control
-	// flow it mirrors.
-	if attempt.toolCallAssembler().blocksTextDeltaFastRail() {
-		return false
-	}
-	if len(p.completionGatesForTransform(ctx)) > 0 {
-		return false
-	}
-	if p.recorderBlocksFastRail(facts) {
-		return false
-	}
-	if attempt.finalStreamObs != nil && attempt.finalStreamObs.HasActiveSlots() {
-		return false
-	}
-	if !p.fastRailQueuesEmpty() {
+	if !fastRailPerEventRechecksClear(ctx, facts, attempt, p) {
 		return false
 	}
 

@@ -10,7 +10,7 @@ Pinned in the repository root `go.mod` via Go 1.26 `tool` directives:
 |---|---|
 | buf CLI | 1.66.0 |
 | protoc-gen-go | v1.36.12 |
-| protoc-gen-go-grpc | v1.5.1 |
+| protoc-gen-go-grpc | v1.6.2 |
 
 ## Generate
 
@@ -22,7 +22,7 @@ cd api
 buf generate --template buf.gen.yaml
 ```
 
-Confirm generated headers report `protoc-gen-go v1.36.12` and `protoc-gen-go-grpc v1.5.1`. Do not hand-edit `*.pb.go`.
+Confirm generated headers report `protoc-gen-go v1.36.12` and `protoc-gen-go-grpc v1.6.2`. Do not hand-edit `*.pb.go`.
 
 From `api/`, run `buf lint`, then regenerate with the pinned tools above.
 Review the generated-file diff before using a changed protocol. Compatibility

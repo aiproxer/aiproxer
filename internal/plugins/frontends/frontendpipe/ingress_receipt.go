@@ -21,6 +21,18 @@ type ingressAcceptedStream struct {
 	accept func(usagelimit.IngressAcceptance)
 }
 
+// EventReady forwards the readiness peek without observing acceptance:
+// acceptance is a delivered-event fact and a peek delivers nothing.
+// Forwarding is a direct assertion; the caller's StreamEventReady owns
+// the single panic-recovery boundary.
+func (s *ingressAcceptedStream) EventReady(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	peeker, ok := s.EventStream.(eventReadyStream)
+	return ok && peeker.EventReady(ctx)
+}
+
 func (s *ingressAcceptedStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	ev, err := s.EventStream.Recv(ctx)
 	if err == nil && s.accept != nil && acceptedIngressEvent(ev) {

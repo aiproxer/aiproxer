@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
+	sharedjson "github.com/aiproxer/aiproxer/internal/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
@@ -313,7 +313,7 @@ func scanWireContent(raw []byte) (string, []byte, bool, bool) {
 	}
 	role := ""
 	if roleSeen {
-		s, fast := fastRawJSONString(roleVal)
+		s, fast := sharedjson.PlainJSONString(roleVal)
 		if !fast {
 			return "", nil, false, false
 		}
@@ -610,34 +610,9 @@ func parsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 	return parsePartMap(raw)
 }
 
-// fastRawJSONString returns the decoded string for an escape-free JSON
-// string token without re-unmarshaling it. The token comes from an
-// already-validated parent decode; any escape, quote, control byte, or
-// invalid UTF-8 declines so the caller keeps the authoritative unmarshal
-// (including invalid-UTF-8 replacement semantics).
-func fastRawJSONString(raw []byte) (string, bool) {
-	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
-		return "", false
-	}
-	inner := raw[1 : len(raw)-1]
-	hasHigh := false
-	for _, c := range inner {
-		if c == '\\' || c == '"' || c < 0x20 {
-			return "", false
-		}
-		if c >= 0x80 {
-			hasHigh = true
-		}
-	}
-	if hasHigh && !utf8.Valid(inner) {
-		return "", false
-	}
-	return string(inner), true
-}
-
 func decodeWirePart(w wirePart) (aipapi.Part, error) {
 	if len(w.Text) > 0 {
-		s, ok := fastRawJSONString(w.Text)
+		s, ok := sharedjson.PlainJSONString(w.Text)
 		if !ok {
 			if err := jsoncodec.UnmarshalValidated(w.Text, &s); err != nil {
 				return aipapi.Part{}, err
@@ -671,7 +646,7 @@ func decodeWirePart(w wirePart) (aipapi.Part, error) {
 
 // decodePartMembers resolves a part from scanned member spans in
 // decodeWirePart priority order. Value spans borrow raw synchronously:
-// text is copied by fastRawJSONString or unmarshal, and the
+// text is copied by PlainJSONString or unmarshal, and the
 // function/inline sub-parsers copy every RawMessage they retain.
 // Duplicate recognized keys decline (handled false) so the struct
 // decode below keeps its last-wins semantics.
@@ -707,7 +682,7 @@ func decodePartMembers(raw []byte, members []partMemberSpan) (aipapi.Part, bool,
 			value := raw[m.valLo:m.valHi]
 			switch target {
 			case "text":
-				s, fast := fastRawJSONString(value)
+				s, fast := sharedjson.PlainJSONString(value)
 				if !fast {
 					if err := jsoncodec.UnmarshalValidated(value, &s); err != nil {
 						return aipapi.Part{}, true, err
@@ -1000,7 +975,7 @@ func parsePartMap(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 		return aipapi.Part{}, err
 	}
 	if t, ok := keys["text"]; ok {
-		s, ok := fastRawJSONString(t)
+		s, ok := sharedjson.PlainJSONString(t)
 		if !ok {
 			if err := jsoncodec.UnmarshalValidated(t, &s); err != nil {
 				return aipapi.Part{}, err

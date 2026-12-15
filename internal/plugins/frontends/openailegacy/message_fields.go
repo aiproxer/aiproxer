@@ -1,8 +1,6 @@
 package openailegacy
 
 import (
-	"unicode/utf8"
-
 	sharedjson "github.com/aiproxer/aiproxer/internal/jsonshape"
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
@@ -33,38 +31,6 @@ func (a *chatFieldArena) restore(m chatFieldArenaMark) {
 	}
 	a.fields = a.fields[:m.fields]
 	a.blocks = a.blocks[:m.blocks]
-}
-
-// fastJSONString returns the decoded string for an escape-free JSON string
-// token without re-unmarshaling. Tokens reaching it were already scanned
-// as valid strings upstream; any escape, embedded quote, control byte, or
-// invalid UTF-8 declines so the caller keeps the authoritative unmarshal.
-func fastJSONString(raw []byte) (string, bool) {
-	inner, ok := fastJSONStringInner(raw)
-	if !ok {
-		return "", false
-	}
-	return string(inner), true
-}
-
-func fastJSONStringInner(raw []byte) ([]byte, bool) {
-	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
-		return nil, false
-	}
-	inner := raw[1 : len(raw)-1]
-	hasHigh := false
-	for _, c := range inner {
-		if c == '\\' || c == '"' || c < 0x20 {
-			return nil, false
-		}
-		if c >= 0x80 {
-			hasHigh = true
-		}
-	}
-	if hasHigh && !utf8.Valid(inner) {
-		return nil, false
-	}
-	return inner, true
 }
 
 type chatMessageFields struct {

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
@@ -361,22 +360,10 @@ func NewWithStarter(cfg Config, starter acp.ProcessStarter) *Engine {
 // default OS process starter. exeErr is surfaced from the Open closure so
 // callers see startup errors early.
 func newCodeBuddyBackend(spec *codebuddySpec, workspace acp.WorkspacePolicy, cfg Config, starter acp.ProcessStarter, exeErr error, cache *acp.ExecutableCache, exePath string, inventory modelinventory.Provider) *Engine {
-	staleKillDelay := cfg.StaleKillDelay
-	if staleKillDelay <= 0 {
-		staleKillDelay = cfg.IdleTimeout
-		if staleKillDelay <= 0 {
-			staleKillDelay = 5 * time.Minute
-		}
-	}
 	backendCfg := acp.SubprocessBackendConfig{
 		Protocol:  acp.NewACPProtocol(spec, nil),
 		Workspace: workspace,
-		Pool: acp.RuntimePoolConfig{
-			IdleTimeout:    cfg.IdleTimeout,
-			StaleKillDelay: staleKillDelay,
-			MaxRuntimes:    4,
-			ClaimWait:      5 * time.Second,
-		},
+		Pool:      acp.BoundedPoolConfig(cfg.ConnectorConfig),
 	}
 	if starter != nil {
 		backendCfg.ProcessStarter = starter

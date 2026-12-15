@@ -697,6 +697,21 @@ func (p *responsePipeline) consumeContinuationLifecycleMarker(ev aipapi.Event) b
 	return false
 }
 
+// continuationLifecyclePendingNow reports whether the next started event
+// would be consumed as a continuation lifecycle marker (see
+// consumeContinuationLifecycleMarker) without consuming it. The recv
+// readiness peek needs this: a buffered started event is not a
+// deliverable-event guarantee while the marker is pending, because Recv
+// would eat it and loop back to a blocking inner read.
+func (p *responsePipeline) continuationLifecyclePendingNow() bool {
+	if p == nil {
+		return false
+	}
+	p.eventsMu.Lock()
+	defer p.eventsMu.Unlock()
+	return p.continuationLifecyclePending
+}
+
 // resetForReplacement clears evidence whose lifetime is one B-leg. Gate and
 // recovery queues intentionally remain untouched; their ordering spans the
 // logical response even when the backend attempt changes.

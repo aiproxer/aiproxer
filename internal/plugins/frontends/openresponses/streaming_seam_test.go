@@ -88,6 +88,32 @@ func TestSSEResponseWriterSuccessCommitsHeadersOnce(t *testing.T) {
 	}
 }
 
+// Claim: flushNow flushes a held batch only when the batch actually wrote
+// or requested a flush; a second flushNow with nothing dirty is a no-op.
+// Mutant: flushNow flushes on commitment alone (spurious syscall per
+// zero-write batch, e.g. usage-delta-only batches) -> FAIL.
+func TestSSEResponseWriterFlushNowFlushesOnlyDirtyHeldBatch(t *testing.T) {
+	inner := newSeamTestResponseWriter()
+	seam := &sseResponseWriter{w: inner}
+	seam.held = true
+
+	if _, err := seam.Write([]byte("event: response.output_text.delta\n\ndata: x\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	seam.Flush() // held: records the batch, reaches no transport
+	if inner.flushes != 0 {
+		t.Fatalf("held flush reached transport: flushes=%d, want 0", inner.flushes)
+	}
+	seam.flushNow()
+	if inner.flushes != 1 {
+		t.Fatalf("flushNow after held writes: flushes=%d, want 1", inner.flushes)
+	}
+	seam.flushNow()
+	if inner.flushes != 1 {
+		t.Fatalf("flushNow with no dirty batch must not flush: flushes=%d, want 1", inner.flushes)
+	}
+}
+
 func TestSSEResponseWriterWriteFailureBeforeCommitLeavesSeamUncommitted(t *testing.T) {
 	inner := newSeamTestResponseWriter()
 	inner.writeErr = errors.New("connection reset")

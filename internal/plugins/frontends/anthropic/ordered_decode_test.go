@@ -51,6 +51,26 @@ func TestOrderedAnthropic_DirectGroupsAndExactArguments(t *testing.T) {
 	require.True(t, d.DirectiveSourceMappingComplete, "known expansion is complete source coverage")
 }
 
+func TestOrderedAnthropic_StringContentKeepsAuthoritativeDecoding(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"plain multibyte", `"αβγ"`, "αβγ"},
+		{"escaped", `"line1\nline2 \"q\""`, "line1\nline2 \"q\""},
+		{"invalid utf8", "\"a\xff b\"", "a\uFFFD b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := decodeOrderedAnthropic(t, `{"role":"user","content":`+tc.content+`}`)
+			require.Len(t, d.Call.Items, 1)
+			require.Len(t, d.Call.Items[0].Content, 1)
+			require.Equal(t, tc.want, d.Call.Items[0].Content[0].Text)
+		})
+	}
+}
+
 func TestOrderedAnthropic_UnavailableCorrelationIsExplicitAndNarrow(t *testing.T) {
 	for _, messages := range []string{
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"past","content":null}]}`,

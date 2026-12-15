@@ -310,6 +310,61 @@ func TestGenerationExecutor_MissingExecutorReleasesLease(t *testing.T) {
 	}
 }
 
+// readyPinStream adds the buffered-readiness peek to holdStream.
+type readyPinStream struct {
+	holdStream
+	ready bool
+}
+
+func (s *readyPinStream) EventReady(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ready && s.pos < len(s.events)
+}
+
+// Claim: the generation-pinned stream the frontends actually receive
+// forwards the executor's readiness peek, so pump batching can fire in
+// production composition.
+// Mutant: pinnedEventStream hides EventReady (frontend peek always false
+// behind GenerationExecutor) or consumes an event while peeking -> FAIL.
+func TestGenerationExecutor_PinnedStreamForwardsEventReady(t *testing.T) {
+	t.Parallel()
+	m := runtimehost.NewManager(4, nil)
+	inner := &readyPinStream{holdStream: holdStream{events: []aipapi.Event{
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "x"},
+		{Kind: aipapi.EventResponseFinished},
+	}}, ready: true}
+	publishExecGen(t, m, "g-ready", &recordingExec{id: "ready", stream: inner})
+	facade := runtimehost.NewGenerationExecutor(m)
+	ctx := context.Background()
+	stream, err := facade.Execute(ctx, &aipapi.Call{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	peeker, ok := stream.(interface{ EventReady(context.Context) bool })
+	if !ok {
+		t.Fatal("pinned stream must implement the readiness peek")
+	}
+	if !peeker.EventReady(ctx) {
+		t.Fatal("inner with buffered events must report ready through the pin")
+	}
+	if _, err := stream.Recv(ctx); err != nil {
+		t.Fatalf("first recv after peek: %v", err)
+	}
+	if !peeker.EventReady(ctx) {
+		t.Fatal("peek must not consume the next buffered event")
+	}
+	inner.ready = false
+	if peeker.EventReady(ctx) {
+		t.Fatal("inner without buffered events must not report ready through the pin")
+	}
+}
+
 func TestGenerationExecutor_AcquireFailure(t *testing.T) {
 	t.Parallel()
 	m := runtimehost.NewManager(2, nil)

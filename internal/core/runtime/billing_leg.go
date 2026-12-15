@@ -170,7 +170,40 @@ func billingLegRecord(draft billingLegDraft) usageevidence.CallLegUsageRecord {
 		record.EconomicEvidenceVersion = usageevidence.EconomicEvidenceDispositionVersionV1
 		record.EconomicDispositions = economicDispositions
 	}
+	legUsage := usageevidence.DeriveLegUsage(ledgerLegUsageInput(draft, evidence, observations))
+	record.LegUsage = &legUsage
+	// Freeze the finalization surfaced classification (committed output or
+	// normal finish, thinker-excluded by the attempt-session caller) as the
+	// explicit customer-charge carrier so charging consumers never
+	// re-derive the decision from Surfaced/Outcome heuristics.
+	customerCharge := draft.surfaced == usageevidence.SurfacedYes
+	record.CustomerChargeApplies = &customerCharge
 	return record
+}
+
+// ledgerLegUsageInput assembles the disjoint-derivation facts for one leg:
+// the chosen V1 counters, the exclusion flags declared by the event that
+// supplied them, and the assembled terminal observations. The assembled
+// slice already contains the canonicalised local boundary observations
+// appended above, so they are not concatenated a second time.
+func ledgerLegUsageInput(draft billingLegDraft, evidence usageevidence.FinalBillingEvidence, observations []metering.Observation) usageevidence.LegUsageInput {
+	flagEvent := draft.stream
+	if draft.finalize.UsagePresence.Any() {
+		flagEvent = draft.finalize
+	} else if !draft.stream.UsagePresence.Any() {
+		for _, captured := range draft.evidenceEvents {
+			if captured.event.UsagePresence.Any() {
+				flagEvent = captured.event
+				break
+			}
+		}
+	}
+	return usageevidence.LegUsageInput{
+		Evidence:          evidence,
+		ExcludeCacheRead:  flagEvent.Accounting.InputTokensExcludeCacheRead,
+		ExcludeCacheWrite: flagEvent.Accounting.InputTokensExcludeCacheWrite,
+		Observations:      observations,
+	}
 }
 
 // appendCanonicalObservations retains each source's provenance plane. It
@@ -772,6 +805,14 @@ func (e *Executor) appendIndependentTerminalLegWithObservations(ctx context.Cont
 			leg.EvidenceConflicts = appendBoundedEvidenceConflicts(nil, localConflicts)
 		}
 	}
+	legUsage := usageevidence.DeriveLegUsage(usageevidence.LegUsageInput{Evidence: leg.Evidence, Observations: leg.Observations})
+	leg.LegUsage = &legUsage
+	// This fallback path records unsurfaced legs only (post-open assembly
+	// failure, never-started): nothing reached the client, so the customer
+	// charge never applies. The carrier stays explicit rather than nil so
+	// the decision is sealed with the record.
+	noCustomerCharge := false
+	leg.CustomerChargeApplies = &noCustomerCharge
 	var callID usageevidence.BillingCallID
 	if state != nil {
 		callID = state.callID

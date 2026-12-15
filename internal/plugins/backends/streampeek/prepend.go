@@ -67,6 +67,27 @@ func (e *prependFirst) Recv(ctx context.Context) (aipapi.Event, error) {
 	return e.rest.Recv(ctx)
 }
 
+// EventReady reports whether the next Recv returns without reading the
+// rest stream again: the prepended first event is already buffered, and
+// after it is sent readiness delegates to rest. The executor's committed
+// peek reaches backend streams only through this wrapper on PeekFirst
+// backends, so it must forward rather than hide the peek. Callers follow
+// the EventStream single-goroutine Recv contract (the pump goroutine
+// calls both Recv and EventReady); the peek consumes nothing.
+func (e *prependFirst) EventReady(ctx context.Context) bool {
+	if e == nil || ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	if !e.sent {
+		return true
+	}
+	if e.rest == nil {
+		return false
+	}
+	peeker, ok := e.rest.(interface{ EventReady(context.Context) bool })
+	return ok && peeker.EventReady(ctx)
+}
+
 func (e *prependFirst) Close() error {
 	if e.rest == nil {
 		return nil

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
+	"github.com/aiproxer/aiproxer/connector-support/acp/acptest"
 	"github.com/aiproxer/aiproxer/connector-support/openaicompat"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/appserver"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/catalog"
@@ -480,6 +481,7 @@ func (f *fakeStarter) Start([]string, string, []string) (acp.Process, error) { r
 type simulatorOptions struct {
 	threadID            string
 	hangAfterFirstDelta bool
+	loopTurns           bool
 }
 
 func runAgentSimulator(t *testing.T, proc *fakeProcess, opts simulatorOptions) {
@@ -501,17 +503,22 @@ func runAgentSimulator(t *testing.T, proc *fakeProcess, opts simulatorOptions) {
 		return
 	}
 	writeResponse(proc, id, map[string]any{"id": opts.threadID})
-	method, id, _, err = readRequest(proc)
-	if err != nil || method != "turn/start" {
-		return
+	for {
+		method, id, _, err = readRequest(proc)
+		if err != nil || method != "turn/start" {
+			return
+		}
+		writeNotification(proc, "item/agentMessage/delta", map[string]any{"delta": "Hello from"})
+		if opts.hangAfterFirstDelta {
+			_, _ = proc.readStdinLine()
+			return
+		}
+		writeNotification(proc, "item/agentMessage/delta", map[string]any{"delta": " Codex!"})
+		writeTerminalResponse(proc, id, "turn-fake-001")
+		if !opts.loopTurns {
+			return
+		}
 	}
-	writeNotification(proc, "item/agentMessage/delta", map[string]any{"delta": "Hello from"})
-	if opts.hangAfterFirstDelta {
-		_, _ = proc.readStdinLine()
-		return
-	}
-	writeNotification(proc, "item/agentMessage/delta", map[string]any{"delta": " Codex!"})
-	writeTerminalResponse(proc, id, "turn-fake-001")
 }
 
 //go:fix inline
@@ -633,4 +640,32 @@ func TestInventory_AppServerRefreshRediscovers(t *testing.T) {
 	if got := nativesOf(t, inst); got["gpt-9"] {
 		t.Fatalf("removed slug gpt-9 still advertised: %+v", got)
 	}
+}
+
+// loopingFakeStarter spawns a fresh fake app-server process per Start
+// whose simulator answers turn/start requests for the life of the process,
+// so a pooled process can serve repeated turns of one session. Counting
+// starts/live processes is acptest.CountingStarter's job.
+type loopingFakeStarter struct {
+	t *testing.T
+}
+
+func (s *loopingFakeStarter) Start([]string, string, []string) (acp.Process, error) {
+	proc := newFakeProcess(s.t)
+	go runAgentSimulator(s.t, proc, simulatorOptions{loopTurns: true})
+	return proc, nil
+}
+
+// TestEngine_BoundsLiveProcessesAcrossSessions pins the bounded subprocess
+// pool every CLI connector inherits from acp.BoundedPoolConfig: distinct
+// session churn must never accumulate more than 4 live agent processes,
+// while a repeated session reuses its process.
+func TestEngine_BoundsLiveProcessesAcrossSessions(t *testing.T) {
+	t.Parallel()
+	starter := &acptest.CountingStarter{Inner: &loopingFakeStarter{t: t}}
+	engine := appserver.NewWithStarter(appserver.Config{
+		ConnectorConfig: acp.ConnectorConfig{DefaultWorkspace: t.TempDir()},
+	}, starter)
+	t.Cleanup(func() { _ = engine.Close() })
+	acptest.AssertPoolBounds(t, engine, starter)
 }

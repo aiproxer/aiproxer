@@ -93,17 +93,18 @@ func (s *MemoryStore) groupSessionsLocked(common cp.CommonFilters, unsupported m
 		if ev.RecordedAt.After(g.lastActivity) {
 			g.lastActivity = ev.RecordedAt
 		}
-		if se.seq > g.maxSeq {
-			g.maxSeq = se.seq
+		seq := ev.ID.Sequence
+		if seq > g.maxSeq {
+			g.maxSeq = seq
 		}
 		if ev.Session() != nil {
-			if se.seq > g.scopeSeq {
+			if seq > g.scopeSeq {
 				g.scope = ev.Scope
-				g.scopeSeq = se.seq
+				g.scopeSeq = seq
 			}
-		} else if se.seq > g.fallbackSeq {
+		} else if seq > g.fallbackSeq {
 			g.fallbackScope = ev.Scope
-			g.fallbackSeq = se.seq
+			g.fallbackSeq = seq
 		}
 		if ev.Usage() != nil {
 			g.usage.InputTokens += ev.Usage().InputTokens
