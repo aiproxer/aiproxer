@@ -230,8 +230,9 @@ func extensionRequirementFromContentPart(e *ExtensionContentPart) ExtensionRequi
 
 // DeriveProtocolRequirements derives complete protocol requirements from call shape.
 func DeriveProtocolRequirements(c Call) ProtocolRequirements {
+	items := NormalizedItems(c)
 	req := ProtocolRequirements{
-		Capabilities: RequiredCapabilities(c),
+		Capabilities: requiredCapabilities(c, items),
 	}
 	addReasoningDialect := func(d ReasoningDialect) {
 		if d == "" {
@@ -282,7 +283,7 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 		})
 	}
 
-	for _, item := range NormalizedItems(c) {
+	for _, item := range items {
 		switch item.Kind {
 		case ItemKindItemReference:
 			req.Capabilities = append(req.Capabilities, CapabilityItemReferences)

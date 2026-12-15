@@ -168,7 +168,26 @@ func (c Call) validate(forAssembly bool) error {
 		if err := validateMessageEnvelopes(c.Items); err != nil {
 			return err
 		}
-		allItemIDs := make(map[string]int, len(c.Items))
+		// Right-size the ID maps below: allItemIDs is written only for
+		// ID-bearing items and seenCallIDs only for tool calls, so a
+		// len(Items) hint over-allocates buckets on message-heavy
+		// histories (and allocates entirely when neither occurs).
+		// The counting pre-pass cannot error, so validation error
+		// precedence is unchanged; a nil map is safe here because
+		// every write is guarded by the same condition counted.
+		var idCount, callCount int
+		for _, item := range c.Items {
+			if item.ID != "" {
+				idCount++
+			}
+			if item.Kind == ItemKindToolCall {
+				callCount++
+			}
+		}
+		var allItemIDs map[string]int
+		if idCount > 0 {
+			allItemIDs = make(map[string]int, idCount)
+		}
 		for i, item := range c.Items {
 			if item.ID != "" {
 				if _, exists := allItemIDs[item.ID]; exists {
@@ -178,7 +197,10 @@ func (c Call) validate(forAssembly bool) error {
 			}
 		}
 
-		seenCallIDs := make(map[string]int, len(c.Items))
+		var seenCallIDs map[string]int
+		if callCount > 0 {
+			seenCallIDs = make(map[string]int, callCount)
+		}
 
 		for i, item := range c.Items {
 			path := itemField(i)

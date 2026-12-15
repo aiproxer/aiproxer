@@ -18,7 +18,7 @@ import (
 // rather than the empty-session first turn.
 func seededSessionStore(b *testing.B, rows int, transcript bool) (app.Store, domain.SessionID) {
 	b.Helper()
-	st := memory.New(memory.Options{})
+	st := memory.New(benchRetentionOptions)
 	sid := domain.SessionID("bench-seeded")
 	fp := domain.TokenFingerprint{}
 	fp[7] = 0x33

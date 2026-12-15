@@ -1,6 +1,9 @@
 package aipapi
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 // NormalizedItems returns the item trajectory for c: c.Instructions
 // projected first, followed by c.Items.
@@ -33,14 +36,20 @@ func normalizedItems(c Call, max int) []Item {
 	}
 
 	capped := max > 0
-	var items []Item
+	capHint := len(c.Instructions) + len(c.Items)
+	if capped && max < capHint {
+		capHint = max
+	}
+	items := make([]Item, 0, capHint)
 	for i, msg := range c.Instructions {
 		if capped && len(items) == max {
 			return items
 		}
+		var idBuf [20]byte
+		id := strconv.AppendInt(append(idBuf[:0], "inst-"...), int64(i), 10)
 		item := Item{
 			Kind:   ItemKindMessage,
-			ID:     fmt.Sprintf("inst-%d", i),
+			ID:     string(id),
 			Status: ItemStatusCompleted,
 			Role:   msg.Role,
 		}

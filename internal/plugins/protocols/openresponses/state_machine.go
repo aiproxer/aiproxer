@@ -542,8 +542,8 @@ func (sm *StateMachine) startMessageItem(events *[]StreamEvent) error {
 	*events = append(*events, StreamEvent{
 		Type:           "response.output_item.added",
 		SequenceNumber: sm.nextSeq(),
-		OutputIndex:    new(sm.activeItemIdx),
-		Item:           &wItem,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		Item: &wItem,
 	})
 	if err := sm.appendResponseCreated(events); err != nil {
 		return err
@@ -559,14 +559,13 @@ func (sm *StateMachine) startMessageItem(events *[]StreamEvent) error {
 	}
 
 	wPart := encodeContentPart(*sm.activeContentPart, aipapi.RoleAssistant)
-	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 	*events = append(*events, StreamEvent{
 		Type:           "response.content_part.added",
 		SequenceNumber: sm.nextSeq(),
 		ItemID:         sm.activeItem.ID,
-		OutputIndex:    outputIndex,
-		ContentIndex:   contentIndex,
-		Part:           &wPart,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		ContentIndex: sm.activeContentIdx, ContentIndexSet: true,
+		Part: &wPart,
 	})
 	return nil
 }
@@ -581,25 +580,23 @@ func (sm *StateMachine) closeActiveContentPart(events *[]StreamEvent) error {
 	sm.activeContentPart = &sm.activeItem.Content[sm.activeContentIdx]
 	wPart := encodeContentPart(*sm.activeContentPart, sm.activeItem.Role)
 	if sm.activeContentPart.Kind == aipapi.ContentPartText {
-		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 		*events = append(*events, StreamEvent{
 			Type:           "response.output_text.done",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    outputIndex,
-			ContentIndex:   contentIndex,
-			Text:           sm.activeContentPart.Text,
+			OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+			ContentIndex: sm.activeContentIdx, ContentIndexSet: true,
+			Text: sm.activeContentPart.Text,
 		})
 	}
 
-	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 	*events = append(*events, StreamEvent{
 		Type:           "response.content_part.done",
 		SequenceNumber: sm.nextSeq(),
 		ItemID:         sm.activeItem.ID,
-		OutputIndex:    outputIndex,
-		ContentIndex:   contentIndex,
-		Part:           &wPart,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		ContentIndex: sm.activeContentIdx, ContentIndexSet: true,
+		Part: &wPart,
 	})
 
 	sm.activeContentPart = nil
@@ -634,14 +631,13 @@ func (sm *StateMachine) closeActiveItem(events *[]StreamEvent) error {
 		}
 	}
 	if sm.activeItem.Kind == aipapi.ItemKindReasoning && sm.activeItem.Reasoning != nil && sm.activeItem.Reasoning.Reasoning != nil {
-		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.done",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    outputIndex,
-			ContentIndex:   contentIndex,
-			Text:           sm.activeItem.Reasoning.Reasoning.Text,
+			OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+			ContentIndex: 0, ContentIndexSet: true,
+			Text: sm.activeItem.Reasoning.Reasoning.Text,
 		})
 	}
 
@@ -652,8 +648,8 @@ func (sm *StateMachine) closeActiveItem(events *[]StreamEvent) error {
 	*events = append(*events, StreamEvent{
 		Type:           "response.output_item.done",
 		SequenceNumber: sm.nextSeq(),
-		OutputIndex:    new(sm.activeItemIdx),
-		Item:           &wItem,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		Item: &wItem,
 	})
 
 	sm.activeItem = nil
@@ -679,8 +675,8 @@ func (sm *StateMachine) closeToolCallAt(idx int, events *[]StreamEvent) error {
 		return err
 	}
 	*events = append(*events,
-		StreamEvent{Type: "response.function_call_arguments.done", SequenceNumber: sm.nextSeq(), ItemID: item.ID, OutputIndex: new(idx), CallID: callID, Arguments: string(item.ToolCall.Arguments)},
-		StreamEvent{Type: "response.output_item.done", SequenceNumber: sm.nextSeq(), OutputIndex: new(idx), Item: &wItem})
+		StreamEvent{Type: "response.function_call_arguments.done", SequenceNumber: sm.nextSeq(), ItemID: item.ID, OutputIndex: idx, OutputIndexSet: true, CallID: callID, Arguments: string(item.ToolCall.Arguments)},
+		StreamEvent{Type: "response.output_item.done", SequenceNumber: sm.nextSeq(), OutputIndex: idx, OutputIndexSet: true, Item: &wItem})
 	sm.touchToolCall(callID)
 	delete(sm.activeToolCalls, callID)
 
@@ -743,20 +739,6 @@ func ConservativeLegacyNormalize(envelope EnvelopeMetadata, options aipapi.Gener
 //go:fix inline
 func intPtr(i int) *int {
 	return new(i)
-}
-
-type streamIndexPair struct {
-	output  int
-	content int
-}
-
-// outputContentIndexPtrs returns pointers to both indexes from a single
-// allocation, so an event carrying output_index and content_index pays one
-// allocation instead of two. The marshaled values are identical to two
-// separate int pointers.
-func outputContentIndexPtrs(output, content int) (*int, *int) {
-	pair := &streamIndexPair{output: output, content: content}
-	return &pair.output, &pair.content
 }
 
 func cloneItems(items []aipapi.Item) []aipapi.Item {

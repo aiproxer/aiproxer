@@ -2,7 +2,6 @@ package aipapi
 
 import (
 	"bytes"
-	"errors"
 	"slices"
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
@@ -12,36 +11,88 @@ import (
 // standard encoder path for inline calls and only materializes payloads when
 // the call contains spill-backed parts.
 func MarshalCallJSON(c *Call) ([]byte, error) {
-	data, err := jsoncodec.Marshal(c)
-	if !errors.Is(err, ErrUnmaterializedContentBlob) {
-		return data, err
+	if c == nil || !HasContentBlobs(*c) {
+		return jsoncodec.Marshal(c)
 	}
 
-	// Copy only the containers holding blob fields. The remaining fields
-	// are read-only and keep their original JSON presence.
+	// Every non-nil ContentBlob is encoder-visible and its MarshalJSON
+	// always fails with ErrUnmaterializedContentBlob, so the previous
+	// encode-first flow's initial marshal was guaranteed-wasted work
+	// proportional to everything before the first blob. Materialize
+	// directly; encode errors in blob-free fields still surface from
+	// the final marshal below.
+	//
+	// Copy only the containers holding blob fields: materializeBlobs
+	// writes exclusively at non-nil blob slots (WalkBlobSlots), so
+	// blob-free containers shared with the caller's original are
+	// never written, and the original is never mutated.
 	inline := *c
 	inline.Instructions = cloneBlobMessageParts(c.Instructions)
-	inline.Items = slices.Clone(c.Items)
-	for i, item := range c.Items {
-		inline.Items[i].Content = slices.Clone(item.Content)
-		if item.ToolResult != nil {
-			result := *item.ToolResult
-			result.Parts = slices.Clone(result.Parts)
-			inline.Items[i].ToolResult = &result
-		}
-	}
+	inline.Items = cloneBlobItems(c.Items)
 	if err := inline.materializeBlobs(); err != nil {
 		return nil, err
 	}
 	return jsoncodec.Marshal(&inline)
 }
 
-func cloneBlobMessageParts(messages []Message) []Message {
-	out := slices.Clone(messages)
-	for i, m := range messages {
-		out[i].Parts = slices.Clone(m.Parts)
+func cloneBlobItems(items []Item) []Item {
+	needsClone := false
+	for i := range items {
+		if hasContentPartBlob(items[i].Content) || toolResultHasBlob(items[i].ToolResult) {
+			needsClone = true
+			break
+		}
+	}
+	if !needsClone {
+		return items
+	}
+	out := slices.Clone(items)
+	for i, item := range items {
+		if hasContentPartBlob(item.Content) {
+			out[i].Content = slices.Clone(item.Content)
+		}
+		if toolResultHasBlob(item.ToolResult) {
+			result := *item.ToolResult
+			if hasContentPartBlob(result.Parts) {
+				result.Parts = slices.Clone(result.Parts)
+			}
+			out[i].ToolResult = &result
+		}
 	}
 	return out
+}
+
+func toolResultHasBlob(tr *ToolResultItem) bool {
+	return tr != nil && (tr.OutputBlob != nil || tr.CustomOutputBlob != nil || hasContentPartBlob(tr.Parts))
+}
+
+func cloneBlobMessageParts(messages []Message) []Message {
+	needsClone := false
+	for i := range messages {
+		if hasPartBlob(messages[i].Parts) {
+			needsClone = true
+			break
+		}
+	}
+	if !needsClone {
+		return messages
+	}
+	out := slices.Clone(messages)
+	for i, m := range messages {
+		if hasPartBlob(m.Parts) {
+			out[i].Parts = slices.Clone(m.Parts)
+		}
+	}
+	return out
+}
+
+func hasPartBlob(parts []Part) bool {
+	for i := range parts {
+		if parts[i].TextBlob != nil || parts[i].ContentBlob != nil {
+			return true
+		}
+	}
+	return false
 }
 
 type blobPayloadJSON[T string | jsoncodec.RawMessage] struct {

@@ -16,13 +16,16 @@ import (
 // absent sequence number from an explicit 0 while all other fields stay
 // promoted from the production wire type. The error event carries its details
 // as top-level code/param/message fields in addition to the optional nested
-// error object, so both shapes are captured here.
+// error object, so both shapes are captured here. The embedding is assembled
+// by decodeRemoteStreamEvent, never JSON-decoded as one struct: the embedded
+// StreamEvent's custom UnmarshalJSON would claim the whole body and starve
+// the shadow fields (sequence validation and error details silently lost).
 type remoteStreamEvent struct {
 	proto.StreamEvent
-	SequenceNumber *int   `json:"sequence_number"`
-	Code           string `json:"code"`
-	Param          string `json:"param"`
-	Message        string `json:"message"`
+	SequenceNumber *int
+	Code           string
+	Param          string
+	Message        string
 }
 
 // decodeRemoteStreamEvent decodes one non-[DONE] SSE record and enforces
@@ -34,9 +37,25 @@ func decodeRemoteStreamEvent(id string, rec sseRecord) (*remoteStreamEvent, erro
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%s: %w: SSE event %q carries no data payload", id, ErrMalformedResponse, rec.eventType)
 	}
-	var ev remoteStreamEvent
-	if err := jsoncodec.Unmarshal(data, &ev); err != nil {
+	var wire proto.StreamEvent
+	if err := jsoncodec.Unmarshal(data, &wire); err != nil {
 		return nil, fmt.Errorf("%s: %w: malformed SSE event body: %v", id, ErrMalformedResponse, err)
+	}
+	var shadow struct {
+		SequenceNumber *int   `json:"sequence_number"`
+		Code           string `json:"code"`
+		Param          string `json:"param"`
+		Message        string `json:"message"`
+	}
+	if err := jsoncodec.Unmarshal(data, &shadow); err != nil {
+		return nil, fmt.Errorf("%s: %w: malformed SSE event body: %v", id, ErrMalformedResponse, err)
+	}
+	ev := remoteStreamEvent{
+		StreamEvent:    wire,
+		SequenceNumber: shadow.SequenceNumber,
+		Code:           shadow.Code,
+		Param:          shadow.Param,
+		Message:        shadow.Message,
 	}
 	if strings.TrimSpace(ev.Type) == "" {
 		return nil, fmt.Errorf("%s: %w: SSE event body is missing the type discriminator", id, ErrMalformedResponse)

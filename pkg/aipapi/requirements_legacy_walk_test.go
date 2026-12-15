@@ -206,6 +206,22 @@ func dialectsOf(reqs []aipapi.DialectRequirement) []string {
 	return out
 }
 
+// BenchmarkDeriveProtocolRequirementsWithInstructions measures derivation
+// when legacy Instructions must be projected into items first.
+func BenchmarkDeriveProtocolRequirementsWithInstructions(b *testing.B) {
+	call := itemHistoryCall(100, 4, 1)
+	for range 20 {
+		call.Instructions = append(call.Instructions, aipapi.Message{
+			Role:  aipapi.RoleSystem,
+			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "system instruction payload"}},
+		})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = aipapi.DeriveProtocolRequirements(call)
+	}
+}
+
 // BenchmarkDeriveProtocolRequirementsItemHistory measures attempt-admission derivation
 // on an item-authority call.
 func BenchmarkDeriveProtocolRequirementsItemHistory(b *testing.B) {

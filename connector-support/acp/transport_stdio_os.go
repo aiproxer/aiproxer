@@ -86,12 +86,14 @@ func (OSProcessStarter) Start(cmdArgs []string, cwd string, env []string) (Proce
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
+		closeChildPipeEnds(cmd)
 		return nil, fmt.Errorf("acp: stdout pipe: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
+		closeChildPipeEnds(cmd)
 		return nil, fmt.Errorf("acp: stderr pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
@@ -101,6 +103,22 @@ func (OSProcessStarter) Start(cmdArgs []string, cwd string, env []string) (Proce
 		return nil, fmt.Errorf("acp: start process: %w", err)
 	}
 	return &osProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+}
+
+// closeChildPipeEnds closes the child ends of pipes created on cmd.
+// os/exec closes them inside Start; a pipe-creation failure never reaches
+// Start, so the caller must release them deterministically instead of
+// relying on GC finalization of the underlying files.
+func closeChildPipeEnds(cmd *exec.Cmd) {
+	if closer, ok := cmd.Stdin.(io.Closer); ok {
+		_ = closer.Close()
+	}
+	if closer, ok := cmd.Stdout.(io.Closer); ok {
+		_ = closer.Close()
+	}
+	if closer, ok := cmd.Stderr.(io.Closer); ok {
+		_ = closer.Close()
+	}
 }
 
 func (p *osProcess) PID() int              { return p.cmd.Process.Pid }

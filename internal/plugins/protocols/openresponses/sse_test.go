@@ -244,15 +244,12 @@ func TestSSE_WriteEventMatchesFormatSSEEvent(t *testing.T) {
 // direct-render fast path (and its fallbacks) byte-identical to the
 // struct-encoder reference across the delta envelope's edges.
 func TestSSE_WriteEventTextDeltaFastPathMatchesFormatSSEEvent(t *testing.T) {
-	zero := 0
-	one := 1
-	two := 2
 	evts := []StreamEvent{
 		{Type: "response.output_text.delta", SequenceNumber: 0},
 		{Type: "response.output_text.delta", SequenceNumber: 9, ItemID: "msg_1"},
 		{Type: "response.output_text.delta", SequenceNumber: 10, Delta: "only delta"},
-		{Type: "response.output_text.delta", SequenceNumber: 11, OutputIndex: &zero, ContentIndex: &zero, ItemID: "msg_1", Delta: "indexed"},
-		{Type: "response.output_text.delta", SequenceNumber: 12, OutputIndex: &two, ContentIndex: &one, ItemID: "msg\"<x>", Delta: "nl\n cr\r tab\t quote\" backslash\\ <tag> & \x7f"},
+		{Type: "response.output_text.delta", SequenceNumber: 11, OutputIndex: 0, OutputIndexSet: true, ContentIndex: 0, ContentIndexSet: true, ItemID: "msg_1", Delta: "indexed"},
+		{Type: "response.output_text.delta", SequenceNumber: 12, OutputIndex: 2, OutputIndexSet: true, ContentIndex: 1, ContentIndexSet: true, ItemID: "msg\"<x>", Delta: "nl\n cr\r tab\t quote\" backslash\\ <tag> & \x7f"},
 		{Type: "response.output_text.delta", SequenceNumber: 13, ItemID: "msg_ü", Delta: "ünïcode \u2029 tail"},
 		// Invalid UTF-8 must take the encoder fallback and still match.
 		{Type: "response.output_text.delta", SequenceNumber: 14, ItemID: "msg_1", Delta: "bad \xff\xfe bytes"},

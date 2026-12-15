@@ -29,6 +29,18 @@ jobs:
           go-version: '1.26.12'
           cache: false
 
+      # Lanes build with cold caches in scratch; the stock image's
+      # preinstalled toolchains (Android SDK, .NET, Haskell) leave little
+      # free disk, and lanes die mid-build when it fills. Remove the
+      # largest unused ones; Go itself (setup-go) is untouched.
+      - name: Free runner disk space (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h "$RUNNER_TEMP" "$GITHUB_WORKSPACE" || true
+          df -T -h "$RUNNER_TEMP" || true
+
       - name: Fetch and verify trusted Enterprise main privately
         shell: bash
         env:
