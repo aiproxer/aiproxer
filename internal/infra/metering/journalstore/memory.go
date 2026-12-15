@@ -2,6 +2,7 @@ package journalstore
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"sort"
@@ -13,7 +14,16 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
+
+// defaultMaxRetainedFacts bounds the retained window of the memory journal.
+// 10_000 matches the sibling bounded in-memory defaults: continuation
+// DefaultStorageLimits.MaxRecords and controlplane
+// DefaultMeteringDrainMaxFacts. Facts are deep-cloned on append, so an
+// unbounded journal retained one full copy per metering checkpoint for the
+// life of the process.
+const defaultMaxRetainedFacts = 10_000
 
 // MemoryConfig configures an in-memory metering journal.
 type MemoryConfig struct {
@@ -21,6 +31,22 @@ type MemoryConfig struct {
 	DefaultPageSize int
 	MaxPageSize     int
 	Now             func() time.Time
+	// MaxRetainedFacts caps the facts retained in memory. When an append
+	// would exceed the cap, the oldest prefix is dropped down to half the
+	// cap in one compaction, so the guaranteed retained window is
+	// max(1, MaxRetainedFacts/2) facts, rebuilding toward the full cap
+	// before the next compaction. Zero (or negative) selects
+	// defaultMaxRetainedFacts. Evicted facts leave every index: List no
+	// longer returns them, a replay of an evicted fact is stored as new,
+	// and a correction superseding an evicted fact fails with
+	// ErrSupersessionTarget. Deployments that must keep full history use
+	// DurableStore.
+	MaxRetainedFacts int
+	// OnEvict, when non-nil, is called synchronously after an append that
+	// evicted facts, without the store lock held, with the number of facts
+	// that compaction dropped. It must be cheap and non-blocking; it may
+	// call back into the store.
+	OnEvict func(evicted int)
 }
 
 // MemoryStore is a concurrent in-memory metering journal.
@@ -73,6 +99,11 @@ func NewMemoryStore(cfg MemoryConfig) (*MemoryStore, error) {
 	if maxPageSize < def {
 		return nil, fmt.Errorf("metering/journalstore: max page size %d < default %d", maxPageSize, def)
 	}
+	maxRetainedFacts := cfg.MaxRetainedFacts
+	if maxRetainedFacts <= 0 {
+		maxRetainedFacts = defaultMaxRetainedFacts
+	}
+	cfg.MaxRetainedFacts = maxRetainedFacts
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
@@ -116,8 +147,47 @@ func (s *MemoryStore) Append(ctx context.Context, fact metering.Fact) error {
 	key := cloned.SourceEventKey()
 	lookupKeys := cloned.SourceEventLookupKeys()
 
+	evicted, err := s.appendValidated(key, lookupKeys, cloned)
+	if err != nil {
+		return err
+	}
+	s.notifyEvict(evicted)
+	return nil
+}
+
+// appendValidated checks idempotency and supersession, then stores one owned
+// fact under s.mu. It returns how many facts compaction evicted; callers notify
+// OnEvict after this returns so the hook runs without the lock held.
+func (s *MemoryStore) appendValidated(key string, lookupKeys []string, cloned metering.Fact) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// Resolve the existing row in the established precedence order: the
+	// earliest matching source key wins, and the identity index is consulted
+	// only when no source key matches. A stored row is not always reachable
+	// through the incoming fact's own source keys: legacy/preload rows are
+	// seeded under an explicit key. The identity index keeps those rows
+	// reachable without rescanning the whole journal, so appending stays
+	// constant-time as the journal grows. It holds the earliest row for each
+	// identity, which is the row the former scan returned first.
+	existingIdx, hasExisting := 0, false
+	for _, candidate := range lookupKeys {
+		if idx, ok := s.bySource[candidate]; ok {
+			existingIdx, hasExisting = idx, true
+			break
+		}
+	}
+	if !hasExisting {
+		existingIdx, hasExisting = s.byIdentity[identityOf(cloned)]
+	}
+	// An exact replay of a retained fact is a no-op even when a fact it
+	// supersedes was evicted: the replay was validated when first stored,
+	// and its target leaving the retained window must not turn a retry
+	// into ErrSupersessionTarget. Non-replays keep the established
+	// precedence below: supersession validation before collision.
+	if hasExisting && metering.SameFactReplay(s.facts[existingIdx].fact, cloned) {
+		return 0, nil
+	}
 
 	// Only corrections and replacements reference earlier identities, and the
 	// durable store short-circuits the same way
@@ -137,29 +207,15 @@ func (s *MemoryStore) Append(ctx context.Context, fact metering.Fact) error {
 			return s.facts[idx].fact, true
 		}
 		if err := validateSupersessionGraph(cloned, lookup, s.supersessionEdges); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
-	for _, candidate := range lookupKeys {
-		idx, ok := s.bySource[candidate]
-		if !ok {
-			continue
-		}
-		return s.replayOrCollision(idx, cloned)
-	}
-	// A stored row is not always reachable through the incoming fact's own
-	// source keys: legacy/preload rows are seeded under an explicit key. The
-	// identity index keeps those rows reachable without rescanning the whole
-	// journal, so appending stays constant-time as the journal grows. It holds
-	// the earliest row for each identity, which is the row the former scan
-	// returned first.
-	if idx, ok := s.byIdentity[identityOf(cloned)]; ok {
-		return s.replayOrCollision(idx, cloned)
+	if hasExisting {
+		return 0, s.replayOrCollision(existingIdx, cloned)
 	}
 
-	s.appendStored(key, cloned)
-	return nil
+	return s.appendStored(key, cloned), nil
 }
 
 // replayOrCollision applies the idempotency rule to one stored row: a
@@ -174,24 +230,36 @@ func (s *MemoryStore) replayOrCollision(idx int, cloned metering.Fact) error {
 		ErrIdentityCollision, cloned.StreamID, cloned.FactID, existing.Sequence, cloned.Sequence)
 }
 
-// appendStored records one owned fact and maintains the indexes it feeds:
-// source key, trimmed identity, trimmed FactID, and the supersession edges the
-// row contributes. Every index keeps the first row stored for a key, which is
-// the row a journal-wide scan would have returned first.
-func (s *MemoryStore) appendStored(source string, fact metering.Fact) {
+// appendStored records one owned fact and returns how many facts the
+// append evicted (0 when none; see evictOldestLocked). Caller holds s.mu.
+func (s *MemoryStore) appendStored(source string, fact metering.Fact) int {
 	s.seq++
-	idx := len(s.facts)
-	s.bySource[source] = idx
-	identity := identityOf(fact)
+	row := storedFact{seq: s.seq, source: source, fact: fact}
+	s.facts = append(s.facts, row)
+	if len(s.facts) > s.cfg.MaxRetainedFacts {
+		return s.evictOldestLocked()
+	}
+	s.indexRowLocked(len(s.facts)-1, row)
+	return 0
+}
+
+// indexRowLocked maintains every index for one stored row: source key
+// (last row wins), trimmed identity and trimmed FactID (first row wins),
+// and the supersession edges the row contributes. Every index keeps the
+// first row stored for a key, which is the row a journal-wide scan would
+// have returned first. Caller holds s.mu.
+func (s *MemoryStore) indexRowLocked(idx int, row storedFact) {
+	s.bySource[row.source] = idx
+	identity := identityOf(row.fact)
 	if _, ok := s.byIdentity[identity]; !ok {
 		s.byIdentity[identity] = idx
 	}
-	factID := strings.TrimSpace(fact.FactID)
+	factID := strings.TrimSpace(row.fact.FactID)
 	if _, ok := s.byFactID[factID]; !ok {
 		s.byFactID[factID] = idx
 	}
-	if fact.Kind.RequiresSupersedes() {
-		for _, raw := range fact.Supersedes {
+	if row.fact.Kind.RequiresSupersedes() {
+		for _, raw := range row.fact.Supersedes {
 			id := strings.TrimSpace(raw)
 			if id == "" {
 				continue
@@ -199,7 +267,41 @@ func (s *MemoryStore) appendStored(source string, fact metering.Fact) {
 			s.supersessionEdges[factID] = append(s.supersessionEdges[factID], id)
 		}
 	}
-	s.facts = append(s.facts, storedFact{seq: s.seq, source: source, fact: fact})
+}
+
+// notifyEvict reports a compaction's dropped-fact count to the configured
+// OnEvict hook. Callers invoke it without s.mu held so the hook may safely
+// call back into the store.
+func (s *MemoryStore) notifyEvict(evicted int) {
+	if evicted > 0 && s.cfg.OnEvict != nil {
+		s.cfg.OnEvict(evicted)
+	}
+}
+
+// evictOldestLocked drops the oldest facts down to half the retention cap
+// and rebuilds every index from the retained window. Indexes store slice
+// positions, so a prefix drop shifts every retained position; rebuilding
+// from the retained rows restores the first-row-per-key semantics
+// indexRowLocked maintains incrementally. Evicting half the cap at a time
+// makes the O(cap) rebuild O(1) amortized per append. Returns the number
+// of dropped facts. Caller holds s.mu.
+func (s *MemoryStore) evictOldestLocked() int {
+	keep := s.cfg.MaxRetainedFacts / 2
+	if keep < 1 {
+		keep = 1
+	}
+	evict := len(s.facts) - keep
+	copy(s.facts, s.facts[evict:])
+	clear(s.facts[keep:len(s.facts)])
+	s.facts = s.facts[:keep]
+	clear(s.bySource)
+	clear(s.byIdentity)
+	clear(s.byFactID)
+	clear(s.supersessionEdges)
+	for idx, row := range s.facts {
+		s.indexRowLocked(idx, row)
+	}
+	return evict
 }
 
 // identityOf is the exact identity comparison the collision check uses:
@@ -218,16 +320,29 @@ func (s *MemoryStore) SeedSourceKeyForTest(key string, fact metering.Fact) error
 		return fmt.Errorf("metering/journalstore: seed source key is required")
 	}
 	cloned := cloneFact(fact)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.bySource[key]; ok {
-		return fmt.Errorf("metering/journalstore: seed source key already present")
+	evicted, err := s.seedSourceKey(key, cloned)
+	if err != nil {
+		return err
 	}
-	s.appendStored(key, cloned)
+	s.notifyEvict(evicted)
 	return nil
 }
 
-// List returns a bounded page of facts matching the query.
+// seedSourceKey stores one seeded row under s.mu and returns how many facts
+// compaction evicted; the caller notifies OnEvict after the lock is released.
+func (s *MemoryStore) seedSourceKey(key string, cloned metering.Fact) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.bySource[key]; ok {
+		return 0, fmt.Errorf("metering/journalstore: seed source key already present")
+	}
+	return s.appendStored(key, cloned), nil
+}
+
+// List returns a bounded page of facts matching the query. The returned
+// cursor is a keyset cursor over (stream, sequence, store seq): a page
+// fetched with a cursor resumes after its row even if eviction compacted
+// the journal meanwhile. Rows evicted before being returned are absent.
 func (s *MemoryStore) List(ctx context.Context, q metering.Query) (metering.Page, error) {
 	if err := ctx.Err(); err != nil {
 		return metering.Page{}, err
@@ -243,43 +358,98 @@ func (s *MemoryStore) List(ctx context.Context, q metering.Query) (metering.Page
 	if limit > s.maxPageSize {
 		limit = s.maxPageSize
 	}
-	offset := 0
+	var cursor *memoryListCursor
 	if cur := strings.TrimSpace(q.Cursor); cur != "" {
-		n, err := strconv.Atoi(cur)
-		if err != nil || n < 0 {
-			return metering.Page{}, fmt.Errorf("metering/journalstore: invalid cursor")
+		c, err := decodeMemoryListCursor(cur)
+		if err != nil {
+			return metering.Page{}, err
 		}
-		offset = n
+		cursor = &c
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	matched := make([]metering.Fact, 0)
-	for _, row := range s.facts {
-		if !metering.FactMatchesQuery(row.fact, q) {
-			continue
+	matched := make([]int, 0)
+	for i, row := range s.facts {
+		if metering.FactMatchesQuery(row.fact, q) {
+			matched = append(matched, i)
 		}
-		matched = append(matched, cloneFact(row.fact))
 	}
-	sort.SliceStable(matched, func(i, j int) bool {
-		if matched[i].StreamID != matched[j].StreamID {
-			return matched[i].StreamID < matched[j].StreamID
+	sort.Slice(matched, func(a, b int) bool {
+		ra, rb := s.facts[matched[a]], s.facts[matched[b]]
+		if ra.fact.StreamID != rb.fact.StreamID {
+			return ra.fact.StreamID < rb.fact.StreamID
 		}
-		return matched[i].Sequence < matched[j].Sequence
+		if ra.fact.Sequence != rb.fact.Sequence {
+			return ra.fact.Sequence < rb.fact.Sequence
+		}
+		return ra.seq < rb.seq
 	})
-	if offset > len(matched) {
-		offset = len(matched)
+	start := 0
+	if cursor != nil {
+		start = sort.Search(len(matched), func(k int) bool {
+			row := s.facts[matched[k]]
+			if row.fact.StreamID != cursor.StreamID {
+				return row.fact.StreamID > cursor.StreamID
+			}
+			if row.fact.Sequence != cursor.Sequence {
+				return row.fact.Sequence > cursor.Sequence
+			}
+			return row.seq > cursor.Seq
+		})
 	}
-	end := min(offset+limit, len(matched))
+	end := min(start+limit, len(matched))
+	facts := make([]metering.Fact, 0, end-start)
+	for _, idx := range matched[start:end] {
+		facts = append(facts, cloneFact(s.facts[idx].fact))
+	}
 	page := metering.Page{
-		Facts:       matched[offset:end],
+		Facts:       facts,
 		Unsupported: append([]metering.UnsupportedFilter(nil), unsupported...),
 	}
 	if end < len(matched) {
-		page.NextCursor = strconv.Itoa(end)
+		last := s.facts[matched[end-1]]
+		page.NextCursor = encodeMemoryListCursor(memoryListCursor{
+			StreamID: last.fact.StreamID,
+			Sequence: last.fact.Sequence,
+			Seq:      last.seq,
+		})
 	}
 	return page, nil
+}
+
+const memoryListCursorPrefix = "mem1."
+
+// memoryListCursor is the opaque keyset cursor for MemoryStore.List: the
+// (stream, sequence, store seq) tuple of the last returned row. Keyset
+// (rather than offset) paging keeps retained rows reachable after
+// eviction compacts s.facts.
+type memoryListCursor struct {
+	StreamID string `json:"stream_id"`
+	Sequence int64  `json:"sequence"`
+	Seq      int64  `json:"seq"`
+}
+
+func encodeMemoryListCursor(c memoryListCursor) string {
+	b, _ := jsoncodec.Marshal(c)
+	return memoryListCursorPrefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
+func decodeMemoryListCursor(raw string) (memoryListCursor, error) {
+	invalid := fmt.Errorf("metering/journalstore: invalid cursor")
+	if !strings.HasPrefix(raw, memoryListCursorPrefix) {
+		return memoryListCursor{}, invalid
+	}
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(raw, memoryListCursorPrefix))
+	if err != nil {
+		return memoryListCursor{}, invalid
+	}
+	var c memoryListCursor
+	if err := jsoncodec.Unmarshal(b, &c); err != nil || c.Seq <= 0 {
+		return memoryListCursor{}, invalid
+	}
+	return c, nil
 }
 
 // cloneFact deep-copies f field by field, reproducing the normalization the

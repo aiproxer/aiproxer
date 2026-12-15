@@ -127,6 +127,56 @@ func TestForwardExecute_ForwardsOpeningAccountingEvidenceBeforeCanonicalEvents(t
 	}
 }
 
+// Claim: when the opening-evidence forward fails on a handshake-negotiated
+// stream, ForwardExecute still closes the managed stream exactly once
+// (source: forwardActiveExecute ownership — the caller transfers the
+// managed stream and never closes it; mutant: defer registered after the
+// evidence forward returns the error with Close never called).
+func TestForwardExecute_Active_EvidenceSendFailureClosesManagedStream(t *testing.T) {
+	t.Parallel()
+
+	input := int64(41)
+	usage := backendplugin.AccountingEvidence{
+		InputTokens: &input,
+		Presence:    aipapi.UsagePresence{InputTokens: true},
+		Source:      backendplugin.AccountingSourceProviderReported,
+		Authority:   backendplugin.AccountingAuthorityAuthoritative,
+		Plane:       backendplugin.AccountingPlaneProviderBillable,
+		DedupeKey:   "compaction:turn-1",
+	}
+	ms := &evidenceManaged{evidence: []backendplugin.AccountingEvidence{usage}, events: []aipapi.Event{{Kind: aipapi.EventResponseFinished}}}
+	base := newFakeExecuteStream(context.Background(), validStartFrame(t))
+	base.neg = backendplugin.Negotiation{
+		Compatible:      true,
+		NegotiatedMinor: backendplugin.ProtocolMinorCancellationHandshake,
+		EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake, backendplugin.FeatureAccountingEvidence},
+	}
+	sendErr := errors.New("evidence send: peer gone")
+	stream := &evidenceFailSendStream{fakeExecuteStream: base, err: sendErr}
+
+	err := backendplugin.ForwardExecute(stream, func(context.Context, backendplugin.Invocation, aipapi.Call) (aipapi.ManagedEventStream, error) {
+		return ms, nil
+	})
+	if !errors.Is(err, sendErr) {
+		t.Fatalf("ForwardExecute error = %v, want evidence send error", err)
+	}
+	if got := ms.closes.Load(); got != 1 {
+		t.Fatalf("managed stream Close calls = %d, want exactly 1", got)
+	}
+}
+
+type evidenceFailSendStream struct {
+	*fakeExecuteStream
+	err error
+}
+
+func (s *evidenceFailSendStream) Send(frame backendplugin.ServerFrame) error {
+	if frame.Kind == backendplugin.ServerFrameAccountingEvidence {
+		return s.err
+	}
+	return s.fakeExecuteStream.Send(frame)
+}
+
 func TestForwardExecute_CancelsUpstreamWhenStreamContextDone(t *testing.T) {
 	t.Parallel()
 
@@ -445,6 +495,7 @@ type evidenceManaged struct {
 	evidence []backendplugin.AccountingEvidence
 	events   []aipapi.Event
 	idx      int
+	closes   atomic.Int32
 }
 
 func (m *evidenceManaged) Recv(context.Context) (aipapi.Event, error) {
@@ -462,7 +513,7 @@ func (m *evidenceManaged) DrainAccountingEvidence() []backendplugin.AccountingEv
 	return evidence
 }
 
-func (m *evidenceManaged) Close() error { return nil }
+func (m *evidenceManaged) Close() error { m.closes.Add(1); return nil }
 
 func (m *evidenceManaged) Cancel(context.Context, aipapi.CancelCause) aipapi.CancelResult {
 	return aipapi.CancelResult{Mode: aipapi.CancelModeCloseOnly}

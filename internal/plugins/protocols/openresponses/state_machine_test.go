@@ -850,11 +850,11 @@ func TestStateMachine_ReasoningEventPinnedNames(t *testing.T) {
 	if delta.ItemID == "" {
 		t.Fatalf("response.reasoning.delta missing item_id")
 	}
-	if delta.OutputIndex == nil || *delta.OutputIndex != 0 {
-		t.Fatalf("response.reasoning.delta output_index = %v, want 0", delta.OutputIndex)
+	if !delta.OutputIndexSet || delta.OutputIndex != 0 {
+		t.Fatalf("response.reasoning.delta output_index = %d (set=%t), want 0 (set)", delta.OutputIndex, delta.OutputIndexSet)
 	}
-	if delta.ContentIndex == nil || *delta.ContentIndex != 0 {
-		t.Fatalf("response.reasoning.delta content_index = %v, want 0", delta.ContentIndex)
+	if !delta.ContentIndexSet || delta.ContentIndex != 0 {
+		t.Fatalf("response.reasoning.delta content_index = %d (set=%t), want 0 (set)", delta.ContentIndex, delta.ContentIndexSet)
 	}
 	if delta.Delta != "think" {
 		t.Fatalf("response.reasoning.delta delta = %q, want think", delta.Delta)
@@ -865,11 +865,11 @@ func TestStateMachine_ReasoningEventPinnedNames(t *testing.T) {
 	if done.ItemID != delta.ItemID {
 		t.Fatalf("response.reasoning.done item_id %q != delta item_id %q", done.ItemID, delta.ItemID)
 	}
-	if done.OutputIndex == nil || *done.OutputIndex != 0 {
-		t.Fatalf("response.reasoning.done output_index = %v, want 0", done.OutputIndex)
+	if !done.OutputIndexSet || done.OutputIndex != 0 {
+		t.Fatalf("response.reasoning.done output_index = %d (set=%t), want 0 (set)", done.OutputIndex, done.OutputIndexSet)
 	}
-	if done.ContentIndex == nil || *done.ContentIndex != 0 {
-		t.Fatalf("response.reasoning.done content_index = %v, want 0", done.ContentIndex)
+	if !done.ContentIndexSet || done.ContentIndex != 0 {
+		t.Fatalf("response.reasoning.done content_index = %d (set=%t), want 0 (set)", done.ContentIndex, done.ContentIndexSet)
 	}
 	if done.Text != "think" {
 		t.Fatalf("response.reasoning.done text = %q, want think", done.Text)

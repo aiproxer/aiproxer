@@ -262,6 +262,21 @@ func (a *toolCallAssembler) popDrainError() error {
 	return err
 }
 
+// blocksTextDeltaFastRail reports whether skipping ingest for one plain
+// text delta would change observable state, mirroring ingest's control
+// flow: a failed enrollment fails the event before the kind switch, and
+// pending certified drain work (queued lifecycle events, their release
+// receipts, or a finalizer error waiting to surface once the drain
+// empties) is owed by the receive preamble before the next backend read.
+// Every other assembler state ingests a text delta state-free
+// (validateBindingEvent skips non-protected events and the kind switch's
+// default returns before any assembler map is read), so the maps'
+// contents never block the rail for a text delta. Plain read at the
+// owner's serialization boundary.
+func (a *toolCallAssembler) blocksTextDeltaFastRail() bool {
+	return a != nil && (a.initErr != nil || len(a.drain) > 0 || len(a.drainReceipts) > 0 || a.drainErr != nil)
+}
+
 // hasDrainError reports whether a finalizer error is waiting to surface once the
 // preserved lifecycle has drained. It reads the pending error without consuming
 // it, so a correction withhold can release its held output before the error

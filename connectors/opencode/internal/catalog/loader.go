@@ -153,6 +153,8 @@ func LoadModelEntries(ctx context.Context, cfg ModelLoaderConfig, fallback []Mod
 	return models, modelinventory.SourceStaticInline, warnings, nil
 }
 
+const maxModelDiscoveryResponseBytes int64 = 8 << 20
+
 func getJSON(ctx context.Context, client *http.Client, endpoint string, headers map[string]string) ([]byte, error) {
 	if ctx == nil {
 		return nil, modelinventory.ErrNilContext
@@ -179,9 +181,12 @@ func getJSON(ctx context.Context, client *http.Client, endpoint string, headers 
 			msg:    fmt.Sprintf("opencode: model discovery HTTP status %d", resp.StatusCode),
 		}
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelDiscoveryResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("opencode: model discovery read: %w", err)
+	}
+	if int64(len(body)) > maxModelDiscoveryResponseBytes {
+		return nil, fmt.Errorf("opencode: model discovery response exceeds %d bytes", maxModelDiscoveryResponseBytes)
 	}
 	if !jsoncodec.Valid(body) {
 		return nil, fmt.Errorf("opencode: model discovery decode: invalid JSON")

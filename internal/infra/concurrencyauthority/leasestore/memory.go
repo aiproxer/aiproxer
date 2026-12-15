@@ -31,6 +31,15 @@ type MemoryState struct {
 	expiry   map[leaseBucket]*expiryBucket
 	capacity map[leaseBucket]*leaseCapacityBucket
 	legacy   bool
+
+	terminals terminalFIFO
+	// blockedSets counts, per exact set key, the terminal members excluded
+	// from the retention cap while a peer is still live; blockedTerminals
+	// is their sum. Blocked members stay in terminals so they are
+	// revisited (and their set evicted whole) once the peer terminalizes
+	// or expires.
+	blockedSets      map[string]int
+	blockedTerminals int
 }
 
 // NewMemoryState returns an empty shared memory backend.
@@ -105,6 +114,7 @@ func (s *MemoryStore) Acquire(ctx context.Context, cmd app.AcquireCommand) (app.
 	defer s.state.mu.Unlock()
 
 	s.reclaimLocked(cmd.RuleID, dimKey, cmd.Now)
+	s.evictExcessTerminalLocked(cmd.Now)
 
 	if existing, ok := s.state.leases[s.key(cmd.Lease.LeaseID)]; ok {
 		if existing.IsLive(cmd.Now) {
@@ -126,6 +136,7 @@ func (s *MemoryStore) Acquire(ctx context.Context, cmd app.AcquireCommand) (app.
 		lease.State = domain.LeaseStateActive
 	}
 	s.replaceLeaseLocked(s.key(lease.LeaseID), cloneLeaseLabels(lease))
+	s.evictExcessTerminalLocked(cmd.Now)
 	return app.AcquireResult{
 		Lease:          lease,
 		RemainingSlots: cmd.Limit - live - 1,
@@ -224,7 +235,9 @@ func (s *MemoryStore) Release(ctx context.Context, cmd app.ReleaseCommand) (app.
 	}
 	lease.Release(cmd.Now)
 	s.replaceLeaseLocked(s.key(cmd.LeaseID), lease)
-	return app.ReleaseResult{Applied: true, Lease: cloneLeaseLabels(lease)}, nil
+	result := app.ReleaseResult{Applied: true, Lease: cloneLeaseLabels(lease)}
+	s.evictExcessTerminalLocked(cmd.Now)
+	return result, nil
 }
 
 // Query returns a bounded page of leases.

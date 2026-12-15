@@ -19,6 +19,8 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
+const maxUnaryResponseBytes int64 = 8 << 20
+
 // Client handles MiniMax OAuth communication and Anthropic Messages inference.
 type Client struct {
 	Config               Config
@@ -693,9 +695,12 @@ func (s *anthropicManagedSSEStream) Close() error {
 // newUnaryAnthropicStream converts a unary JSON response into a managed event stream.
 func newUnaryAnthropicStream(resp *http.Response) (*unaryAnthropicStream, error) {
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUnaryResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(body)) > maxUnaryResponseBytes {
+		return nil, fmt.Errorf("minimax-oauth: unary anthropic response exceeds %d bytes", maxUnaryResponseBytes)
 	}
 
 	var res struct {

@@ -73,7 +73,7 @@ func stackHTTPHandler(in stackHTTPInput) http.Handler {
 		h = httpProm.Middleware(h)
 	}
 	if cfg != nil && cfg.Observability.Tracing.Enabled {
-		h = tracing.HTTPMiddleware(true, h)
+		h = tracing.HTTPMiddleware(true, tracing.ServiceName(cfg), h)
 	}
 	if selfDefense := sec.SelfDefense; selfDefense.SelfDefenseEnabled() || sec.IPBlocks != nil {
 		if !selfDefense.SelfDefenseEnabled() {

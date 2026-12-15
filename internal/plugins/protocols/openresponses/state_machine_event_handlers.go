@@ -72,14 +72,13 @@ func (sm *StateMachine) handleTextDelta(ev aipapi.Event, events *[]StreamEvent) 
 	}
 	sm.journalTextBuffer(sm.activeItemIdx, builder, builderPresent)
 	builder.WriteString(ev.Delta)
-	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 	*events = append(*events, StreamEvent{
 		Type:           "response.output_text.delta",
 		SequenceNumber: sm.nextSeq(),
 		ItemID:         sm.activeItem.ID,
-		OutputIndex:    outputIndex,
-		ContentIndex:   contentIndex,
-		Delta:          ev.Delta,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		ContentIndex: sm.activeContentIdx, ContentIndexSet: true,
+		Delta: ev.Delta,
 	})
 
 	return nil
@@ -161,8 +160,8 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 		*events = append(*events, StreamEvent{
 			Type:           "response.output_item.added",
 			SequenceNumber: sm.nextSeq(),
-			OutputIndex:    new(sm.activeItemIdx),
-			Item:           &wItem,
+			OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+			Item: &wItem,
 		})
 		if err := sm.appendResponseCreated(events); err != nil {
 			return err
@@ -216,16 +215,13 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 		part.EncryptedContentPresent = ev.Reasoning.EncryptedContentPresent
 		sm.activeReasoningPartComplete = true
 		if part.Text != "" {
-			outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
-			*events = append(*events, StreamEvent{Type: "response.reasoning.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: outputIndex, ContentIndex: contentIndex, Delta: part.Text})
+			*events = append(*events, StreamEvent{Type: "response.reasoning.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: sm.activeItemIdx, OutputIndexSet: true, ContentIndex: 0, ContentIndexSet: true, Delta: part.Text})
 		}
 		if part.Signature != "" {
-			outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
-			*events = append(*events, StreamEvent{Type: "response.reasoning.signature.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: outputIndex, ContentIndex: contentIndex, Signature: part.Signature})
+			*events = append(*events, StreamEvent{Type: "response.reasoning.signature.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: sm.activeItemIdx, OutputIndexSet: true, ContentIndex: 0, ContentIndexSet: true, Signature: part.Signature})
 		}
 		if len(part.Opaque) > 0 && !skipOpaque {
-			outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
-			*events = append(*events, StreamEvent{Type: "response.reasoning.opaque.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: outputIndex, ContentIndex: contentIndex, Opaque: append([]byte(nil), part.Opaque...)})
+			*events = append(*events, StreamEvent{Type: "response.reasoning.opaque.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: sm.activeItemIdx, OutputIndexSet: true, ContentIndex: 0, ContentIndexSet: true, Opaque: append([]byte(nil), part.Opaque...)})
 		}
 	case aipapi.EventReasoningDelta:
 		if err := sm.reserveEncodedDelta(ev.Delta); err != nil {
@@ -240,36 +236,33 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 		}
 		sm.journalReasoningBuffer(sm.activeItemIdx, builder, builderPresent)
 		builder.WriteString(ev.Delta)
-		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.delta",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    outputIndex,
-			ContentIndex:   contentIndex,
-			Delta:          ev.Delta,
+			OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+			ContentIndex: 0, ContentIndexSet: true,
+			Delta: ev.Delta,
 		})
 	case aipapi.EventReasoningSignatureDelta:
 		part.Signature += ev.Signature
-		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.signature.delta",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    outputIndex,
-			ContentIndex:   contentIndex,
-			Signature:      ev.Signature,
+			OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+			ContentIndex: 0, ContentIndexSet: true,
+			Signature: ev.Signature,
 		})
 	case aipapi.EventReasoningOpaqueDelta:
 		part.Opaque = append(part.Opaque, ev.Opaque...)
-		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.opaque.delta",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    outputIndex,
-			ContentIndex:   contentIndex,
-			Opaque:         append([]byte(nil), ev.Opaque...),
+			OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+			ContentIndex: 0, ContentIndexSet: true,
+			Opaque: append([]byte(nil), ev.Opaque...),
 		})
 	}
 
@@ -331,8 +324,8 @@ func (sm *StateMachine) handleToolCallStarted(ev aipapi.Event, events *[]StreamE
 	*events = append(*events, StreamEvent{
 		Type:           "response.output_item.added",
 		SequenceNumber: sm.nextSeq(),
-		OutputIndex:    new(sm.activeItemIdx),
-		Item:           &wItem,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		Item: &wItem,
 	})
 	if err := sm.appendResponseCreated(events); err != nil {
 		return err
@@ -366,7 +359,7 @@ func (sm *StateMachine) handleToolCallArgsDelta(ev aipapi.Event, events *[]Strea
 	}
 	sm.journalToolArgBuffer(idx, builder, builderPresent)
 	builder.WriteString(ev.Delta)
-	*events = append(*events, StreamEvent{Type: "response.function_call_arguments.delta", SequenceNumber: sm.nextSeq(), ItemID: item.ID, OutputIndex: new(idx), CallID: item.ToolCall.CallID, Delta: ev.Delta})
+	*events = append(*events, StreamEvent{Type: "response.function_call_arguments.delta", SequenceNumber: sm.nextSeq(), ItemID: item.ID, OutputIndex: idx, OutputIndexSet: true, CallID: item.ToolCall.CallID, Delta: ev.Delta})
 
 	return nil
 }
@@ -432,8 +425,8 @@ func (sm *StateMachine) handleCarriedItem(ev aipapi.Event, events *[]StreamEvent
 	*events = append(*events, StreamEvent{
 		Type:           "response.output_item.added",
 		SequenceNumber: sm.nextSeq(),
-		OutputIndex:    new(sm.activeItemIdx),
-		Item:           &wItem,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		Item: &wItem,
 	})
 	if err := sm.appendResponseCreated(events); err != nil {
 		return err

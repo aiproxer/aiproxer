@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
+	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/ssestream"
@@ -22,6 +24,12 @@ type Client struct {
 	TokenProvider TokenProvider
 	HTTPClient    *http.Client
 }
+
+const (
+	maxAuthResponseBytes   = 1 << 20
+	maxModelsResponseBytes = 4 << 20
+	maxUnaryResponseBytes  = 8 << 20
+)
 
 // streamingHTTPClient returns a shallow copy of client with Timeout cleared
 // for long-lived SSE exchanges: http.Client.Timeout bounds the whole
@@ -319,7 +327,10 @@ func (c *Client) openChat(ctx context.Context, call aipapi.Call, modelID, deploy
 	}
 
 	defer func() { _ = resp.Body.Close() }()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := boundedbody.Read(resp.Body, maxUnaryResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return nil, fmt.Errorf("watsonx: chat response exceeds %d bytes", maxUnaryResponseBytes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("watsonx: read chat response: %w", err)
 	}
@@ -460,7 +471,10 @@ func (c *Client) openGeneration(ctx context.Context, call aipapi.Call, modelID, 
 	}
 
 	defer func() { _ = resp.Body.Close() }()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := boundedbody.Read(resp.Body, maxUnaryResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return nil, fmt.Errorf("watsonx: generation response exceeds %d bytes", maxUnaryResponseBytes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("watsonx: read generation response: %w", err)
 	}
@@ -559,7 +573,10 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 		}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := boundedbody.Read(resp.Body, maxModelsResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("watsonx: foundation models response exceeds %d bytes", maxModelsResponseBytes)
+	}
 	if err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("watsonx: read foundation models response: %w", err)
 	}
@@ -652,7 +669,10 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 		}
 	}
 
-	dBody, err := io.ReadAll(dResp.Body)
+	dBody, err := boundedbody.Read(dResp.Body, maxModelsResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("watsonx: deployments response exceeds %d bytes", maxModelsResponseBytes)
+	}
 	if err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("watsonx: read deployments response: %w", err)
 	}

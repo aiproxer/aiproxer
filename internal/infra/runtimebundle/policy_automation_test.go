@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -107,7 +108,7 @@ func policyManagementCall(t *testing.T, h http.Handler, method, path, body strin
 func TestPolicyAutomation_StockHostSourceReloadManualAndJoin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		failFeed := false
+		var failFeed atomic.Bool
 		transport := policyFeedTransport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == "/blocked" {
 				close(started)
@@ -115,7 +116,7 @@ func TestPolicyAutomation_StockHostSourceReloadManualAndJoin(t *testing.T) {
 				close(canceled)
 				<-release
 			}
-			if failFeed && r.URL.Path != "/blocked" {
+			if failFeed.Load() && r.URL.Path != "/blocked" {
 				return nil, errors.New("feed-private-error-canary")
 			}
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("::ffff:198.51.100.1\n203.0.113.1\n"))}, nil
@@ -173,7 +174,7 @@ func TestPolicyAutomation_StockHostSourceReloadManualAndJoin(t *testing.T) {
 		} {
 			data(tc.remote, tc.forwarded, tc.key, tc.want)
 		}
-		failFeed = true
+		failFeed.Store(true)
 		<-time.After(time.Minute)
 		synctest.Wait()
 		degraded := call(http.MethodGet, route, "", 200).Body.String()
@@ -181,7 +182,7 @@ func TestPolicyAutomation_StockHostSourceReloadManualAndJoin(t *testing.T) {
 			t.Fatalf("failed refresh hid degradation or renewed freshness: %s", degraded)
 		}
 		data("198.51.100.1:1234", "", key, 403)
-		failFeed = false
+		failFeed.Store(false)
 		// The actual data-plane router never mounts automation.
 		r := httptest.NewRequest(http.MethodGet, mgmt.PolicyAutomationPath, nil)
 		r.RemoteAddr = "198.51.100.2:1234"

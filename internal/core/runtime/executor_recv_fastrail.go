@@ -44,26 +44,38 @@ package runtime
 //     per event, here as in prepare).
 //   - usage-delta dedupe / observeAccountingUsage / noteCallerGoneLiveEvidence
 //     / emitUsage: NO-OP, each early-returns unless kind is UsageDelta.
-//   - emitTraffic (BTP and PTC legs): GATED by the traffic-noop bit plus
-//     a per-event recheck of the same bundle noop-ness emitTraffic performs
-//     before marshaling.
-//   - divertControlCall: GATED by the no-control-capture bit plus a
-//     per-event nil recheck (capture is derived at session construction; an
-//     absent capture returns instantly, a present one could classify this
-//     event, so the rail stays off). Response-part hooks and tool reactors
-//     are deliberately NOT rechecked per event: the bus slices are immutable
-//     after hooks.New (internal/core/hooks/bus.go) and the runtime snapshot
-//     is frozen for its lifetime (internal/core/extensions/snapshot.go), so
-//     their attempt-open bits cannot go stale.
+//   - emitTraffic (BTP and PTC legs): GATED by the traffic-noop bit
+//     alone (the snapshot is assigned once at pipeline construction, so
+//     the bundle's noop-ness cannot change mid-stream).
+//   - divertControlCall: GATED by the no-control-capture bit (capture is
+//     derived once at session construction and never replaced, so the
+//     attempt-open bit cannot go stale). Response-part hooks are
+//     deliberately NOT rechecked per event: the bus slices are immutable
+//     after hooks.New (internal/core/hooks/bus.go) and the runtime
+//     snapshot is frozen for its lifetime
+//     (internal/core/extensions/snapshot.go), so the attempt-open bit
+//     cannot go stale.
 //   - tool assembler ingest (finalizers, steer gate): GATED by the
-//     no-enabled-assembler bit plus a per-event recheck. The steer gate is
-//     provably nil for a text delta (toolNameCorrectionGateForEvent only
-//     builds one for EventToolCallFinished), and ingest's text-delta branch
-//     returns unheld, but an enabled finalizer set owns later tool events
-//     on this attempt, so the rail stays off for the whole attempt.
+//     assembler-owned per-event recheck
+//     (toolCallAssembler.blocksTextDeltaFastRail). For a plain text
+//     delta ingest is provably state-free: validateBindingEvent skips
+//     non-protected events, the kind switch's default returns unheld
+//     before any assembler map is read or written, and the steer gate is
+//     provably nil (toolNameCorrectionGateForEvent only builds one for
+//     EventToolCallFinished). Two assembler states still divert a text
+//     delta on the slow path and stay gated: a failed enrollment (initErr)
+//     is enabled and fails EVERY event before the kind switch, so the
+//     per-event recheck refuses; and pending certified
+//     drain work (drain events, their receipts, or a standing drain error)
+//     is delivered or surfaced by the preamble before the next backend
+//     read, so the per-event recheck refuses while any is pending. The
+//     active/passThrough/completed/omitted/refusing maps are not read by
+//     the text-delta branch and are unchanged by skipping it; the first
+//     committed tool event still latches the rail off and runs the slow
+//     path, which owns all later tool lifecycle and drain ordering.
 //   - tool policies / reactors (transform tool branch): unreachable for a
-//     text delta (ToolEventFromEvent is false), and additionally GATED by
-//     the no-tool-reactors bit as belt-and-braces wiring conservatism.
+//     text delta (ToolEventFromEvent is false; its only call sites are
+//     inside that branch), so a wired reactor does not gate the rail.
 //   - RunResponsePartHooks: GATED by the no-response-part-hooks bit. Hooks
 //     run on every event and may rewrite or reject it; the hook seam's
 //     scratch-owned event is never touched by the rail (nothing is
@@ -91,9 +103,18 @@ package runtime
 //     that ever armed a hold, since release happens on first visible
 //     output and the state never resets.
 //   - dispatch pre-step observeAccountingClientEvent + recoverPolicy
-//     observation: REPLICATED (toolValidation is nil by bit plus a per-event
-//     nil recheck, so this is the branch the slow path takes; the other
-//     branch lives in observeClientFacing and is unreachable under the bit).
+//     observation: REPLICATED in whichever order the attempt's
+//     toolValidation selects. Validation presence is not a gate: a
+//     binding assembler always co-wires the validation state
+//     (newAttemptSession derives it from toolFinal), so gating on it
+//     would disable the rail on every real agentic attempt. With
+//     validation the slow path defers accounting-client/recovery to
+//     observeClientFacing's release tail (after local-customer
+//     observation, traffic-final and checkToolRelease, all no-ops for
+//     this event) and stamps affinity with the now value taken at the
+//     observeClientFacing call boundary; the rail mirrors that order
+//     and that clock assignment. Without validation the slow path runs
+//     them at the dispatch pre-step, before local-customer observation.
 //   - observeLocalCustomerEvent: REPLICATED.
 //   - final-stream observation stages (both): GATED by the no-slots bit at
 //     attempt open plus a per-event HasActiveSlots recheck, mirroring the
@@ -118,10 +139,12 @@ package runtime
 //     requirement is read from the recorder at evaluation time, never
 //     cached from config.
 //   - compaction preservation/notification: GATED by the no-compaction
-//     bit plus a per-event compactionActive() recheck; a detector could
-//     rewrite the released event.
-//   - checkToolRelease: NO-OP under the no-tool-validation bit (nil
-//     validation returns immediately) and the !protectedToolEvent gate.
+//     bit alone (the detector is frozen at pipeline construction); a
+//     detector could rewrite the released event.
+//   - checkToolRelease: NO-OP via the !protectedToolEvent gate (rail
+//     events are never protected), whether or not validation is wired;
+//     receipts only exist for protected tool events, which latch the
+//     rail off and take the slow path.
 //   - rememberClientEvent: REPLICATED (customer accumulator append,
 //     meaningful-content fact, dropped-event count; locking preserved so
 //     concurrent terminal snapshots stay race-free).
@@ -156,19 +179,16 @@ import (
 const (
 	fastRailTrafficNoop uint32 = 1 << iota
 	fastRailNoResponsePartHooks
-	fastRailNoToolReactors
 	fastRailNoCompaction
 	fastRailNoControlCapture
-	fastRailNoToolAssembler
-	fastRailNoToolValidation
 	fastRailNoFinalStreamObs
 	fastRailRecorderBoundaryOK
 	fastRailNoSnapshotGates
 )
 
-const fastRailAllBits = fastRailTrafficNoop | fastRailNoResponsePartHooks | fastRailNoToolReactors |
-	fastRailNoCompaction | fastRailNoControlCapture | fastRailNoToolAssembler |
-	fastRailNoToolValidation | fastRailNoFinalStreamObs | fastRailRecorderBoundaryOK |
+const fastRailAllBits = fastRailTrafficNoop | fastRailNoResponsePartHooks |
+	fastRailNoCompaction | fastRailNoControlCapture |
+	fastRailNoFinalStreamObs | fastRailRecorderBoundaryOK |
 	fastRailNoSnapshotGates
 
 // perDeltaStreamRecorder is the optional capability a boundary-granularity
@@ -219,25 +239,24 @@ func (a *attemptSession) computeFastRailEligibility(p *responsePipeline, facts r
 		if p.runtimeSnapshot == nil || coretraffic.PortBundleFromSnapshot(p.runtimeSnapshot).EmitIsNoop() {
 			mask |= fastRailTrafficNoop
 		}
-		_, _, responseParts, toolReactors := p.bus.HookChainLengths()
+		_, _, responseParts, _ := p.bus.HookChainLengths()
 		if responseParts == 0 {
 			mask |= fastRailNoResponsePartHooks
 		}
-		if toolReactors == 0 {
-			mask |= fastRailNoToolReactors
-		}
+		// Tool reactors are not a bit: they run only in the transform tool
+		// branch, which a plain text delta never reaches (header).
 		if !p.compactionActive() {
 			mask |= fastRailNoCompaction
 		}
 		if a.controlCapture == nil {
 			mask |= fastRailNoControlCapture
 		}
-		if asm := a.toolCallAssembler(); asm == nil || !asm.enabled() {
-			mask |= fastRailNoToolAssembler
-		}
-		if a.toolValidation == nil {
-			mask |= fastRailNoToolValidation
-		}
+		// The tool assembler and tool validation are not open bits: a
+		// healthy assembler ingests a plain text delta state-free, tool
+		// validation selects the accounting-client order the rail
+		// replicates (see header), and the assembler's per-event
+		// blocksTextDeltaFastRail owns failed enrollment and pending drain
+		// work.
 		if a.finalStreamObs == nil || !a.finalStreamObs.HasSlots() {
 			mask |= fastRailNoFinalStreamObs
 		}
@@ -307,23 +326,13 @@ func tryFastRailTextDelta(ctx context.Context, facts recvTurnFacts, attempt *att
 	if attempt.isWithholding() || attempt.correctionHoldOpen() {
 		return false
 	}
-	if asm := attempt.toolCallAssembler(); asm != nil && asm.enabled() {
-		return false
-	}
-	// Per-event rechecks for wirings whose presence would change this
-	// delta's slow-path order or divert it (toolValidation flips the
-	// accounting-client/recover order into observeClientFacing;
-	// controlCapture could divert the call; a compaction detector could
-	// preserve/rewrite; a non-noop traffic bundle would marshal+emit).
-	// Hooks/reactors stay attempt-open bits only: the bus is immutable
-	// after hooks.New and the snapshot is frozen (see file header).
-	if attempt.toolValidation != nil || attempt.controlCapture != nil {
-		return false
-	}
-	if p.compactionActive() {
-		return false
-	}
-	if p.runtimeSnapshot != nil && !coretraffic.PortBundleFromSnapshot(p.runtimeSnapshot).EmitIsNoop() {
+	// An enabled assembler ingests a plain text delta state-free, but a
+	// failed enrollment fails every event before the kind switch and
+	// pending certified drain work is preamble-delivered before the next
+	// backend read; either forces the slow path for this delta. The
+	// predicate lives on the assembler, which owns the ingest control
+	// flow it mirrors.
+	if attempt.toolCallAssembler().blocksTextDeltaFastRail() {
 		return false
 	}
 	if len(p.completionGatesForTransform(ctx)) > 0 {
@@ -340,19 +349,35 @@ func tryFastRailTextDelta(ctx context.Context, facts recvTurnFacts, attempt *att
 	}
 
 	// Replicated slow-path effects, in the slow path's relative order. The
-	// nowTime calls mirror prepare/dispatch's four call points so injected
-	// clocks observe the same sequence as the slow path.
+	// nowTime calls mirror the slow path's four call points so injected
+	// clocks observe the same sequence: backend observation, then (in
+	// the validated branch) the observeClientFacing call-boundary stamp,
+	// accounting-client and recovery observation, with affinity stamped
+	// by the call-boundary value; without validation, accounting-client
+	// and recovery run at the dispatch pre-step and affinity takes the
+	// fourth call (see header).
 	p.toolRelease.current = nil
 	attempt.observeAccountingBackendEvent(p.nowTime(), ev)
 	attempt.observeLocalProviderEvent(ev)
 	attempt.observeProducedOutput(ev)
-	attempt.observeAccountingClientEvent(p.nowTime(), ev)
-	if recovery != nil && recovery.recoverPolicy != nil {
-		recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
+	if attempt.toolValidation != nil {
+		commitNow := p.nowTime()
+		attempt.observeLocalCustomerEvent(ev)
+		attempt.observeAccountingClientEvent(p.nowTime(), ev)
+		if recovery != nil && recovery.recoverPolicy != nil {
+			recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
+		}
+		p.rememberClientEvent(ev)
+		p.commitAffinityIfOutput(ctx, recovery, facts.traceID, attempt, commitNow, ev)
+	} else {
+		attempt.observeAccountingClientEvent(p.nowTime(), ev)
+		if recovery != nil && recovery.recoverPolicy != nil {
+			recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
+		}
+		attempt.observeLocalCustomerEvent(ev)
+		p.rememberClientEvent(ev)
+		p.commitAffinityIfOutput(ctx, recovery, facts.traceID, attempt, p.nowTime(), ev)
 	}
-	attempt.observeLocalCustomerEvent(ev)
-	p.rememberClientEvent(ev)
-	p.commitAffinityIfOutput(ctx, recovery, facts.traceID, attempt, p.nowTime(), ev)
 	terminal.markOutputCommittedForAttempt(ev, attempt, recovery)
 	p.fastRailHits.Add(1)
 	return true

@@ -18,6 +18,8 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
+const maxPredictionResponseBytes int64 = 8 << 20
+
 type Client struct {
 	Config        Config
 	TokenProvider TokenProvider
@@ -115,6 +117,117 @@ func cancelPrediction(httpClient *http.Client, cancelURL, token string) {
 	if err == nil {
 		_ = resp.Body.Close()
 	}
+}
+
+// predictionCancelURLFromPrefix best-effort extracts a cancellation handle
+// (top-level "urls.cancel", else a URL built from top-level "id") from the
+// bounded prefix of an oversized create response. The token scan runs over
+// bytes already in memory, so its cost stays bounded by the read cap even
+// when the prefix ends mid-value; extraction simply stops at truncation.
+// It returns "" when no complete handle appears in the prefix.
+func predictionCancelURLFromPrefix(body []byte, origin string) string {
+	dec := jsoncodec.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil {
+		return ""
+	}
+	if d, ok := tok.(jsoncodec.Delim); !ok || d != '{' {
+		return ""
+	}
+	var id, cancel string
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			break
+		}
+		switch key {
+		case "id":
+			if first, ok := consumeJSONValue(dec); ok {
+				if s, ok := first.(string); ok {
+					id = s
+				}
+			}
+		case "urls":
+			cancel = urlsCancelFromTokenStream(dec)
+		default:
+			consumeJSONValue(dec)
+		}
+		if cancel != "" {
+			return resolveURL(origin, cancel)
+		}
+	}
+	if id == "" {
+		return ""
+	}
+	return resolveURL(origin, fmt.Sprintf("%s/v1/predictions/%s/cancel", origin, id))
+}
+
+// urlsCancelFromTokenStream consumes a nested JSON object value and returns
+// its "cancel" string member, or "" if absent or truncated.
+func urlsCancelFromTokenStream(dec *jsoncodec.Decoder) string {
+	tok, err := dec.Token()
+	if err != nil {
+		return ""
+	}
+	if d, ok := tok.(jsoncodec.Delim); !ok || d != '{' {
+		return ""
+	}
+	cancel := ""
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return cancel
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return cancel
+		}
+		first, ok := consumeJSONValue(dec)
+		if !ok {
+			return cancel
+		}
+		if key == "cancel" {
+			if s, ok := first.(string); ok {
+				cancel = s
+			}
+		}
+	}
+	_, _ = dec.Token() // closing '}' of the urls object
+	return cancel
+}
+
+// consumeJSONValue consumes one complete JSON value from the token stream
+// and returns its first token. ok is false when the stream ends or errors
+// before the value completes.
+func consumeJSONValue(dec *jsoncodec.Decoder) (any, bool) {
+	first, err := dec.Token()
+	if err != nil {
+		return nil, false
+	}
+	d, isDelim := first.(jsoncodec.Delim)
+	if !isDelim || (d != '{' && d != '[') {
+		return first, true
+	}
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			return first, false
+		}
+		if nd, ok := tok.(jsoncodec.Delim); ok {
+			switch nd {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+	}
+	return first, true
 }
 
 func isTerminal(status string) bool {
@@ -270,18 +383,25 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		return nil, fmt.Errorf("replicate: create prediction: %s", sanitizeSecret(err.Error(), tok))
 	}
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxPredictionResponseBytes+1))
 	_ = resp.Body.Close()
 	if err != nil {
 		return nil, fmt.Errorf("replicate: read prediction response: %w", err)
 	}
-
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return nil, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
 			Message:    fmt.Sprintf("replicate: create prediction failed (status %d)", resp.StatusCode),
 		}
+	}
+	if int64(len(respBody)) > maxPredictionResponseBytes {
+		// A 2xx create response means a prediction now exists upstream.
+		// Cancel it when its handle fits in the bounded prefix instead
+		// of abandoning a running prediction, mirroring every other
+		// post-create failure path in Open.
+		cancelPrediction(httpClient, predictionCancelURLFromPrefix(respBody, c.Config.Origin()), tok)
+		return nil, fmt.Errorf("replicate: prediction response exceeds %d bytes", maxPredictionResponseBytes)
 	}
 
 	var pred replicatePrediction
@@ -364,13 +484,12 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 			return nil, fmt.Errorf("replicate: poll prediction: %s", sanitizeSecret(err.Error(), tok))
 		}
 
-		pBody, err := io.ReadAll(pResp.Body)
+		pBody, err := io.ReadAll(io.LimitReader(pResp.Body, maxPredictionResponseBytes+1))
 		_ = pResp.Body.Close()
 		if err != nil {
 			cancelPrediction(httpClient, cancelURL, tok)
 			return nil, fmt.Errorf("replicate: read poll response: %w", err)
 		}
-
 		if pResp.StatusCode != http.StatusOK {
 			cancelPrediction(httpClient, cancelURL, tok)
 			return nil, &HTTPError{
@@ -378,6 +497,10 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 				RetryAfter: pResp.Header.Get("Retry-After"),
 				Message:    fmt.Sprintf("replicate: poll prediction failed (status %d)", pResp.StatusCode),
 			}
+		}
+		if int64(len(pBody)) > maxPredictionResponseBytes {
+			cancelPrediction(httpClient, cancelURL, tok)
+			return nil, fmt.Errorf("replicate: poll response exceeds %d bytes", maxPredictionResponseBytes)
 		}
 
 		if err := jsoncodec.Unmarshal(pBody, &pred); err != nil {

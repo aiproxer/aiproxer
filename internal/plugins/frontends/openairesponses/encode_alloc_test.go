@@ -32,9 +32,13 @@ func TestWriteStreamSSE_AllocBudget_textOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	// Baseline ~2k allocs/run for n=200 text deltas (see BenchmarkWriteStreamSSE_textDeltas -benchmem).
-	// Cap leaves headroom for CI / OS variance vs httptest and json pooling.
-	const maxAllocs = 25_000
+	// Measured ~61 allocs/run for n=200 text deltas (see
+	// BenchmarkWriteStreamSSE_textDeltas -benchmem). The cap leaves
+	// headroom for CI / OS variance vs httptest and json pooling, but
+	// must stay well below one alloc per delta: a value-boxed delta
+	// payload (streamOutputTextDelta passed as any) costs +1/delta
+	// (~258/run) and must fail here.
+	const maxAllocs = 150
 	if int(allocs) > maxAllocs {
 		t.Fatalf("allocs per run=%g (n=%d deltas), want <= %d", allocs, n, maxAllocs)
 	}

@@ -113,6 +113,16 @@ func (r NegotiationResult) Err() error {
 
 // RequiredCapabilities derives required capabilities from call shape.
 func RequiredCapabilities(c Call) []Capability {
+	if c.Decision != nil {
+		return requiredCapabilities(c, nil)
+	}
+	return requiredCapabilities(c, NormalizedItems(c))
+}
+
+// requiredCapabilities computes RequiredCapabilities over an already
+// projected item trajectory, so callers that project anyway (Derive)
+// pay the projection once. items is unused when c.Decision != nil.
+func requiredCapabilities(c Call, items []Item) []Capability {
 	out := []Capability{}
 	add := func(capability Capability) {
 		if slices.Contains(out, capability) {
@@ -125,7 +135,7 @@ func RequiredCapabilities(c Call) []Capability {
 		add(CapabilityDecisions)
 	}
 	if c.Decision == nil {
-		for _, item := range NormalizedItems(c) {
+		for _, item := range items {
 			scanParts := func(parts []ContentPart) {
 				for _, cp := range parts {
 					switch cp.Kind {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
+	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
@@ -23,6 +24,11 @@ type Client struct {
 	TokenProvider TokenProvider
 	HTTPClient    *http.Client
 }
+
+const (
+	maxModelsResponseBytes = 4 << 20
+	maxUnaryResponseBytes  = 8 << 20
+)
 
 // HTTPError is a bounded Cohere HTTP failure. StatusCode drives provider
 // quota classification; RetryAfter carries the verbatim Retry-After response
@@ -311,7 +317,10 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := boundedbody.Read(resp.Body, maxUnaryResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return nil, fmt.Errorf("cohere: chat response exceeds %d bytes", maxUnaryResponseBytes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("cohere: read chat response: %w", err)
 	}
@@ -645,17 +654,21 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return backendplugin.ListModelsResponse{}, fmt.Errorf("cohere: read list models response: %w", err)
-	}
-
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return backendplugin.ListModelsResponse{}, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
 			Message:    fmt.Sprintf("cohere: list models failed (status %d)", resp.StatusCode),
 		}
+	}
+
+	bodyBytes, err := boundedbody.Read(resp.Body, maxModelsResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("cohere: list models response exceeds %d bytes", maxModelsResponseBytes)
+	}
+	if err != nil {
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("cohere: read list models response: %w", err)
 	}
 
 	var lmResp cohereListModelsResponse

@@ -377,6 +377,15 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 	}
 
 	closeBeforePump = false
+	// Delta payload scratches are passed by pointer: FlushSSEEventJSON
+	// encodes synchronously into a pooled buffer and never retains the
+	// payload, and this pump callback runs serially, so reuse is safe.
+	// Passing the struct by value heap-boxes it as any per delta. Each
+	// site assigns the whole struct before encoding, so no field can go
+	// stale across events.
+	var textDeltaScratch streamOutputTextDelta
+	var argsDeltaScratch streamFuncArgsDelta
+	var reasoningDeltaScratch streamReasoningSummaryTextDelta
 	return frontendpipe.PumpSSEWithFailure(ctx, w, es, fmt.Errorf("openairesponses: stream ended without response_finished"), func(ev aipapi.Event) (bool, error) {
 		switch ev.Kind {
 		case aipapi.EventResponseStarted, aipapi.EventMessageStarted:
@@ -390,13 +399,14 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				return false, err
 			}
 			fullText.WriteString(ev.Delta)
-			if err := stream.FlushSSEEventJSON(w, fl, "response.output_text.delta", streamOutputTextDelta{
+			textDeltaScratch = streamOutputTextDelta{
 				Type:           "response.output_text.delta",
 				SequenceNumber: nextSeq(),
 				ItemID:         messageItemID,
 				OutputIndex:    messageOutputIndex,
 				Delta:          ev.Delta,
-			}); err != nil {
+			}
+			if err := stream.FlushSSEEventJSON(w, fl, "response.output_text.delta", &textDeltaScratch); err != nil {
 				return false, err
 			}
 		case aipapi.EventToolCallStarted:
@@ -472,13 +482,14 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 			if st.Custom {
 				event = "response.custom_tool_call_input.delta"
 			}
-			if err := stream.FlushSSEEventJSON(w, fl, event, streamFuncArgsDelta{
+			argsDeltaScratch = streamFuncArgsDelta{
 				Type:           event,
 				SequenceNumber: nextSeq(),
 				ItemID:         st.ItemID,
 				OutputIndex:    st.OutputIndex,
 				Delta:          ev.Delta,
-			}); err != nil {
+			}
+			if err := stream.FlushSSEEventJSON(w, fl, event, &argsDeltaScratch); err != nil {
 				return false, err
 			}
 		case aipapi.EventAssistantImageRef:
@@ -619,14 +630,15 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				return false, err
 			}
 			fullReasoning.WriteString(ev.Delta)
-			if err := stream.FlushSSEEventJSON(w, fl, "response.reasoning_summary_text.delta", streamReasoningSummaryTextDelta{
+			reasoningDeltaScratch = streamReasoningSummaryTextDelta{
 				Type:           "response.reasoning_summary_text.delta",
 				SequenceNumber: nextSeq(),
 				ItemID:         reasoningItemID,
 				OutputIndex:    reasoningOutputIndex,
 				SummaryIndex:   0,
 				Delta:          ev.Delta,
-			}); err != nil {
+			}
+			if err := stream.FlushSSEEventJSON(w, fl, "response.reasoning_summary_text.delta", &reasoningDeltaScratch); err != nil {
 				return false, err
 			}
 		case aipapi.EventReasoningPart:

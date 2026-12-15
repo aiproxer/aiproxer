@@ -28,50 +28,83 @@ import (
 // limiters, and related dependencies once. Closers are registered immediately;
 // partial failures dispose acquired resources in reverse order.
 func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessServices, error) {
-	releasePluginOwnership := func() {
-		if in.PluginResourcePool != nil {
-			_ = in.PluginResourcePool.Close()
-			in.PluginResourcePool = nil
+	ps := &ProcessServices{}
+	register := func(c func() error) {
+		if c != nil {
+			ps.closers = append(ps.closers, c)
 		}
-		if in.PluginHost != nil {
-			_ = in.PluginHost.Close()
-			in.PluginHost = nil
-		}
-		for _, a := range in.PluginArtifacts {
-			_ = a.Close()
-		}
-		in.PluginArtifacts = nil
+	}
+	fail := func(err error) (*ProcessServices, error) {
+		return nil, withDisposedClosers(err, ps.closers)
+	}
+	// adoptPluginOwnership registers a closer for each caller-owned plugin
+	// input in acquisition order (staging -> artifacts -> host -> pool) so
+	// reverse disposal keeps the pool ahead of Host.Close and
+	// artifact/staging teardown. Staging removal must run only after
+	// VerifiedArtifact handles are closed so Windows can delete the staged
+	// executables. Each field is nilled once registered, so disposal runs
+	// exactly once whether it happens before or after construction completes.
+	adoptPluginOwnership := func() {
 		if dir := strings.TrimSpace(in.PluginStagingDir); dir != "" {
-			_ = removeAllRetry(dir, 8, 25*time.Millisecond)
+			stagingDir := dir
+			register(func() error {
+				return removeAllRetry(stagingDir, 8, 25*time.Millisecond)
+			})
 			in.PluginStagingDir = ""
 		}
+		if arts := in.PluginArtifacts; len(arts) > 0 {
+			artifacts := make([]*trust.VerifiedArtifact, 0, len(arts))
+			artifacts = append(artifacts, arts...)
+			register(func() error {
+				var out error
+				for _, a := range artifacts {
+					out = errors.Join(out, a.Close())
+				}
+				return out
+			})
+			in.PluginArtifacts = nil
+		}
+		if in.PluginHost != nil {
+			pluginHost := in.PluginHost
+			register(pluginHost.Close)
+			in.PluginHost = nil
+		}
+		if in.PluginResourcePool != nil {
+			resourcePool := in.PluginResourcePool
+			register(resourcePool.Close)
+			in.PluginResourcePool = nil
+		}
 	}
-	reject := func(err error) (*ProcessServices, error) {
-		releaseProcessInputOwnership(&in, releasePluginOwnership)
-		return nil, err
+	// Adopt caller-owned inputs before validation so every early return
+	// disposes them through the same closer bag.
+	if in.BackgroundAux != nil {
+		ps.BackgroundAux = in.BackgroundAux
+		in.BackgroundAux = nil
+		register(ps.BackgroundAux.Close)
 	}
+	adoptPluginOwnership()
 	if in.Cfg == nil {
-		return reject(fmt.Errorf("runtimebundle: nil config"))
+		return fail(fmt.Errorf("runtimebundle: nil config"))
 	}
 	if err := in.Cfg.ControlPlane.ValidateAsyncOptionalUsage(); err != nil {
-		return reject(err)
+		return fail(err)
 	}
 	if in.Log == nil {
-		return reject(fmt.Errorf("runtimebundle: nil logger"))
+		return fail(fmt.Errorf("runtimebundle: nil logger"))
 	}
 	if in.Opts == nil || in.Opts.PluginRegistry == nil {
-		return reject(fmt.Errorf("runtimebundle: nil PluginRegistry"))
+		return fail(fmt.Errorf("runtimebundle: nil PluginRegistry"))
 	}
 	if isNilUsageLimitPort(in.Opts.Production.UsageLimits) && in.Opts.Production.UsageLimits != nil {
-		return reject(fmt.Errorf("runtimebundle: Production.UsageLimits is typed-nil"))
+		return fail(fmt.Errorf("runtimebundle: Production.UsageLimits is typed-nil"))
 	}
 	if err := validateRequiredAuthorityEvidenceWiring(in.Cfg, in.Opts.Production.UsageLimits); err != nil {
-		return reject(err)
+		return fail(err)
 	}
 
 	longContext := in.Cfg.Observability.Metrics.LongContext
 	if err := longContext.Validate(); err != nil {
-		return reject(err)
+		return fail(err)
 	}
 
 	parent := ctx
@@ -82,31 +115,28 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	}
 
 	logger := in.Log
-	ps := &ProcessServices{
-		critical:       &hostCriticalFailure{signal: make(chan struct{})},
-		Logger:         in.Log,
-		IdentityBlocks: coreauth.NewBlockSet(nil, func() { logger.Info("admin block refusal", "action", "identity_block", "outcome", "denied") }),
-		FactoryCatalog: in.Opts.PluginRegistry,
-		Tracing:        in.Tracing,
-		cfg:            in.Cfg,
-		opts:           in.Opts,
-		hostEnv:        in.HostEnv,
+	ps.critical = &hostCriticalFailure{signal: make(chan struct{})}
+	ps.Logger = in.Log
+	ps.IdentityBlocks = coreauth.NewBlockSet(nil, func() { logger.Info("admin block refusal", "action", "identity_block", "outcome", "denied") })
+	ps.FactoryCatalog = in.Opts.PluginRegistry
+	ps.Tracing = in.Tracing
+	ps.cfg = in.Cfg
+	ps.opts = in.Opts
+	ps.hostEnv = in.HostEnv
+	ps.observerPanicReports = new(runtime.ObserverPanicReports)
 
-		observerPanicReports: new(runtime.ObserverPanicReports),
-		KeepaliveWheel:       stream.NewTimerWheel(stream.TimerWheelConfig{}),
-	}
-
-	register := func(c func() error) {
-		if c != nil {
-			ps.closers = append(ps.closers, c)
-		}
-	}
+	// Register process-owned closers ahead of the adopted caller inputs so
+	// reverse disposal still closes plugin resources before the wheel and the
+	// scheduler.
+	adopted := ps.closers
+	ps.closers = nil
+	ps.KeepaliveWheel = stream.NewTimerWheel(stream.TimerWheelConfig{})
 	register(func() error { return ps.KeepaliveWheel.Close() })
-	adoptBackgroundAuxAndDetector(parent, &in, ps, register)
-	owner := &processResourceOwner{register: register}
-	fail := func(err error) (*ProcessServices, error) {
-		return nil, withDisposedClosers(err, ps.closers)
+	if ps.BackgroundAux == nil {
+		adoptBackgroundAuxAndDetector(parent, &in, ps, register)
 	}
+	ps.closers = slices.Concat(ps.closers, adopted)
+	owner := &processResourceOwner{register: register}
 	// Ingress self-defense adaptive state is process-owned and startup-sized, so
 	// it is configured before the GeoIP process service: an invalid self-defense
 	// configuration then fails startup through the same rollback path that
@@ -116,41 +146,6 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	}
 	if err := configureGeoIPProcessService(parent, ps, in.Cfg, register); err != nil {
 		return fail(err)
-	}
-
-	// Process-owned pool/host/artifacts/staging: register in acquisition order
-	// (staging → artifacts → host → pool) so reverse disposal keeps the pool
-	// ahead of Host.Close and artifact/staging teardown. Staging removal must
-	// run only after VerifiedArtifact handles are closed so Windows can delete
-	// the staged executables.
-	if dir := strings.TrimSpace(in.PluginStagingDir); dir != "" {
-		stagingDir := dir
-		register(func() error {
-			return removeAllRetry(stagingDir, 8, 25*time.Millisecond)
-		})
-		in.PluginStagingDir = ""
-	}
-	if arts := in.PluginArtifacts; len(arts) > 0 {
-		artifacts := make([]*trust.VerifiedArtifact, 0, len(arts))
-		artifacts = append(artifacts, arts...)
-		register(func() error {
-			var out error
-			for _, a := range artifacts {
-				out = errors.Join(out, a.Close())
-			}
-			return out
-		})
-		in.PluginArtifacts = nil
-	}
-	if in.PluginHost != nil {
-		pluginHost := in.PluginHost
-		register(pluginHost.Close)
-		in.PluginHost = nil
-	}
-	if in.PluginResourcePool != nil {
-		resourcePool := in.PluginResourcePool
-		register(resourcePool.Close)
-		in.PluginResourcePool = nil
 	}
 
 	// Discovery/trust catalog is process-owned and startup-fixed (req 7.3, 8.7).
@@ -314,7 +309,7 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 			return fail(err)
 		}
 	} else {
-		if ps.meteringRT, err = buildMeteringRuntime(owner, parent, in.Cfg, nowFn, postgresPools, ps.dualPlaneMigrator); err != nil {
+		if ps.meteringRT, err = buildMeteringRuntime(owner, parent, in.Cfg, in.Log, nowFn, postgresPools, ps.dualPlaneMigrator); err != nil {
 			return fail(err)
 		}
 		if ps.meteringRT != nil {

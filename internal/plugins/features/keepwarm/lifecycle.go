@@ -43,57 +43,40 @@ func (m *Manager) enqueueReleaseLocked(controller promptcache.Controller, backen
 	if m.releasing == key {
 		return
 	}
+	// Every release, including observations delivered after quiesce,
+	// runs on the single releaseLoop worker. The loop is spawned on
+	// demand and exits when the queue drains, so finishQuiesce and
+	// repeat Quiesce calls join queued releases through
+	// releaseDrained instead of racing a WaitGroup Add.
 	job := releaseJob{key: key, controller: controller}
-	if m.releaseClosed {
-		// Late observations still release their local handles asynchronously
-		// (pinned by TestManagerQuiesceRejectsLateArmAndWaitsForRelease). The
-		// RPC is bounded by renew_timeout and the backend target store is itself
-		// bounded, so an escaping best-effort release is harmless.
-		go m.releaseOne(job)
-		return
-	}
-	if !m.releaseStarted {
-		m.releaseStarted = true
-		m.releaseWG.Add(1)
-		go m.releaseLoop()
-	}
 	m.releaseQueue = append(m.releaseQueue, job)
-	select {
-	case m.releaseWake <- struct{}{}:
-	default:
+	if m.releaseDrained == nil {
+		m.releaseDrained = make(chan struct{})
+		go m.releaseLoop()
 	}
 }
 
 func (m *Manager) releaseLoop() {
-	defer m.releaseWG.Done()
-	for {
-		m.mu.Lock()
-		if len(m.releaseQueue) > 0 {
-			job := m.releaseQueue[0]
-			m.releaseQueue[0] = releaseJob{}
-			m.releaseQueue = m.releaseQueue[1:]
-			if m.handleOwnedLocked(job.key) {
-				m.mu.Unlock()
-				continue
-			}
-			// Admission under the same lock cannot adopt this handle until the
-			// provider call returns. Queued jobs yield to a newer live owner.
-			m.releasing = job.key
-			m.mu.Unlock()
-			m.releaseOne(job)
-			m.mu.Lock()
-			m.releasing = handleKey{}
-			m.mu.Unlock()
+	m.mu.Lock()
+	for len(m.releaseQueue) > 0 {
+		job := m.releaseQueue[0]
+		m.releaseQueue[0] = releaseJob{}
+		m.releaseQueue = m.releaseQueue[1:]
+		if m.handleOwnedLocked(job.key) {
 			continue
 		}
-		if m.releaseClosed {
-			m.mu.Unlock()
-			return
-		}
-		wake := m.releaseWake
+		// Admission under the same lock cannot adopt this handle until the
+		// provider call returns. Queued jobs yield to a newer live owner.
+		m.releasing = job.key
 		m.mu.Unlock()
-		<-wake
+		m.releaseOne(job)
+		m.mu.Lock()
+		m.releasing = handleKey{}
 	}
+	m.releaseQueue = nil
+	close(m.releaseDrained)
+	m.releaseDrained = nil
+	m.mu.Unlock()
 }
 
 func (m *Manager) handleOwnedLocked(key handleKey) bool {
@@ -105,6 +88,26 @@ func (m *Manager) handleOwnedLocked(key handleKey) bool {
 		}
 	}
 	return false
+}
+
+// waitReleases blocks until the release loop has drained every release
+// queued so far, and any queued while waiting, and exited. Callers must
+// not hold m.mu.
+func (m *Manager) waitReleases(ctx context.Context) error {
+	for {
+		m.mu.Lock()
+		if m.releaseDrained == nil {
+			m.mu.Unlock()
+			return nil
+		}
+		drained := m.releaseDrained
+		m.mu.Unlock()
+		select {
+		case <-drained:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (m *Manager) releaseOne(job releaseJob) {
@@ -171,7 +174,9 @@ func (m *Manager) Quiesce(ctx context.Context) error {
 	switch m.state {
 	case lifecycleQuiesced:
 		m.mu.Unlock()
-		return nil
+		// A release may have been queued after quiesce completed;
+		// a repeat Quiesce still joins it.
+		return m.waitReleases(ctx)
 	case lifecycleQuiescing:
 		done := m.quiesceDone
 		m.mu.Unlock()
@@ -213,17 +218,16 @@ func (m *Manager) finishQuiesce(done chan struct{}) {
 	// Epoch invalidation has already disposed of their targets.
 	m.running -= len(m.jobCh)
 	m.jobCh = nil
-	if !m.releaseClosed {
-		m.releaseClosed = true
-		select {
-		case m.releaseWake <- struct{}{}:
-		default:
-		}
+	// Drain releases queued so far and any queued while waiting. The
+	// empty check and the publish stay atomic under mu: an Arm landing
+	// between the wait returning and the publish would otherwise leave
+	// a queued release in flight when the first Quiesce returns nil.
+	for m.releaseDrained != nil {
+		drained := m.releaseDrained
+		m.mu.Unlock()
+		<-drained
+		m.mu.Lock()
 	}
-	m.mu.Unlock()
-	m.releaseWG.Wait()
-
-	m.mu.Lock()
 	m.state = lifecycleQuiesced
 	close(done)
 	m.mu.Unlock()

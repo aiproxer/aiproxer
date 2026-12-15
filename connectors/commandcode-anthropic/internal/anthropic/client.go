@@ -14,7 +14,9 @@ import (
 )
 
 const (
-	DefaultVersion = "2023-06-01"
+	DefaultVersion                   = "2023-06-01"
+	maxListModelsResponseBytes int64 = 8 << 20
+	maxUnaryResponseBytes      int64 = 8 << 20
 )
 
 type HTTPError struct {
@@ -88,9 +90,12 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) ([]Model, error) 
 	}
 
 	var list modelsListResponse
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxListModelsResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(raw)) > maxListModelsResponseBytes {
+		return nil, fmt.Errorf("list models response exceeds %d bytes", maxListModelsResponseBytes)
 	}
 	if err := jsoncodec.Unmarshal(raw, &list); err != nil {
 		return nil, fmt.Errorf("decode models: %w", err)
@@ -142,9 +147,12 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 	}
 
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxUnaryResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(raw)) > maxUnaryResponseBytes {
+		return nil, fmt.Errorf("unary response exceeds %d bytes", maxUnaryResponseBytes)
 	}
 	events, err := parseNonStreamingResponse(raw)
 	if err != nil {

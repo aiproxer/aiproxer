@@ -75,25 +75,34 @@ func repairArgsJSON(ctx context.Context, args []byte, schema jsoncodec.RawMessag
 // exact byte slice the tree was parsed from, returned unchanged when no repair
 // applies.
 func repairParsedArgsJSONDocument(ctx context.Context, root any, args []byte, schemaDoc any) (out []byte, reason string, err error) {
+	out, _, reason, err = repairParsedArgsJSONDocumentTree(ctx, root, args, schemaDoc)
+	return out, reason, err
+}
+
+// repairParsedArgsJSONDocumentTree is repairParsedArgsJSONDocument plus
+// the repaired tree itself (nil when nothing changed), so callers can
+// revalidate the candidate by converting the tree instead of paying a
+// third parse of the encoded bytes.
+func repairParsedArgsJSONDocumentTree(ctx context.Context, root any, args []byte, schemaDoc any) (out []byte, repairedValue any, reason string, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, "", &repairError{reason: toolcall.ReasonCanceled}
+		return nil, nil, "", &repairError{reason: toolcall.ReasonCanceled}
 	}
 	st := &repairState{rootSchema: schemaDoc}
 	repaired, err := repairValue(ctx, root, schemaDoc, 0, st)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	if !st.changed {
-		return args, "", nil
+		return args, nil, "", nil
 	}
-	encoded, err := jsoncodec.Marshal(repaired)
+	encoded, err := appendOrderedJSON(make([]byte, 0, len(args)+64), repaired)
 	if err != nil {
-		return nil, "", &repairError{reason: toolcall.ReasonUnrepairable}
+		return nil, nil, "", &repairError{reason: toolcall.ReasonUnrepairable}
 	}
-	return encoded, st.reason, nil
+	return encoded, repaired, st.reason, nil
 }
 
 func repairValue(ctx context.Context, v any, schema any, depth int, st *repairState) (any, error) {

@@ -203,7 +203,7 @@ func (e *Engine) RepairWithContext(ctx context.Context, in Input) (Outcome, erro
 	if err != nil {
 		return fail(mapEngineArgsShapeReason(err)), nil
 	}
-	repaired, schemaReason, err := repairParsedArgsJSONDocument(ctx, orderedArgs, args, compiled.orderedDocument)
+	repaired, repairedValue, schemaReason, err := repairParsedArgsJSONDocumentTree(ctx, orderedArgs, args, compiled.orderedDocument)
 	if err != nil {
 		var re *repairError
 		if errors.As(err, &re) && re.reason != "" {
@@ -227,10 +227,12 @@ func (e *Engine) RepairWithContext(ctx context.Context, in Input) (Outcome, erro
 	if len(candidate) > maxBytes {
 		return fail(toolcall.ReasonArgsTooLarge), nil
 	}
-	candidateValue, err := decodeArgsJSONPreflighted(ctx, candidate, maxBytes)
-	if err != nil {
-		return fail(mapEngineArgsShapeReason(err)), nil
-	}
+	// Revalidate the repaired tree converted to plain form instead of
+	// decoding candidate a third time: repairedToPlain produces exactly
+	// the tree a decode of candidate would (same scalars, copied
+	// containers, empty containers stay non-nil). The len check above
+	// bounds the conversion by the same maxBytes the decode enforced.
+	candidateValue := repairedToPlain(repairedValue)
 	if err := compiled.validateInstance(ctx, candidateValue); err != nil {
 		return fail(toolcall.ReasonUnrepairable), nil
 	}
@@ -241,7 +243,10 @@ func (e *Engine) RepairWithContext(ctx context.Context, in Input) (Outcome, erro
 		// secondary and must not obscure its stable public reason.
 		reason = tailReason
 	}
-	outArgs := bytes.Clone(candidate)
+	// candidate is the fresh buffer appendOrderedJSON just encoded on
+	// the changed path (schemaReason != "" above guarantees a change),
+	// so the outcome can own it directly instead of cloning it.
+	outArgs := candidate
 	return Outcome{
 		Kind:       OutcomeRewrite,
 		ToolName:   toolName,

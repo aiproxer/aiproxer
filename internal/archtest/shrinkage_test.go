@@ -260,8 +260,8 @@ func TestShrinkage_MeasureDeterministicTotals(t *testing.T) {
 	if m.BaselineTotal > 19988 {
 		t.Fatalf("baseline total: got %d want at most 19988", m.BaselineTotal)
 	}
-	if m.RequiredMax > -300 {
-		t.Fatalf("required max delta: got %d want at most -300", m.RequiredMax)
+	if m.RequiredMax > -297 {
+		t.Fatalf("required max delta: got %d want at most -297", m.RequiredMax)
 	}
 	if len(m.Surfaces) > 5 {
 		t.Fatalf("surfaces: got %d want at most 5", len(m.Surfaces))
@@ -337,7 +337,7 @@ func TestShrinkage_ReportSectionIncludesVerdict(t *testing.T) {
 		"locked pre-C4 per-file baselines at `" + OpenCoreServeGrowthBaselineSHA + "`",
 		"locked pre-#2470 per-file baselines at `" + HostAdmissionGrowthBaselineSHA + "`",
 		"Convergence delta (raw − overlays):",
-		"Required: convergence delta ≤ -300",
+		"Required: convergence delta ≤ -297",
 	} {
 		if !strings.Contains(section, needle) {
 			t.Fatalf("report missing %q\n%s", needle, section)

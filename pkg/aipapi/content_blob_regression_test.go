@@ -192,6 +192,63 @@ func BenchmarkCanonicalBlobValidation(b *testing.B) {
 	}
 }
 
+// A sparse blob must materialize without mutating the caller's call:
+// blob-free items keep their inline payloads, and the spilled part's
+// inline text stays empty with its blob handle intact.
+func TestMarshalCallJSON_SparseBlobLeavesOriginalUnchanged(t *testing.T) {
+	blobText := strings.Repeat("s", 64)
+	blob := contentBlob(t, blobString(blobText))
+	call := &aipapi.Call{Items: []aipapi.Item{
+		itemWith(aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "before"}),
+		itemWith(aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}),
+		itemWith(aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "after"}),
+		toolResultItem(aipapi.ToolResultItem{CallID: "1", OutputBlob: blob}),
+	}}
+	data, err := aipapi.MarshalCallJSON(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"before", blobText, "after"} {
+		if !bytes.Contains(data, []byte(want)) {
+			t.Fatalf("marshaled call missing %q: %s", want, data)
+		}
+	}
+	spilled := call.Items[1].Content[0]
+	if spilled.Text != "" || spilled.TextBlob == nil {
+		t.Fatalf("spilled part mutated: Text=%q TextBlob=%v", spilled.Text, spilled.TextBlob)
+	}
+	if got := call.Items[0].Content[0].Text; got != "before" {
+		t.Fatalf("blob-free item mutated: %q", got)
+	}
+	result := call.Items[3].ToolResult
+	if result == nil || result.Output != "" || result.OutputBlob == nil {
+		t.Fatalf("tool result mutated: %+v", result)
+	}
+}
+
+func BenchmarkMarshalCallJSONSpilled(b *testing.B) {
+	text := strings.Repeat("x", 4<<10)
+	blob, err := aipapi.NewContentBlob(blobString(strings.Repeat("y", 4<<10)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	items := make([]aipapi.Item, 100)
+	for i := range items {
+		part := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
+		if i == 50 {
+			part = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
+		}
+		items[i] = aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}
+	}
+	call := &aipapi.Call{Items: items}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := aipapi.MarshalCallJSON(call); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkCanonicalInlineTextMarshal(b *testing.B) {
 	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", 32<<10)}}}}}
 	b.ReportAllocs()

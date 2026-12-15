@@ -193,6 +193,7 @@ func proxyMemoryPolicyScript(exec *runtime.Executor, backend *proxyMemoryPhaseBa
 // scripted provider, the terminal sink and the memory database handle.
 func proxyMemoryPolicyRun(t *testing.T, inventory string, reasoning bool) (*proxyMemoryPhaseBackend, *proxyMemoryPolicySink, *bun.DB) {
 	t.Helper()
+	lockProxyMemoryGeneration(t)
 	ctx := context.Background()
 	memoryPath := filepath.Join(t.TempDir(), "memory.db")
 	continuityPath := filepath.Join(t.TempDir(), "continuity.db")
@@ -346,6 +347,7 @@ func proxyMemoryPolicyFixtureFor(
 	editExec func(*runtime.Executor),
 ) *proxyMemoryPolicyFixture {
 	t.Helper()
+	lockProxyMemoryGeneration(t)
 	ctx := context.Background()
 	memoryPath := filepath.Join(t.TempDir(), "memory.db")
 	continuityPath := filepath.Join(t.TempDir(), "continuity.db")

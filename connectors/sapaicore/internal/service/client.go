@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,9 +11,15 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
+	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/connector-support/openaicompat"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
+)
+
+const (
+	maxAuthResponseBytes   = 1 << 20
+	maxModelsResponseBytes = 4 << 20
 )
 
 func resolveDeployment(cfg Config, inv backendplugin.Invocation) (string, error) {
@@ -79,13 +86,17 @@ func ListModels(ctx context.Context, cfg Config, sk ServiceKey, tp TokenProvider
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return backendplugin.ListModelsResponse{}, fmt.Errorf("sapaicore: read list models response: %w", err)
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("sapaicore: list models failed with status %d", resp.StatusCode)
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return backendplugin.ListModelsResponse{}, fmt.Errorf("sapaicore: list models failed with status %d", resp.StatusCode)
+	body, err := boundedbody.Read(resp.Body, maxModelsResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("sapaicore: list models response exceeds %d bytes", maxModelsResponseBytes)
+	}
+	if err != nil {
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("sapaicore: read list models response: %w", err)
 	}
 
 	var parsed lmDeploymentsResponse
