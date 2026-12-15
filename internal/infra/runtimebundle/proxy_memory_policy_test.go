@@ -163,6 +163,54 @@ func TestProxyMemoryTargetCompilerResolvesTheAlias(t *testing.T) {
 	}
 }
 
+// TestProxyMemoryTargetCompilerResolvesTheAliasRegardlessOfRequestOrigin
+// proves the phase target is operator configuration, so its alias resolution
+// does not depend on an unrelated request's route provenance carried in ctx,
+// and applies the alias exactly once: the second rule matches the first
+// rule's replacement, so resolving twice would name a different model.
+func TestProxyMemoryTargetCompilerResolvesTheAliasRegardlessOfRequestOrigin(t *testing.T) {
+	aliases, err := routing.NewAliasResolver([]routing.ModelAliasRule{
+		{Pattern: "gpt5", Replacement: "openai:gpt-5"},
+		{Pattern: "^openai:gpt-5$", Replacement: "openai:gpt-5-late"},
+	})
+	if err != nil {
+		t.Fatalf("NewAliasResolver: %v", err)
+	}
+	if got := aliases.Resolve("openai:gpt-5"); got != "openai:gpt-5-late" {
+		t.Fatalf("test setup vacuous: second expansion of the first replacement = %q, want openai:gpt-5-late", got)
+	}
+	compiler := proxyMemoryTestCompiler(t, aliases)
+
+	for name, origin := range map[string]routing.RouteOrigin{
+		"unset":       routing.RouteOriginUnset,
+		"named_model": routing.RouteOriginNamedModel,
+		"explicit":    routing.RouteOriginExplicit,
+		"default":     routing.RouteOriginDefault,
+		"override":    routing.RouteOriginOverride,
+		"lineage":     routing.RouteOriginLineage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := routing.WithRouteOrigin(context.Background(), origin)
+			var candidates []proxyMemoryCompiledCandidate
+			err := compiler.CompileTarget(ctx, proxyMemoryTestCall("gpt5", "low"), func(key, backend, model string, options aipapi.GenerationOptions, capabilities aipapi.BackendCaps) {
+				candidates = append(candidates, proxyMemoryCompiledCandidate{key: key, backend: backend, model: model, options: options, capabilities: capabilities})
+			})
+			if err != nil {
+				t.Fatalf("CompileTarget: %v", err)
+			}
+			if len(candidates) != 1 {
+				t.Fatalf("compiled candidates = %d, want 1", len(candidates))
+			}
+			if got, want := candidates[0].backend, "openai"; got != want {
+				t.Fatalf("compiled backend = %q, want %q", got, want)
+			}
+			if got, want := candidates[0].model, "gpt-5"; got != want {
+				t.Fatalf("compiled model = %q, want %q: the phase target alias must resolve once", got, want)
+			}
+		})
+	}
+}
+
 // TestProxyMemoryTargetCompilerMergesTheRouteParameterEffort pins the route
 // parameters of design §1: the runtime merges them per attempt after the
 // candidate is chosen, and they override the call's own options, the

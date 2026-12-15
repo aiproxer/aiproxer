@@ -49,29 +49,55 @@ func newWSSessionStore() *wsSessionStore {
 }
 
 func (s *wsSessionStore) acquire(ctx context.Context, client *http.Client, url string, cfg *Config, convID string) (*wsSessionConn, *http.Response, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key := wsSessionKey{
 		baseURL:      strings.TrimSpace(url),
 		accountID:    strings.TrimSpace(cfg.AccountID),
 		accessToken:  strings.TrimSpace(cfg.AccessToken),
 		conversation: strings.TrimSpace(convID),
 	}
-	s.mu.Lock()
-	session := s.sessions[key]
-	if session == nil {
-		session = &wsSessionConn{
-			key:      key,
-			store:    s,
-			sem:      make(chan struct{}, 1),
-			lastUsed: s.now(),
+	// Pool and timer state mutate only for the goroutine holding
+	// session.sem: the creator pre-fills sem before publishing the session,
+	// and waiters stop the idle timer only after acquiring sem and
+	// confirming the session is still the registered entry. A cancelled
+	// waiter therefore leaves the session (and its owner) untouched.
+	var session *wsSessionConn
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, false, err
 		}
-		s.sessions[key] = session
-		s.pruneToCapLocked(session)
-	}
-	session.stopIdleTimerLocked()
-	s.mu.Unlock()
+		s.mu.Lock()
+		session = s.sessions[key]
+		if session == nil {
+			session = &wsSessionConn{
+				key:      key,
+				store:    s,
+				sem:      make(chan struct{}, 1),
+				lastUsed: s.now(),
+			}
+			session.sem <- struct{}{}
+			s.sessions[key] = session
+			s.pruneToCapLocked(session)
+			s.mu.Unlock()
+			break
+		}
+		s.mu.Unlock()
 
-	if err := session.acquire(ctx); err != nil {
-		return nil, nil, false, err
+		if err := session.acquire(ctx); err != nil {
+			return nil, nil, false, err
+		}
+		s.mu.Lock()
+		if s.sessions[key] != session {
+			// Evicted or forgotten while waiting; retry lookup/create.
+			s.mu.Unlock()
+			session.unlock()
+			continue
+		}
+		session.stopIdleTimerLocked()
+		s.mu.Unlock()
+		break
 	}
 	if session.conn != nil {
 		return session, nil, true, nil

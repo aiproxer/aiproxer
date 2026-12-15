@@ -451,7 +451,7 @@ func TestScanCall_HybridMergeDeduplicatesEscapedBetterLeaksOccurrence(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := scanner.scanFragments(t.Context(), walkLogicalFragments(call, newScanBudget(1024)))
+	discovery, err := scanner.scanFragments(t.Context(), "", walkLogicalFragments(call, newScanBudget(1024)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +516,7 @@ func TestScanCall_HybridMergeEscapedJSONKeyWithBetterLeaksProvenance(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := scanner.scanFragments(t.Context(), walkLogicalFragments(call, newScanBudget(1024)))
+	discovery, err := scanner.scanFragments(t.Context(), "", walkLogicalFragments(call, newScanBudget(1024)))
 	if err != nil {
 		t.Fatal(err)
 	}

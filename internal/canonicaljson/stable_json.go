@@ -10,6 +10,7 @@ import (
 	"io"
 	"reflect"
 	"strconv"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -285,9 +286,35 @@ var ErrItemJSON = errors.New("canonical item cannot be encoded as JSON")
 
 // WriteItemJSON streams the compact encoding/json representation of an item,
 // including any spill-backed fields. On error the writer may contain a prefix.
+var identityJSONPool = sync.Pool{New: func() any { return new(identityJSON) }}
+
+func acquireIdentityJSON(out io.Writer) *identityJSON {
+	w, ok := identityJSONPool.Get().(*identityJSON)
+	if !ok || w == nil {
+		w = new(identityJSON)
+	}
+	blobBuf := w.blobBuf
+	*w = identityJSON{out: out, blobBuf: blobBuf}
+	return w
+}
+
+func releaseIdentityJSON(w *identityJSON) {
+	blobBuf := w.blobBuf
+	*w = identityJSON{}
+	w.blobBuf = blobBuf
+	identityJSONPool.Put(w)
+}
+
 func WriteItemJSON(out io.Writer, item aipapi.Item) (int64, error) {
-	w := identityJSON{out: out}
-	if !writeItemIdentity(&w, reflect.ValueOf(item)) && w.err == nil {
+	w := acquireIdentityJSON(out)
+	defer releaseIdentityJSON(w)
+	ok := false
+	if itemTypedEligible(item) {
+		ok = writeItemTyped(w, item)
+	} else {
+		ok = writeItemIdentity(w, reflect.ValueOf(item))
+	}
+	if !ok && w.err == nil {
 		return 0, ErrItemJSON
 	}
 	w.flush()
@@ -297,8 +324,15 @@ func WriteItemJSON(out io.Writer, item aipapi.Item) (int64, error) {
 // WriteMessageJSON streams the compact encoding/json representation of a legacy
 // message, including any spill-backed fields. On error the writer may contain a prefix.
 func WriteMessageJSON(out io.Writer, message aipapi.Message) (int64, error) {
-	w := identityJSON{out: out}
-	if !writeMessageIdentity(&w, reflect.ValueOf(message)) && w.err == nil {
+	w := acquireIdentityJSON(out)
+	defer releaseIdentityJSON(w)
+	ok := false
+	if messageTypedEligible(message) {
+		ok = writeMessageTyped(w, message)
+	} else {
+		ok = writeMessageIdentity(w, reflect.ValueOf(message))
+	}
+	if !ok && w.err == nil {
 		return 0, errors.New("canonical message cannot be encoded as JSON")
 	}
 	w.flush()

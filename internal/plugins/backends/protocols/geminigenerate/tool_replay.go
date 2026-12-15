@@ -8,40 +8,45 @@ import (
 	"google.golang.org/genai"
 )
 
-func toolCallPart(p aipapi.Part, toolNames map[string]string) (*genai.Part, error) {
+func (b *contentBuilder) fillToolCallPart(p aipapi.Part) error {
 	if strings.TrimSpace(p.ToolName) == "" {
-		return nil, &aipapi.RejectError{Reason: "gemini: assistant function call requires a tool name"}
+		return &aipapi.RejectError{Reason: "gemini: assistant function call requires a tool name"}
 	}
 	var args map[string]any
 	if err := jsoncodec.Unmarshal(p.Content, &args); err != nil || args == nil {
-		return nil, &aipapi.RejectError{Reason: "gemini: function call arguments must be a JSON object"}
+		return &aipapi.RejectError{Reason: "gemini: function call arguments must be a JSON object"}
 	}
 	if p.ToolCallID != "" {
-		if known := toolNames[p.ToolCallID]; known != "" && known != p.ToolName {
-			return nil, &aipapi.RejectError{Reason: "gemini: function call ID has conflicting tool names"}
+		if b.toolNames == nil {
+			b.toolNames = make(map[string]string)
 		}
-		toolNames[p.ToolCallID] = p.ToolName
+		if known := b.toolNames[p.ToolCallID]; known != "" && known != p.ToolName {
+			return &aipapi.RejectError{Reason: "gemini: function call ID has conflicting tool names"}
+		}
+		b.toolNames[p.ToolCallID] = p.ToolName
 	}
-	return &genai.Part{FunctionCall: &genai.FunctionCall{ID: p.ToolCallID, Name: p.ToolName, Args: args}}, nil
+	b.nextPart().FunctionCall = &genai.FunctionCall{ID: p.ToolCallID, Name: p.ToolName, Args: args}
+	return nil
 }
 
-func toolResponsePart(p aipapi.Part, toolNames map[string]string) (*genai.Part, error) {
+func (b *contentBuilder) fillToolResponsePart(p aipapi.Part) error {
 	name := p.ToolName
-	known := toolNames[p.ToolCallID]
+	known := b.toolNames[p.ToolCallID]
 	if strings.TrimSpace(name) == "" {
 		name = known
 	}
 	if name == "" {
-		return nil, &aipapi.RejectError{Reason: "gemini: tool result requires a name or a matching prior call"}
+		return &aipapi.RejectError{Reason: "gemini: tool result requires a name or a matching prior call"}
 	}
 	if known != "" && known != name {
-		return nil, &aipapi.RejectError{Reason: "gemini: tool result name does not match the prior function call"}
+		return &aipapi.RejectError{Reason: "gemini: tool result name does not match the prior function call"}
 	}
 	response, err := toolResponseObject(p)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: p.ToolCallID, Name: name, Response: response}}, nil
+	b.nextPart().FunctionResponse = &genai.FunctionResponse{ID: p.ToolCallID, Name: name, Response: response}
+	return nil
 }
 
 func toolResponseObject(p aipapi.Part) (map[string]any, error) {

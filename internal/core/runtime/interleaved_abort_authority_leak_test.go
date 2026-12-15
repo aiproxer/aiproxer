@@ -486,7 +486,7 @@ func TestInterleavedClose_AfterExecutorAssigned_BlocksFirstRecv(t *testing.T) {
 	thinkerID, execID := waitAssignedExecutorRecv(t, s, entered, done)
 	assertPayloadBaselinesReleased(t, s.thinker)
 	facts := receiveRequestFacts(s.executor)
-	if len(facts.baseline.Items)+len(facts.baseline.Messages) == 0 {
+	if len(facts.baseline.Items) == 0 {
 		t.Fatal("executor lost active request history before close")
 	}
 	if err := s.Close(); err != nil {
@@ -852,8 +852,6 @@ func (c *payloadLifetimeCounter) CountCall(_ context.Context, in accountingapp.C
 		if len(in.Call.Items) == 1 && len(in.Call.Items[0].Content) == 2 && in.Call.Items[0].Content[1].TextBlob == c.blob {
 			text = &in.Call.Items[0].Content[0].Text
 		}
-	} else if len(in.Call.Messages) == 1 && len(in.Call.Messages[0].Parts) == 2 && in.Call.Messages[0].Parts[1].TextBlob == c.blob {
-		text = &in.Call.Messages[0].Parts[0].Text
 	}
 	if text == nil {
 		c.invalid = true
@@ -936,7 +934,7 @@ func TestVisibleInterleavedKeepsOnlyNeededBaselines(t *testing.T) {
 	before := receiveRequestFacts(thinker)
 	recvPayloadCommit(t.Context(), t, rig.stream)
 	after := receiveRequestFacts(thinker)
-	if len(after.conversationFilteredBaseline.Messages)+len(after.conversationFilteredBaseline.Items) != 0 {
+	if len(after.conversationFilteredBaseline.Items) != 0 {
 		t.Error("thinker kept the filtered replay view despite having no projection to reassert")
 	}
 	if !reflect.DeepEqual(before.baseline, after.baseline) || !reflect.DeepEqual(before.ingressCall, after.ingressCall) {
@@ -1066,7 +1064,7 @@ func assertPayloadBaselinesReleased(t *testing.T, rs *retryRecvStream) {
 	t.Helper()
 	f := receiveRequestFacts(rs)
 	for _, call := range []aipapi.Call{f.baseline, f.ingressCall, f.conversationFilteredBaseline} {
-		if len(call.Items)+len(call.Messages)+len(call.Instructions)+len(call.Tools) != 0 {
+		if len(call.Items)+len(call.Instructions)+len(call.Tools) != 0 {
 			t.Fatal("runtime still owns a request baseline after withdrawal")
 		}
 	}

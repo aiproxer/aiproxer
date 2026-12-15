@@ -1039,7 +1039,7 @@ func testOpenAIResponsesStream(t *testing.T) {
 	script := smokeScript()
 	provider := newOpenAILegacyProvider(t, canary, script)
 	h := startFamilySUT(t, canary, openAIResponsesFrontend, kindOpenAILegacyCompatible, provider.OpenAILegacyBaseURL())
-	wire := doJSON(t.Context(), h.BaseURL()+openAIResponsesPath, openAIResponsesRequestBody(true))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openAIResponsesPath, openAIResponsesRequestBody(true))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkAgentStream(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "openai-responses stream: %v", err)
@@ -1059,7 +1059,7 @@ func testOpenAIResponsesCollect(t *testing.T) {
 	script := smokeScript()
 	provider := newOpenAILegacyProvider(t, canary, script)
 	h := startFamilySUT(t, canary, openAIResponsesFrontend, kindOpenAILegacyCompatible, provider.OpenAILegacyBaseURL())
-	wire := doJSON(t.Context(), h.BaseURL()+openAIResponsesPath, openAIResponsesRequestBody(false))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openAIResponsesPath, openAIResponsesRequestBody(false))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkAgentCollect(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "openai-responses collect: %v", err)
@@ -1079,7 +1079,7 @@ func testAnthropicStream(t *testing.T) {
 	script := smokeScript()
 	provider := newAnthropicMessagesProvider(t, canary, script)
 	h := startFamilySUT(t, canary, anthropicFrontend, kindAnthropicCompatible, provider.AnthropicBaseURL())
-	wire := doJSON(t.Context(), h.BaseURL()+anthropicMessagesPath, anthropicMessagesRequestBody(true))
+	wire := h.doJSON(t.Context(), h.BaseURL()+anthropicMessagesPath, anthropicMessagesRequestBody(true))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkAnthropicStream(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "anthropic stream: %v", err)
@@ -1097,7 +1097,7 @@ func testAnthropicCollect(t *testing.T) {
 	script := smokeScript()
 	provider := newAnthropicMessagesProvider(t, canary, script)
 	h := startFamilySUT(t, canary, anthropicFrontend, kindAnthropicCompatible, provider.AnthropicBaseURL())
-	wire := doJSON(t.Context(), h.BaseURL()+anthropicMessagesPath, anthropicMessagesRequestBody(false))
+	wire := h.doJSON(t.Context(), h.BaseURL()+anthropicMessagesPath, anthropicMessagesRequestBody(false))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkAnthropicCollect(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "anthropic collect: %v", err)
@@ -1125,7 +1125,7 @@ func testGeminiStream(t *testing.T) {
 	script := smokeScript()
 	provider := newAnthropicMessagesProvider(t, canary, script)
 	h := startFamilySUT(t, canary, geminiFrontend, kindAnthropicCompatible, provider.AnthropicBaseURL())
-	wire := doJSON(t.Context(), geminiURL(h, "streamGenerateContent"), geminiGenerateRequestBody())
+	wire := h.doJSON(t.Context(), geminiURL(h, "streamGenerateContent"), geminiGenerateRequestBody())
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkGeminiStream(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "gemini stream: %v", err)
@@ -1145,7 +1145,7 @@ func testGeminiCollect(t *testing.T) {
 	script := smokeScript()
 	provider := newAnthropicMessagesProvider(t, canary, script)
 	h := startFamilySUT(t, canary, geminiFrontend, kindAnthropicCompatible, provider.AnthropicBaseURL())
-	wire := doJSON(t.Context(), geminiURL(h, "generateContent"), geminiGenerateRequestBody())
+	wire := h.doJSON(t.Context(), geminiURL(h, "generateContent"), geminiGenerateRequestBody())
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkGeminiCollect(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "gemini collect: %v", err)
@@ -1165,7 +1165,7 @@ func testOpenResponsesStream(t *testing.T) {
 	script := smokeScript()
 	provider := newOpenAILegacyProvider(t, canary, script)
 	h := startFamilySUT(t, canary, openResponsesFrontend, kindOpenAILegacyCompatible, provider.OpenAILegacyBaseURL())
-	wire := doJSON(t.Context(), h.BaseURL()+openResponsesPath, openResponsesRequestBody(true))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openResponsesPath, openResponsesRequestBody(true))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkAgentStream(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "openresponses stream: %v", err)
@@ -1185,7 +1185,7 @@ func testOpenResponsesCollect(t *testing.T) {
 	script := smokeScript()
 	provider := newOpenAILegacyProvider(t, canary, script)
 	h := startFamilySUT(t, canary, openResponsesFrontend, kindOpenAILegacyCompatible, provider.OpenAILegacyBaseURL())
-	wire := doJSON(t.Context(), h.BaseURL()+openResponsesPath, openResponsesRequestBody(false))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openResponsesPath, openResponsesRequestBody(false))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkAgentCollect(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "openresponses collect: %v", err)
@@ -1210,7 +1210,7 @@ func testSystemOneCollect(t *testing.T) {
 	}
 	provider := newSystemOneProvider(t, canary, script)
 	h := startFamilySUT(t, canary, systemOneFrontend, kindSystemOneCompatible, provider.SystemOneBaseURL())
-	wire := doJSON(t.Context(), h.BaseURL()+systemOneClientPath, systemOneRequestBody())
+	wire := h.doJSON(t.Context(), h.BaseURL()+systemOneClientPath, systemOneRequestBody())
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkSystemOneCollect(wire, script, h.evidence.redact); err != nil {
 		failf(t, failures, "systemone collect: %v", err)

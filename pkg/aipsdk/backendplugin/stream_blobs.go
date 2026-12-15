@@ -19,6 +19,14 @@ func BlobStreamingNegotiated(neg Negotiation) bool {
 		slices.Contains(neg.EnabledFeatures, FeatureStreamingBlobs)
 }
 
+// RawToolResultNegotiated reports whether both peers selected the
+// raw_output carrier for tool-result items.
+func RawToolResultNegotiated(neg Negotiation) bool {
+	return neg.Compatible &&
+		neg.NegotiatedMinor >= ProtocolMinorRawToolResult &&
+		slices.Contains(neg.EnabledFeatures, FeatureRawToolResult)
+}
+
 // PlanBlobTransfer returns the complete bounded Execute transfer plan, or
 // nil when the peer or any payload requires the materialized path.
 func PlanBlobTransfer(neg Negotiation, call aipapi.Call) []InvocationBlob {
@@ -39,16 +47,11 @@ func PlanBlobTransfer(neg Negotiation, call aipapi.Call) []InvocationBlob {
 		blobs = append(blobs, InvocationBlob{ID: strconv.Itoa(len(blobs)), Length: length, SHA256: blob.SHA256(), Slot: slot, Source: blob})
 		return true
 	}
-	for _, group := range []struct {
-		plane    InvocationBlobPlane
-		messages []aipapi.Message
-	}{{InvocationBlobPlaneInstruction, call.Instructions}, {InvocationBlobPlaneMessage, call.Messages}} {
-		for mi, message := range group.messages {
-			for pi, part := range message.Parts {
-				slot := InvocationBlobSlot{Plane: group.plane, ItemIndex: uint32(mi), PartIndex: uint32(pi)}
-				if !add(part.TextBlob, withBlobField(slot, InvocationBlobFieldText)) || !add(part.ContentBlob, withBlobField(slot, InvocationBlobFieldToolArgsJSON)) {
-					return nil
-				}
+	for mi, message := range call.Instructions {
+		for pi, part := range message.Parts {
+			slot := InvocationBlobSlot{Plane: InvocationBlobPlaneInstruction, ItemIndex: uint32(mi), PartIndex: uint32(pi)}
+			if !add(part.TextBlob, withBlobField(slot, InvocationBlobFieldText)) || !add(part.ContentBlob, withBlobField(slot, InvocationBlobFieldToolArgsJSON)) {
+				return nil
 			}
 		}
 	}
@@ -133,11 +136,8 @@ func invocationBlobIndexFor(inv Invocation) (invocationBlobIndex, error) {
 // lookupInvocationBlobSlot binds a descriptor to its empty DTO field.
 func lookupInvocationBlobSlot(inv *Invocation, slot InvocationBlobSlot) (func([]byte), error) {
 	switch slot.Plane {
-	case InvocationBlobPlaneInstruction, InvocationBlobPlaneMessage:
-		messages := inv.Messages
-		if slot.Plane == InvocationBlobPlaneInstruction {
-			messages = inv.Instructions
-		}
+	case InvocationBlobPlaneInstruction:
+		messages := inv.Instructions
 		if uint64(slot.ItemIndex) >= uint64(len(messages)) || uint64(slot.PartIndex) >= uint64(len(messages[slot.ItemIndex].Parts)) {
 			return nil, fmt.Errorf("%w: blob slot message part index is out of range", ErrInvalidInvocation)
 		}

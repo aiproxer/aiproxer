@@ -33,6 +33,26 @@ func TestDescribe_BothFactories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 || d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", d.ProtocolMajor, d.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", d.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
+	}
+	for _, feat := range d.Features {
+		if (feat.Name == backendplugin.FeatureExactReasoningParts || feat.Name == backendplugin.FeatureAccountingEvidence) && !feat.Required {
+			t.Fatalf("feature %s must remain Required in %v", feat.Name, d.Features)
+		}
+	}
 	kinds := map[string]backendplugin.FactoryDescriptor{}
 	for _, f := range d.Factories {
 		kinds[f.Kind] = f
@@ -262,8 +282,9 @@ func TestParity_AppServerCancelAndStaleReap(t *testing.T) {
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "a", BLegID: "b",
 		CanonicalModelID: service.FactoryKindAppServer + "/auto",
-		Messages: []backendplugin.Message{{
-			Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: new("hi")}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("hi")}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
@@ -341,8 +362,9 @@ func mustExecute(t *testing.T, inst backendplugin.ConfiguredInstance, model, tex
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "a", BLegID: "b",
 		CanonicalModelID: model,
-		Messages: []backendplugin.Message{{
-			Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}

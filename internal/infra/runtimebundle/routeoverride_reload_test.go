@@ -205,10 +205,7 @@ func TestCompileGeneration_disableHTTPKeepsPersistedOverrideEnforced(t *testing.
 
 	seed := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "clientbe:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("seed")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "seed"}}}},
 	}
 	stream, err := offExec.Execute(context.Background(), seed)
 	if err != nil {
@@ -236,10 +233,7 @@ func TestCompileGeneration_disableHTTPKeepsPersistedOverrideEnforced(t *testing.
 			ALegID:                 seed.Session.ALegID,
 		},
 		Route: aipapi.RouteIntent{Selector: "clientbe:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("next")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "next"}}}},
 	}
 	stream, err = offExec.Execute(context.Background(), next)
 	if err != nil {

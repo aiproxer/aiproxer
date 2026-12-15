@@ -1,9 +1,10 @@
 package openailegacy
 
 import (
-	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
@@ -28,7 +29,7 @@ func chatPrefixCompatible(prefix *prefixreuse.VerifiedPrefix) bool {
 	return true
 }
 
-func parseChatItems(raw []jsoncodec.RawMessage, prefix *prefixreuse.VerifiedPrefix) ([]aipapi.Item, []prefixreuse.DecodedItem, bool, error) {
+func parseChatItems(raw []jsoncodec.RawMessage, prefix *prefixreuse.VerifiedPrefix, arena *chatFieldArena) ([]aipapi.Item, []prefixreuse.DecodedItem, bool, error) {
 	out := make([]aipapi.Item, 0, len(raw))
 	var recorded []prefixreuse.DecodedItem
 	start := 0
@@ -65,7 +66,7 @@ func parseChatItems(raw []jsoncodec.RawMessage, prefix *prefixreuse.VerifiedPref
 		}
 	}
 	for i := start; i < len(raw); i++ {
-		group, err := parseChatMessageItems(raw[i], i)
+		group, err := parseChatMessageItemsArena(raw[i], i, arena)
 		record := prefixreuse.DecodedItem{SourceIndex: i, Outcome: prefixreuse.DecodedItems}
 		switch {
 		case err == nil:
@@ -101,7 +102,13 @@ func chatSourceCoverageComplete(group []aipapi.Item) bool {
 	return true
 }
 
-func parseChatMessageItems(raw jsoncodec.RawMessage, source int) ([]aipapi.Item, error) {
+func parseChatMessageItemsArena(raw jsoncodec.RawMessage, source int, arena *chatFieldArena) ([]aipapi.Item, error) {
+	if arena == nil {
+		arena = &chatFieldArena{}
+	}
+	if fields, ok := scanChatMessageFields(raw); ok {
+		return parseChatMessageItemsScanned(raw, source, fields, arena)
+	}
 	var wire struct {
 		Role             string               `json:"role"`
 		Name             jsoncodec.RawMessage `json:"name"`
@@ -116,49 +123,101 @@ func parseChatMessageItems(raw jsoncodec.RawMessage, source int) ([]aipapi.Item,
 	if err := jsoncodec.UnmarshalValidated(raw, &wire); err != nil {
 		return nil, fmt.Errorf("openailegacy: message json: %w", err)
 	}
-	role, err := mapRole(wire.Role)
-	if err != nil {
-		return nil, fmt.Errorf("openailegacy: role: %w", err)
-	}
-	name, err := decodeParticipantName(raw, wire.Name)
+	return parseChatMessageItemsDecoded(raw, source, wire.Role, wire.Name, wire.Content, wire.Refusal, wire.ToolCallID, wire.ToolCalls, wire.FunctionCall, wire.ReasoningContent, wire.Reasoning, arena)
+}
+
+func parseChatMessageItemsScanned(raw jsoncodec.RawMessage, source int, fields chatMessageFields, arena *chatFieldArena) ([]aipapi.Item, error) {
+	roleText, err := decodeChatFieldString(fields.role)
 	if err != nil {
 		return nil, err
 	}
-	if name != nil && strings.EqualFold(strings.TrimSpace(wire.Role), "developer") {
+	toolCallID, err := decodeChatFieldString(fields.toolCallID)
+	if err != nil {
+		return nil, err
+	}
+	reasoningContent, err := decodeChatFieldStringPtr(fields.reasoningContent)
+	if err != nil {
+		return nil, err
+	}
+	reasoning, err := decodeChatFieldStringPtr(fields.reasoning)
+	if err != nil {
+		return nil, err
+	}
+	return parseChatMessageItemsDecoded(raw, source, roleText, fields.name, fields.content, fields.refusal, toolCallID, fields.toolCalls, fields.functionCall, reasoningContent, reasoning, arena)
+}
+
+func decodeChatFieldString(raw []byte) (string, error) {
+	var s string
+	if len(raw) == 0 || jsonpresence.IsJSONNull(raw) {
+		return s, nil
+	}
+	if fast, ok := fastJSONString(raw); ok {
+		return fast, nil
+	}
+	if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
+		return "", fmt.Errorf("openailegacy: message json: %w", err)
+	}
+	return s, nil
+}
+
+func decodeChatFieldStringPtr(raw []byte) (*string, error) {
+	if len(raw) == 0 || jsonpresence.IsJSONNull(raw) {
+		return nil, nil
+	}
+	s, err := decodeChatFieldString(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func parseChatMessageItemsDecoded(raw jsoncodec.RawMessage, source int, roleText string, nameRaw, contentRaw, refusalRaw jsoncodec.RawMessage, toolCallID string, toolCallsRaw, functionCallRaw jsoncodec.RawMessage, reasoningContent, reasoning *string, arena *chatFieldArena) ([]aipapi.Item, error) {
+	if arena == nil {
+		arena = &chatFieldArena{}
+	}
+	role, err := mapRole(roleText)
+	if err != nil {
+		return nil, fmt.Errorf("openailegacy: role: %w", err)
+	}
+	name, err := decodeParticipantName(raw, nameRaw)
+	if err != nil {
+		return nil, err
+	}
+	if name != nil && strings.EqualFold(strings.TrimSpace(roleText), "developer") {
 		role = aipapi.RoleDeveloper
 	}
-	if role != aipapi.RoleAssistant && jsonpresence.IsPresentNonNullJSON(wire.Refusal) {
+	if role != aipapi.RoleAssistant && jsonpresence.IsPresentNonNullJSON(refusalRaw) {
 		return nil, frontendpipe.DecodeFieldError("refusal is only supported on assistant messages")
 	}
 	var items []aipapi.Item
 	correlationUnavailable := false
 	switch role {
 	case aipapi.RoleTool:
-		if strings.TrimSpace(wire.ToolCallID) == "" {
+		if strings.TrimSpace(toolCallID) == "" {
 			return nil, errSkipMalformedHistory
 		}
-		if _, err := parseToolMessageContent(wire.Content); err != nil {
+		if _, err := parseToolMessageContent(contentRaw); err != nil {
 			return nil, fmt.Errorf("openailegacy: tool message content: %w", err)
 		}
-		items = []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: strings.TrimSpace(wire.ToolCallID), Output: string(wire.Content), RawOutput: true}}}
+		items = []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: strings.TrimSpace(toolCallID), Output: string(contentRaw), RawOutput: true}}}
 	case aipapi.RoleAssistant:
-		refusal, err := topLevelAssistantRefusal(wire.Refusal, wire.Content)
+		refusal, err := topLevelAssistantRefusal(refusalRaw, contentRaw)
 		if err != nil {
 			return nil, err
 		}
-		parts, err := parseAssistantMessageContent(wire.Content, wire.ReasoningContent, wire.Reasoning, refusal)
+		parts, err := parseAssistantMessageContent(contentRaw, reasoningContent, reasoning, refusal, arena)
 		if err != nil {
 			return nil, err
 		}
 		if len(parts) != 0 {
 			items = append(items, chatContentItem(role, parts))
 		}
-		if jsonpresence.IsPresentNonNullJSON(wire.ToolCalls) {
-			if err := frontendlimits.Bytes("tool_calls", len(wire.ToolCalls), frontendlimits.MaxRawJSONPayload); err != nil {
+		if jsonpresence.IsPresentNonNullJSON(toolCallsRaw) {
+			if err := frontendlimits.Bytes("tool_calls", len(toolCallsRaw), frontendlimits.MaxRawJSONPayload); err != nil {
 				return nil, err
 			}
 			var calls []jsoncodec.RawMessage
-			if err := jsoncodec.UnmarshalValidated(wire.ToolCalls, &calls); err != nil {
+			if err := jsoncodec.UnmarshalValidated(toolCallsRaw, &calls); err != nil {
 				return nil, fmt.Errorf("openailegacy: tool_calls: %w", err)
 			}
 			for _, rawCall := range calls {
@@ -173,11 +232,11 @@ func parseChatMessageItems(raw jsoncodec.RawMessage, source int) ([]aipapi.Item,
 				items = append(items, aipapi.Item{Kind: aipapi.ItemKindToolCall, ToolCall: call})
 			}
 		}
-		if jsonpresence.IsPresentNonNullJSON(wire.FunctionCall) {
-			if err := frontendlimits.Bytes("function_call", len(wire.FunctionCall), frontendlimits.MaxRawJSONPayload); err != nil {
+		if jsonpresence.IsPresentNonNullJSON(functionCallRaw) {
+			if err := frontendlimits.Bytes("function_call", len(functionCallRaw), frontendlimits.MaxRawJSONPayload); err != nil {
 				return nil, err
 			}
-			call, err := parseChatToolCall(wire.FunctionCall, true, source)
+			call, err := parseChatToolCall(functionCallRaw, true, source)
 			if err != nil && !errors.Is(err, errSkipMalformedHistory) {
 				return nil, err
 			}
@@ -190,7 +249,7 @@ func parseChatMessageItems(raw jsoncodec.RawMessage, source int) ([]aipapi.Item,
 			return nil, errEmptyAssistantMessage
 		}
 	default:
-		parts, err := parseChatContent(wire.Content)
+		parts, err := parseChatContentArena(contentRaw, arena)
 		if err != nil {
 			return nil, fmt.Errorf("openailegacy: message content: %w", err)
 		}
@@ -199,9 +258,17 @@ func parseChatMessageItems(raw jsoncodec.RawMessage, source int) ([]aipapi.Item,
 		}
 		items = []aipapi.Item{chatContentItem(role, parts)}
 	}
-	groupID := fmt.Sprintf("chat-message-v1:%x", sha256.Sum256(raw))
+	groupHash := aipapi.GroupIDHash128(raw)
+	var groupBuf [48]byte
+	copy(groupBuf[:], "chat-message-v2:")
+	hex.Encode(groupBuf[16:], groupHash[:])
+	groupID := string(groupBuf[:])
 	for i := range items {
-		items[i].ID = fmt.Sprintf("chat-item-%d-%d", source, i)
+		var idBuf [48]byte
+		id := strconv.AppendInt(append(idBuf[:0], "chat-item-"...), int64(source), 10)
+		id = append(id, '-')
+		id = strconv.AppendInt(id, int64(i), 10)
+		items[i].ID = string(id)
 		items[i].Status = aipapi.ItemStatusCompleted
 		items[i].MessageEnvelope = &aipapi.MessageEnvelope{GroupID: groupID, Index: i, Count: len(items), Origin: aipapi.MessageOriginMessages, Role: role, Name: name, ToolCorrelationUnavailable: correlationUnavailable}
 	}
@@ -231,7 +298,7 @@ func chatContentItem(role aipapi.Role, parts []aipapi.Part) aipapi.Item {
 	return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: role, Content: content}
 }
 
-func parseAssistantMessageContent(content jsoncodec.RawMessage, reasoningContent, reasoningAlias *string, refusal *aipapi.Part) ([]aipapi.Part, error) {
+func parseAssistantMessageContent(content jsoncodec.RawMessage, reasoningContent, reasoningAlias *string, refusal *aipapi.Part, arena *chatFieldArena) ([]aipapi.Part, error) {
 	var parts []aipapi.Part
 	reasoningText, _ := chatAssistantReasoningText(reasoningContent, reasoningAlias)
 	if reasoningText != "" {
@@ -241,7 +308,7 @@ func parseAssistantMessageContent(content jsoncodec.RawMessage, reasoningContent
 		parts = append(parts, aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: reasoningText}})
 	}
 	if jsonpresence.IsPresentNonNullJSON(content) {
-		cp, err := parseAssistantContent(content, refusal)
+		cp, err := parseAssistantContentArena(content, refusal, arena)
 		if err != nil && !errors.Is(err, errEmptyChatContent) {
 			return nil, fmt.Errorf("openailegacy: assistant content: %w", err)
 		}

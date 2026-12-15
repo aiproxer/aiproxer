@@ -1,14 +1,11 @@
 package runtimebundle
 
 import (
-	"context"
 	"maps"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/affinity"
-	affinitymem "github.com/aiproxer/aiproxer/internal/core/affinity/memorystore"
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/policy"
@@ -54,80 +51,6 @@ func (s *sharedMutableRuntime) candidateRoutingViews(active map[string]BackendSt
 	health := routinghealth.CandidateHealthPolicyFromState(cfg, s.healthState, nowFn)
 	return newAffinityView(s.affinity, active), newHealthView(newHealthRegistry(health), active)
 }
-
-type affinityRegistry struct {
-	store           *affinitymem.Store
-	mu              sync.Mutex
-	bindingIdentity map[affinity.Key]BackendStateIdentity
-}
-
-func newAffinityRegistry() *affinityRegistry {
-	return &affinityRegistry{store: affinitymem.New(), bindingIdentity: make(map[affinity.Key]BackendStateIdentity)}
-}
-
-type affinityView struct {
-	reg    *affinityRegistry
-	active map[string]BackendStateIdentity
-}
-
-func newAffinityView(reg *affinityRegistry, active map[string]BackendStateIdentity) *affinityView {
-	cp := make(map[string]BackendStateIdentity, len(active))
-	maps.Copy(cp, active)
-	return &affinityView{reg: reg, active: cp}
-}
-
-func (v *affinityView) Get(ctx context.Context, key affinity.Key) (affinity.Binding, bool, error) {
-	if v == nil || v.reg == nil {
-		return affinity.Binding{}, false, nil
-	}
-	b, ok, err := v.reg.store.Get(ctx, key)
-	if err != nil || !ok {
-		return b, ok, err
-	}
-	backend := strings.TrimSpace(b.BackendID)
-	active, present := v.active[backend]
-	if !present || backend == "" {
-		return affinity.Binding{}, false, nil
-	}
-	v.reg.mu.Lock()
-	stored, have := v.reg.bindingIdentity[key]
-	v.reg.mu.Unlock()
-	if !have || !stored.Compatible(active) {
-		return affinity.Binding{}, false, nil
-	}
-	return b, true, nil
-}
-
-func (v *affinityView) Set(ctx context.Context, binding affinity.Binding) error {
-	if v == nil || v.reg == nil {
-		return nil
-	}
-	if err := v.reg.store.Set(ctx, binding); err != nil {
-		return err
-	}
-	backend := strings.TrimSpace(binding.BackendID)
-	if id, ok := v.active[backend]; ok && binding.Key.Valid() {
-		v.reg.mu.Lock()
-		v.reg.bindingIdentity[binding.Key] = id
-		v.reg.mu.Unlock()
-	}
-	return nil
-}
-
-func (v *affinityView) Delete(ctx context.Context, key affinity.Key) error {
-	if v == nil || v.reg == nil {
-		return nil
-	}
-	if err := v.reg.store.Delete(ctx, key); err != nil {
-		return err
-	}
-	v.reg.mu.Lock()
-	delete(v.reg.bindingIdentity, key)
-	v.reg.mu.Unlock()
-	return nil
-}
-
-var _ affinity.Store = (*affinityView)(nil)
 
 type healthRegistry struct{ inner policy.CandidateHealth }
 
@@ -225,28 +148,3 @@ func backendIDFromCandidateKey(candidateKey string) string {
 	}
 	return candidateKey[:i]
 }
-
-type processAffinityHandle struct{ reg *affinityRegistry }
-
-func (h *processAffinityHandle) Get(ctx context.Context, key affinity.Key) (affinity.Binding, bool, error) {
-	if h == nil || h.reg == nil {
-		return affinity.Binding{}, false, nil
-	}
-	return h.reg.store.Get(ctx, key)
-}
-
-func (h *processAffinityHandle) Set(ctx context.Context, binding affinity.Binding) error {
-	if h == nil || h.reg == nil {
-		return nil
-	}
-	return h.reg.store.Set(ctx, binding)
-}
-
-func (h *processAffinityHandle) Delete(ctx context.Context, key affinity.Key) error {
-	if h == nil || h.reg == nil {
-		return nil
-	}
-	return h.reg.store.Delete(ctx, key)
-}
-
-var _ affinity.Store = (*processAffinityHandle)(nil)

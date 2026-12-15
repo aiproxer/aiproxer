@@ -26,6 +26,7 @@ type codexOpenEnv struct {
 	inputFingerprints []string
 	staticFP          *payloadStaticFingerprints
 	client            *http.Client
+	streamClient      *http.Client
 	endpoint          string
 	downgrade         downgradePolicy
 	turns             *sessionTurnCounter
@@ -75,6 +76,7 @@ func prepareCodexOpenEnv(ctx context.Context, cfg *Config, call aipapi.Call, can
 		turnNo:            turnNo,
 		inputFingerprints: inputFingerprints,
 		client:            client,
+		streamClient:      streamingHTTPClient(client),
 		endpoint:          responsesEndpoint(cfg.BaseURL),
 		downgrade:         policy,
 		turns:             turns,
@@ -83,6 +85,24 @@ func prepareCodexOpenEnv(ctx context.Context, cfg *Config, call aipapi.Call, can
 		nativeOriginal:    nativeOriginal,
 		nativeOriginalFP:  fingerprintInputItemsReusing(nativeOriginal.Input, payload.Input, inputFingerprints),
 	}, nil
+}
+
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared
+// for the HTTPS streaming attempt. http.Client.Timeout bounds the whole
+// exchange including body reads, so a stream on the timed client dies
+// mid-stream once the timeout elapses even while events keep arriving.
+// The copy shares the caller's Transport, Jar, and CheckRedirect and never
+// mutates the caller client: codexOpenEnv.client stays the timed client for
+// OAuth refresh and the WebSocket dialer's transport borrow, and the
+// native-compaction coordinator keeps cfg.HTTPClient timed for its unary
+// whole-body read. Nil and already-zero-timeout clients pass through.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
 }
 
 func (env *codexOpenEnv) prepareNativeContext(ctx context.Context, cfg *Config, call aipapi.Call, model string, coordinator *NativeContextCoordinator, onCommit func()) error {
@@ -314,7 +334,7 @@ func (env *codexOpenEnv) newAttempt(ctx context.Context, cfg *Config, call aipap
 		ctx:           ctx,
 		cfg:           cfg,
 		call:          call,
-		client:        env.client,
+		client:        env.streamClient,
 		endpoint:      env.endpoint,
 		convID:        env.convID,
 		originalModel: env.originalModel,

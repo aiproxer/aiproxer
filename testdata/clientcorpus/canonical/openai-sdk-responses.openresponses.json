@@ -12,7 +12,6 @@
       "Selector": "gpt-4o"
     },
     "Instructions": null,
-    "Messages": null,
     "Items": [
       {
         "kind": "message",

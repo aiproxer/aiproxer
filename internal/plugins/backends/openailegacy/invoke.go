@@ -9,7 +9,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
-	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
@@ -223,31 +222,7 @@ func hasNamedInstructions(instructions []aipapi.Message) bool {
 }
 
 func buildChatMessages(call *aipapi.Call) ([]openai.ChatCompletionMessageParamUnion, error) {
-	if call.HasItemAuthority() {
-		return buildOrderedChatMessages(call)
-	}
-	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(call.Messages)+1)
-
-	if hasNamedInstructions(call.Instructions) {
-		for _, m := range call.Instructions {
-			u, err := messageToChatParam(m)
-			if err != nil {
-				return nil, fmt.Errorf("openailegacy: instruction: %w", err)
-			}
-			out = append(out, u)
-		}
-	} else if inst := aipapi.JoinInstructionText(call.Instructions); inst != "" {
-		out = append(out, openai.SystemMessage(inst))
-	}
-
-	for _, m := range protocols.SeparateLeadingUserToolResults(call.Messages) {
-		u, err := messageToChatParam(m)
-		if err != nil {
-			return nil, fmt.Errorf("openailegacy: chat message: %w", err)
-		}
-		out = append(out, u)
-	}
-	return out, nil
+	return buildOrderedChatMessages(call)
 }
 
 func messageToChatParam(m aipapi.Message) (openai.ChatCompletionMessageParamUnion, error) {

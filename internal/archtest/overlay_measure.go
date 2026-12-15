@@ -221,8 +221,10 @@ var proxyMemoryOverlayPathMarkers = []string{
 // NativePlanningOverlayMax credits the measured native planning/binding files,
 // including the new 99-line native signer from the Bedrock control-plane slice.
 // The five previously claimed files measure 550 lines; the new file was absent
-// before #2521. No reserve or existing host-wiring credit is added.
-const NativePlanningOverlayMax = 649
+// before #2521. No reserve or existing host-wiring credit is added. Task 1.1
+// of 2600-07 adds five legacy-entry normalization wiring lines to
+// native_plan.go.
+const NativePlanningOverlayMax = 654
 
 type pathMarkerOverlaySpec struct {
 	name       string

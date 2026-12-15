@@ -72,7 +72,7 @@ func TestCanonicalSpillHost_ProxyMemoryCapturesAndRecalls(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	observed := make(chan int64, 2)
-	handler := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+	handler, _ := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
   auth_mode: external
 access:

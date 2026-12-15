@@ -46,6 +46,28 @@ func supportsReplay(p backendplugin.ResolvedProfile) bool {
 	return p.ReasoningReplaySupported || p.Capabilities.ReasoningReplay
 }
 
+// replaySupportForCall extends the profile replay claim for one call: a
+// replay-enabled plugin backend declares the Responses dialect, and the
+// host bridge (bridgeCallForPlugin, the same transform execution runs)
+// delivers OpenResponses-dialect history in that dialect, so the
+// openresponses dialect is claimed exactly when the bridge succeeds on
+// this call — admission never claims what execution would not deliver.
+func replaySupportForCall(p backendplugin.ResolvedProfile, call aipapi.Call, neg backendplugin.Negotiation) aipapi.ReasoningReplaySupport {
+	support := replaySupportFromProfile(p)
+	if len(support.Dialects) == 0 || !callHasOpenResponsesReasoning(call) {
+		return support
+	}
+	for _, d := range support.Dialects {
+		if aipapi.NormalizeReasoningDialect(d) == aipapi.ReasoningDialectOpenResponsesItemV1 {
+			return support
+		}
+	}
+	if _, bridged, err := bridgeCallForPlugin(call, neg); err == nil && bridged {
+		support.Dialects = append(support.Dialects, aipapi.ReasoningDialectOpenResponsesItemV1)
+	}
+	return support
+}
+
 func replaySupportFromProfile(p backendplugin.ResolvedProfile) aipapi.ReasoningReplaySupport {
 	if !supportsReplay(p) {
 		return aipapi.ReasoningReplaySupport{}
@@ -98,7 +120,7 @@ func Build(session ExecuteSession, profile backendplugin.ResolvedProfile, opt Op
 	}
 	replayEnabled := supportsReplay(profile)
 	configuredCaps, configuredDialect := be.Caps, be.DialectSupport
-	be.ResolveSupport = func(ctx context.Context, _ aipapi.Call, cand routing.AttemptCandidate) execbackend.SupportObservation {
+	be.ResolveSupport = func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.SupportObservation {
 		p, err := resolveProfile(ctx, cand)
 		if err != nil {
 			return execbackend.SupportObservation{Caps: configuredCaps, Dialect: configuredDialect}
@@ -107,7 +129,7 @@ func Build(session ExecuteSession, profile backendplugin.ResolvedProfile, opt Op
 			Caps: capsToAipapi(p.Capabilities), Dialect: backendplugin.DialectSupportToAipapi(p.DialectSupport),
 		}
 		if replayEnabled {
-			support.Replay = replaySupportFromProfile(p)
+			support.Replay = replaySupportForCall(p, call, opt.Negotiation)
 		}
 		return support
 	}
@@ -152,12 +174,12 @@ func Build(session ExecuteSession, profile backendplugin.ResolvedProfile, opt Op
 	be.TransportCaps = transportCapsFromProfile(profile, "")
 
 	if replayEnabled {
-		be.ResolveReplaySupport = func(ctx context.Context, _ aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+		be.ResolveReplaySupport = func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			p, err := resolveProfile(ctx, cand)
 			if err != nil {
 				return aipapi.ReasoningReplaySupport{}
 			}
-			return replaySupportFromProfile(p)
+			return replaySupportForCall(p, call, opt.Negotiation)
 		}
 	}
 

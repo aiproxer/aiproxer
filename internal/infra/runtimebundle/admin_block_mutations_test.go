@@ -125,6 +125,10 @@ func adminProcess(ctx context.Context, t *testing.T, path string, log *slog.Logg
 }
 
 func TestAdminBlockRuntime_RestartHydratesAllOwnersAndConvergesAfterStartupContextEnds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "continuity.db")
 	first := adminProcess(t.Context(), t, path, testkit.DiscardLogger())
 	host := &Host{process: first}
@@ -199,6 +203,10 @@ func TestAdminBlockRuntime_RestartHydratesAllOwnersAndConvergesAfterStartupConte
 }
 
 func TestAdminBlockRuntime_OutageRetainsStateAndLogsBoundedRecovery(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
+	t.Parallel()
 	logs := &adminLogCapture{changed: make(chan struct{}, 20)}
 	ps := adminProcess(t.Context(), t, filepath.Join(t.TempDir(), "continuity.db"), slog.New(slog.NewTextHandler(logs, nil)))
 	host := &Host{process: ps}
@@ -224,6 +232,7 @@ func TestAdminBlockRuntime_OutageRetainsStateAndLogsBoundedRecovery(t *testing.T
 }
 
 func TestAdminBlockRuntime_LocalWarningAndConfiguredFailures(t *testing.T) {
+	t.Parallel()
 	logs := &adminLogCapture{changed: make(chan struct{}, 20)}
 	cfg := &config.Config{Routing: config.RoutingConfig{MaxAttempts: 3}, Continuity: config.ContinuityConfig{InMemory: true}}
 	makeProcess := func() (*ProcessServices, error) {
@@ -396,6 +405,10 @@ func (h *stalledAdminRead) BeforeQuery(ctx context.Context, event *bun.QueryEven
 func (*stalledAdminRead) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func TestAdminBlockRuntime_RollbackCancelsAndJoinsWorkerBeforeProvider(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
+	t.Parallel()
 	seed := adminProcess(t.Context(), t, filepath.Join(t.TempDir(), "continuity.db"), testkit.DiscardLogger())
 	if err := seed.AdminBlocks.Close(); err != nil {
 		t.Fatal(err)
@@ -453,6 +466,7 @@ func TestAdminBlockRuntime_RollbackCancelsAndJoinsWorkerBeforeProvider(t *testin
 }
 
 func TestAdminBlockRuntime_CloseJoinsAdmittedCommitBeforeBorrowedStoreClose(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	set := coreauth.NewBlockSet(nil, nil)
 	repo := &identityRepository{put: func(_ context.Context, _ string, rule adminblocks.Rule, _ time.Time) (adminblocks.Snapshot, error) {
@@ -502,6 +516,7 @@ func TestAdminBlockRuntime_CloseJoinsAdmittedCommitBeforeBorrowedStoreClose(t *t
 }
 
 func TestSessionMutation_DelayedDeletionCannotEraseNewerReblock(t *testing.T) {
+	t.Parallel()
 	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	repo := &identityRepository{del: func(context.Context, string, adminblocks.Kind, string, scope.Qualifier, time.Time) (adminblocks.DeleteResult, error) {
 		if err := c.ApplySessionSnapshot(3, []leglifecycle.SessionBlock{{ALegID: "session", Reason: "provided"}}); err != nil {
@@ -537,6 +552,7 @@ func TestSessionMutation_DelayedDeletionCannotEraseNewerReblock(t *testing.T) {
 }
 
 func TestSessionMutation_CanceledCompetingReservationDoesNotWriteOrLeak(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 		live := c.StartObservedALeg("session", true, leglifecycle.LiveFacts{})
@@ -585,6 +601,7 @@ func (r lostBlockAcknowledgement) Put(ctx context.Context, sharing string, rule 
 }
 
 func TestSessionMutation_UnknownCommittedOutcomeReconcilesWithoutReplayingCancellation(t *testing.T) {
+	t.Parallel()
 	ps := adminProcess(t.Context(), t, filepath.Join(t.TempDir(), "continuity.db"), testkit.DiscardLogger())
 	if err := ps.AdminBlocks.Close(); err != nil {
 		t.Fatal(err)
@@ -608,6 +625,7 @@ func TestSessionMutation_UnknownCommittedOutcomeReconcilesWithoutReplayingCancel
 }
 
 func TestSessionMutation_DurableFailureNeverCancelsOrFallsBack(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []error{errors.New("rollback"), context.DeadlineExceeded} {
 		c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 		live := c.StartObservedALeg("session", true, leglifecycle.LiveFacts{})
@@ -624,6 +642,7 @@ func TestSessionMutation_DurableFailureNeverCancelsOrFallsBack(t *testing.T) {
 }
 
 func TestSessionMutation_CommitExcludesNoLifecycleLocksAndWithdrawsRegisteredFirst(t *testing.T) {
+	t.Parallel()
 	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	live := c.StartObservedALeg("session", true, leglifecycle.LiveFacts{})
 	defer live.End()
@@ -697,6 +716,7 @@ func TestSessionMutation_CommitExcludesNoLifecycleLocksAndWithdrawsRegisteredFir
 }
 
 func TestSessionMutation_MissingDoesNotWriteAndNaturalCompletionRemainsAccepted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		turn       bool
@@ -739,6 +759,7 @@ func TestSessionMutation_MissingDoesNotWriteAndNaturalCompletionRemainsAccepted(
 }
 
 func TestIdentityMutation_SQLiteQualifiedOwnersSurviveRefreshRestartAndExactDelete(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "continuity.db")
 	ps := adminProcess(t.Context(), t, path, testkit.DiscardLogger())
 	host := &Host{process: ps}
@@ -803,6 +824,7 @@ func TestIdentityMutation_SQLiteQualifiedOwnersSurviveRefreshRestartAndExactDele
 }
 
 func TestAdminBlockSnapshots_UnsupportedQualificationCannotInstallGlobalRules(t *testing.T) {
+	t.Parallel()
 	qualifier := scope.Qualifier{Tenant: scope.Known("tenant-a")}
 	b := &adminBlockMutations{address: coregeoip.NewIPBlocks(time.Now)}
 	address := adminblocks.Snapshot{Kind: adminblocks.Address, Revision: 1, Rules: []adminblocks.Rule{{Kind: adminblocks.Address, Key: "192.0.2.0/24", Qualifier: qualifier}}}
@@ -816,6 +838,7 @@ func TestAdminBlockSnapshots_UnsupportedQualificationCannotInstallGlobalRules(t 
 }
 
 func TestIdentityMutation_UnknownCommitRefreshNeverReplaysLiveWithdrawal(t *testing.T) {
+	t.Parallel()
 	ps := adminProcess(t.Context(), t, filepath.Join(t.TempDir(), "continuity.db"), testkit.DiscardLogger())
 	if err := ps.AdminBlocks.Close(); err != nil {
 		t.Fatal(err)
@@ -850,6 +873,7 @@ func (a blockTestAuthorizer) Authorize(_ *http.Request, op sdkmanagement.Operati
 }
 
 func TestIdentityMutation_OrganizationalCommitBeforeLiveWithdrawal(t *testing.T) {
+	t.Parallel()
 	for _, qualifier := range []scope.Qualifier{{}, {Tenant: scope.Known("org")}} {
 		for _, kind := range []coreauth.BlockKind{"tenant", "department"} {
 			for _, outcome := range []string{"committed", "failed", "unknown"} {
@@ -928,6 +952,7 @@ func TestIdentityMutation_OrganizationalCommitBeforeLiveWithdrawal(t *testing.T)
 }
 
 func TestIdentityMutation_CommittedWholeSnapshotAndReadFreeAdmission(t *testing.T) {
+	t.Parallel()
 	set := coreauth.NewBlockSet(nil, nil)
 	repo := &identityRepository{}
 	host := &Host{process: &ProcessServices{IdentityBlocks: set, AdminBlocks: &adminBlockMutations{repository: repo, scope: "fleet-a", identity: set}}}
@@ -1007,6 +1032,7 @@ func TestIdentityMutation_CommittedWholeSnapshotAndReadFreeAdmission(t *testing.
 }
 
 func TestIdentityMutation_DelayedDeleteAndStalePutCannotEraseNewerReblock(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind coreauth.BlockKind
 		view scope.PrincipalScopeView
@@ -1063,6 +1089,7 @@ func testIdentityMutationStaleResponses(t *testing.T, kind coreauth.BlockKind, v
 }
 
 func TestIdentityMutation_UnavailableAndGuardsPreserveStateAndLiveWork(t *testing.T) {
+	t.Parallel()
 	set := coreauth.NewBlockSet(nil, nil)
 	key := coreauth.BlockKey{Kind: coreauth.PrincipalBlock, ID: "alice"}
 	if _, err := set.Put(key, "last-known", 0); err != nil {
@@ -1119,6 +1146,7 @@ func TestIdentityMutation_UnavailableAndGuardsPreserveStateAndLiveWork(t *testin
 }
 
 func TestIdentityMutation_NilBindingRetainsLocalPath(t *testing.T) {
+	t.Parallel()
 	set := coreauth.NewBlockSet(nil, nil)
 	host := &Host{process: &ProcessServices{IdentityBlocks: set}}
 	key := coreauth.BlockKey{Kind: coreauth.PrincipalBlock, ID: "alice"}
@@ -1150,6 +1178,7 @@ func ipManagementCall(t *testing.T, host *Host) func(string, string, string) *ht
 }
 
 func TestIPMutation_CommittedSnapshotNormalizationAndIngress(t *testing.T) {
+	t.Parallel()
 	set := coregeoip.NewIPBlocks(time.Now)
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	live := coord.StartObservedALeg("live", false, leglifecycle.LiveFacts{ClientIP: "::ffff:192.0.2.3"})
@@ -1229,6 +1258,7 @@ func TestIPMutation_CommittedSnapshotNormalizationAndIngress(t *testing.T) {
 }
 
 func TestIPMutation_UnavailableAndGuardsPreserveStateAndLiveWork(t *testing.T) {
+	t.Parallel()
 	set := coregeoip.NewIPBlocks(time.Now)
 	prefix := netip.MustParsePrefix("192.0.2.0/24")
 	if _, err := set.Put(prefix, 0, "last-known"); err != nil {
@@ -1272,6 +1302,7 @@ func TestIPMutation_UnavailableAndGuardsPreserveStateAndLiveWork(t *testing.T) {
 }
 
 func TestIPMutation_DelayedDeleteAndStalePutCannotEraseNewerReblock(t *testing.T) {
+	t.Parallel()
 	set := coregeoip.NewIPBlocks(time.Now)
 	repo := &identityRepository{}
 	host := &Host{process: &ProcessServices{IPBlocks: set, AdminBlocks: &adminBlockMutations{repository: repo, scope: "fleet-a", address: set}}}
@@ -1300,6 +1331,7 @@ func TestIPMutation_DelayedDeleteAndStalePutCannotEraseNewerReblock(t *testing.T
 }
 
 func TestIPSnapshot_ValidationBoundExpiryAndReasonPresence(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	set := coregeoip.NewIPBlocks(func() time.Time { return now })
 	prefix := netip.MustParsePrefix("192.0.2.0/24")
@@ -1372,6 +1404,7 @@ func TestIPSnapshot_ValidationBoundExpiryAndReasonPresence(t *testing.T) {
 }
 
 func TestIPMutation_NilBindingRetainsLocalPath(t *testing.T) {
+	t.Parallel()
 	set := coregeoip.NewIPBlocks(time.Now)
 	host := &Host{process: &ProcessServices{IPBlocks: set}}
 	prefix := netip.MustParsePrefix("192.0.2.0/24")

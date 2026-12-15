@@ -57,7 +57,7 @@ func TestHandleUnion_responseIncomplete_mapsTerminal(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.raw), &u); err != nil {
 				t.Fatal(err)
 			}
-			s := &sdkStream{}
+			s := &responsesStream{}
 			if err := s.handleUnion(u); err != nil {
 				t.Fatalf("handleUnion: %v", err)
 			}
@@ -95,7 +95,7 @@ func TestHandleUnion_responseCompleted_staysClean(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &u); err != nil {
 		t.Fatal(err)
 	}
-	s := &sdkStream{}
+	s := &responsesStream{}
 	if err := s.handleUnion(u); err != nil {
 		t.Fatalf("handleUnion: %v", err)
 	}

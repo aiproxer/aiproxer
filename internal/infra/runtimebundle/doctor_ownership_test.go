@@ -27,6 +27,7 @@ func doctorDiscoveryConfig(pluginRoot string) config.BackendDiscoveryConfig {
 // verified artifact and that Close releases the handle before removing the
 // aip-plugin-doctor-* root.
 func TestResolveConfiguredArtifact_ReturnsOwnedStaging(t *testing.T) {
+	t.Parallel()
 	root := StageLocalStubForTest(t)
 	owned, err := resolveConfiguredArtifact(doctorDiscoveryConfig(root), "local-stub")
 	if err != nil {
@@ -61,6 +62,9 @@ func TestResolveConfiguredArtifact_ReturnsOwnedStaging(t *testing.T) {
 // failed descriptor loop (no trusted artifact for the kind) removes its
 // aip-plugin-doctor-* staging root instead of leaking it.
 func TestResolveConfiguredArtifact_FailedDescriptorLoopCleansStaging(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	// Isolate the temp root: production creates staging via
 	// os.MkdirTemp("", "aip-plugin-doctor-*"), which lands in os.TempDir()
 	// — a process-global directory shared with every concurrent go test
@@ -108,7 +112,7 @@ func badDoctorRoot(t *testing.T) string {
   "build_id":"test",
   "executable":%q,
   "sha256":"%064x",
-  "protocol_major":1,
+  "protocol_major":2,
   "protocol_min_minor":0,
   "protocol_max_minor":0,
   "platforms":[{"os":%q,"arch":%q}],

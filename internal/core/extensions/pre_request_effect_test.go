@@ -33,7 +33,6 @@ func TestPreRequestEffect_WholeAdmissionAcceptsBeforeCommit(t *testing.T) {
 				case "deny":
 					return prerequest.Deny("no"), nil
 				case "invalid":
-					call.Messages = nil
 					call.Items = nil
 				case "cancel":
 					cancel()

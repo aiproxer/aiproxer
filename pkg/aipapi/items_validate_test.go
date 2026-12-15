@@ -9,51 +9,39 @@ import (
 )
 
 func TestAdmitCandidate_ItemInstructionEnvelopeRetainsReasoningDowngrade(t *testing.T) {
-	for _, ordered := range []bool{false, true} {
-		name := "legacy"
-		if ordered {
-			name = "items"
-		}
-		t.Run(name, func(t *testing.T) {
-			call := aipapi.Call{
-				Instructions: []aipapi.Message{{
-					Role: aipapi.RoleAssistant,
-					Parts: []aipapi.Part{
-						aipapi.TextPart("keep this instruction"),
-						{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
-							Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "unreplayable reasoning",
-						}},
-					},
+	call := aipapi.Call{
+		Instructions: []aipapi.Message{{
+			Role: aipapi.RoleAssistant,
+			Parts: []aipapi.Part{
+				aipapi.TextPart("keep this instruction"),
+				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+					Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "unreplayable reasoning",
 				}},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("input")}}},
-			}
-			if ordered {
-				call.Items = []aipapi.Item{{
-					Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
-					Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "input"}},
-				}}
-				call.Messages = nil
-			}
-			if err := call.Validate(); err != nil {
-				t.Fatal(err)
-			}
-			caps := aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems)
-			result := admitWithPolicy(call, caps, aipapi.ReasoningReplaySupport{}, aipapi.DialectSupport{}, aipapi.AttemptLogSkip)
-			if result.Kind != aipapi.NegotiationDowngrade {
-				t.Errorf("log_skip must retain the legacy downgrade, got %s: %v", result.Kind, result.Err())
-			}
-			attempt := aipapi.CloneCall(call)
-			if !aipapi.StripReasoningForAttempt(&attempt) {
-				t.Error("attempt strip omitted the instruction envelope")
-			}
-			if len(attempt.Instructions) != 1 || len(attempt.Instructions[0].Parts) != 1 ||
-				attempt.Instructions[0].Parts[0].Text != "keep this instruction" {
-				t.Errorf("attempt instructions retain unreplayable reasoning or lost text: %+v", attempt.Instructions)
-			}
-			if len(call.Instructions[0].Parts) != 2 || call.Instructions[0].Parts[1].Reasoning.Text != "unreplayable reasoning" {
-				t.Fatal("source instruction envelope was mutated")
-			}
-		})
+			},
+		}},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "input"}},
+		}},
+	}
+	if err := call.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems)
+	result := admitWithPolicy(call, caps, aipapi.ReasoningReplaySupport{}, aipapi.DialectSupport{}, aipapi.AttemptLogSkip)
+	if result.Kind != aipapi.NegotiationDowngrade {
+		t.Errorf("log_skip must retain the downgrade, got %s: %v", result.Kind, result.Err())
+	}
+	attempt := aipapi.CloneCall(call)
+	if !aipapi.StripReasoningForAttempt(&attempt) {
+		t.Error("attempt strip omitted the instruction envelope")
+	}
+	if len(attempt.Instructions) != 1 || len(attempt.Instructions[0].Parts) != 1 ||
+		attempt.Instructions[0].Parts[0].Text != "keep this instruction" {
+		t.Errorf("attempt instructions retain unreplayable reasoning or lost text: %+v", attempt.Instructions)
+	}
+	if len(call.Instructions[0].Parts) != 2 || call.Instructions[0].Parts[1].Reasoning.Text != "unreplayable reasoning" {
+		t.Fatal("source instruction envelope was mutated")
 	}
 }
 
@@ -119,12 +107,8 @@ func TestCallValidateForAssembly(t *testing.T) {
 		{"missing identity", func(c *aipapi.Call) { c.Items[1].ToolResult.CallID = "" }},
 		{"invalid UTF-8", func(c *aipapi.Call) { c.Items[0].ToolCall.Arguments = string([]byte{0xff}) }},
 		{"oversized result", func(c *aipapi.Call) { c.Items[1].ToolResult.Output = string(make([]byte, aipapi.MaxPartTextBytes+1)) }},
-		{"conflicting authorities", func(c *aipapi.Call) {
-			c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}
-		}},
-		{"legacy invalid JSON", func(c *aipapi.Call) {
-			c.Items = nil
-			c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: []byte("{")}}}}
+		{"invalid JSON", func(c *aipapi.Call) {
+			c.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: "{"}}}}
 		}},
 		{"forward reference", func(c *aipapi.Call) {
 			c.Items = append([]aipapi.Item{{Kind: aipapi.ItemKindItemReference, Reference: &aipapi.ItemReference{ID: "call"}}}, c.Items...)

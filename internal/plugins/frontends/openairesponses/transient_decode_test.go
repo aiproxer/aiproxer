@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
@@ -28,7 +29,7 @@ func TestTransientDecode_OrderedParity(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			decoded, err := openairesponses.DecodeCreateRequest([]byte(body), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
 			require.NoError(t, err)
-			require.Nil(t, decoded.Call.Messages)
+			require.True(t, decoded.Call.HasItemAuthority())
 			history := struct {
 				Instructions []aipapi.Message
 				Items        []aipapi.Item
@@ -40,6 +41,20 @@ func TestTransientDecode_OrderedParity(t *testing.T) {
 			require.Equal(t, string(want), string(got))
 		})
 	}
+}
+
+// Claim: an oversize reasoning item ID is rejected at the frontend
+// ordered-decode guard with the Reasoning.ID field path, like every
+// other reasoning field bound there.
+// Source: validateInputMessage reasoning bounds (Dialect/Text/
+// Signature/Opaque); ID bound added for ReasoningPart.ID (#2886).
+// Mutant: omit the ID bound -> oversize ID surfaces late from call
+// validation (or not at all on this path) -> FAIL.
+func TestTransientDecode_OversizeReasoningIDRejected2886(t *testing.T) {
+	body := fmt.Sprintf(`{"model":"m","input":[{"type":"reasoning","id":%q,"summary":[{"type":"summary_text","text":"t"}]}]}`, strings.Repeat("r", aipapi.MaxRefStringBytes+1))
+	_, err := openairesponses.DecodeCreateRequest([]byte(body), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "Reasoning.ID")
 }
 
 func TestTransientDecode_WhitespaceOnlyInputRejected(t *testing.T) {

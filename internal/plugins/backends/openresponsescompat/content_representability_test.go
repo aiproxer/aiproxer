@@ -37,6 +37,60 @@ func TestRepresentableContentPartKinds_includeFileVideoExtension(t *testing.T) {
 	}
 }
 
+// Claim: the request builder admits message-embedded reasoning in the
+// exact-field dialects (Responses/OpenResponses item v1): it expands
+// embedded parts into standalone reasoning items before the per-item
+// length pre-pass, so MaxItemBytes measures exactly the item stream
+// finally encoded. Foreign-dialect embedded reasoning (anthropic
+// redacted thinking) stays fail-closed at the same gate.
+// Source: buildCreateSkeleton expansion + checkRepresentable dialect gate.
+// Mutant: admit embedded reasoning without expanding before the
+// pre-pass -> embedded reasoning encodes (split) while MaxItemBytes
+// measured the unsplit message -> FAIL; admit foreign dialects ->
+// opaque payloads reach the pinned profile -> FAIL.
+// Updated from the #2898 pin (which rejected all embedded reasoning and
+// deferred admission here) per the stacked bridge plan.
+func TestBuildCreateRequest_MessageEmbeddedReasoningAdmittedExactDialects2886(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{
+		Items: []aipapi.Item{{
+			Kind:   aipapi.ItemKindMessage,
+			ID:     "msg-1",
+			Status: aipapi.ItemStatusCompleted,
+			Role:   aipapi.RoleAssistant,
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
+					ID:                      "rs_1",
+					Dialect:                 aipapi.ReasoningDialectOpenAIResponsesItemV1,
+					Text:                    "plan",
+					Summary:                 []byte(`[{"type":"summary_text","text":"plan"}]`),
+					SummaryPresent:          true,
+					EncryptedContent:        []byte(`"enc-opaque"`),
+					EncryptedContentPresent: true,
+				}},
+				{Kind: aipapi.ContentPartText, Text: "answer"},
+			},
+		}},
+	}
+	body, err := buildCreateRequest("my-or", testSpec(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+	if err != nil {
+		t.Fatalf("exact-dialect embedded reasoning must be admitted via expansion: %v", err)
+	}
+	if !strings.Contains(string(body), `"type":"reasoning"`) || !strings.Contains(string(body), `"rs_1"`) || !strings.Contains(string(body), `"enc-opaque"`) {
+		t.Fatalf("expanded reasoning item must carry identity and encrypted_content, got %s", body)
+	}
+
+	call.Items[0].Content[0].Reasoning.Dialect = aipapi.ReasoningDialectAnthropicRedactedThinkingV1
+	call.Items[0].Content[0].Reasoning.Opaque = []byte(`{"type":"redacted_thinking","data":"abc123"}`)
+	_, err = buildCreateRequest("my-or", testSpec(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+	if err == nil {
+		t.Fatal("foreign-dialect embedded reasoning must stay fail-closed")
+	}
+	if !strings.Contains(err.Error(), "cannot be encoded to the OpenResponses profile") {
+		t.Fatalf("rejection must name the pinned-profile representability gate, got: %v", err)
+	}
+}
+
 func TestConfig_DefaultCapabilitiesDoNotClaimAnnotations(t *testing.T) {
 	t.Parallel()
 	cfg := mustConfig(t, "inst", minimalYAML)
@@ -180,5 +234,38 @@ func TestBackend_FileVideoExtensionContentForwardedLosslessly(t *testing.T) {
 		if !strings.Contains(body, marker) {
 			t.Fatalf("upstream wire missing %q:\n%s", marker, body)
 		}
+	}
+}
+
+// Claim: the skeleton builder enforces its item-authority contract at
+// its own boundary: a non-item-authority call (Items unset) fails closed
+// with ErrUnrepresentable instead of encoding an empty item stream that
+// silently drops its content (#2886 representability gate).
+// Source: buildCreateRequestBody documents an item-authoritative call;
+// production entries normalise authority before calling, but the gate
+// loop in buildCreateSkeleton only inspects Items, so a call without
+// item authority would otherwise pass with all content dropped. (The
+// pre-wire-clean-break legacy-Messages variant of this fixture was
+// retired when the public Call.Messages authority was deleted.)
+// Mutant: expand Items unconditionally -> the non-item-authority call
+// becomes an empty expanded stream, checkRepresentable passes, and the
+// request encodes with the reasoning (and every message) gone -> FAIL.
+func TestBuildCreateSkeleton_NonItemAuthorityFailsClosed2886(t *testing.T) {
+	t.Parallel()
+	noItems := aipapi.Call{Instructions: []aipapi.Message{
+		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{
+			{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+				Dialect: aipapi.ReasoningDialectAnthropicRedactedThinkingV1,
+				Opaque:  []byte(`{"type":"redacted_thinking","data":"abc123"}`),
+			}},
+			aipapi.TextPart("answer"),
+		}},
+	}}
+	_, err := buildCreateRequest("my-or", testSpec(), noItems, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+	if err == nil {
+		t.Fatal("non-item-authority call must fail closed at the skeleton boundary")
+	}
+	if !strings.Contains(err.Error(), ErrUnrepresentable.Error()) {
+		t.Fatalf("non-item-authority rejection must be ErrUnrepresentable, got: %v", err)
 	}
 }

@@ -8,7 +8,7 @@ import (
 )
 
 func TestUserResultProjection_EnvelopeAndCorrelation(t *testing.T) {
-	call := aipapi.Call{Messages: []aipapi.Message{
+	messages := []aipapi.Message{
 		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
 			{Kind: aipapi.PartJSON, ToolCallID: "a", ToolName: "work", Content: []byte("{}")},
 			{Kind: aipapi.PartJSON, ToolCallID: "b", ToolName: "work", Content: []byte("{}")},
@@ -18,12 +18,13 @@ func TestUserResultProjection_EnvelopeAndCorrelation(t *testing.T) {
 			{Kind: aipapi.PartToolResult, ToolCallID: "b", Text: " second\n"},
 			aipapi.TextPart("continue"),
 		}},
-	}}
+	}
+	call := envelopeCall(t, nil, messages)
 	before := aipapi.CloneCall(call)
 	ordered, positions, err := aipapi.AdaptCallForCandidateWithPositions(call, envelopeTarget(true))
 	require.NoError(t, err)
 	require.NoError(t, ordered.Validate())
-	require.Nil(t, positions, "expanded messages cannot claim one-to-one positions")
+	require.Nil(t, positions, "no adaptation is required for an ordered candidate")
 	require.Len(t, ordered.Items, 5)
 	require.Equal(t, &aipapi.ToolResultItem{CallID: "a"}, ordered.Items[2].ToolResult)
 	require.Equal(t, &aipapi.ToolResultItem{CallID: "b", Output: " second\n"}, ordered.Items[3].ToolResult)
@@ -32,9 +33,16 @@ func TestUserResultProjection_EnvelopeAndCorrelation(t *testing.T) {
 	restored, positions, err := aipapi.AdaptCallForCandidateWithPositions(ordered, envelopeTarget(false))
 	require.NoError(t, err)
 	require.NoError(t, restored.Validate())
-	require.Nil(t, positions)
-	require.Equal(t, before.Messages, restored.Messages)
-	restored.Messages[1].Metadata["trace"] = "changed"
+	occs := aipapi.AuthorityOccurrences(ordered)
+	require.Len(t, positions, len(occs), "adaptation preserves one-to-one occurrence correspondence")
+	for i, occ := range occs {
+		require.Equal(t, occ.Position, positions[i], "positions are the identity occurrences")
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(restored, envelopeTarget(false))
+	require.NoError(t, err)
+	require.Equal(t, messages, view.Messages)
+	require.Empty(t, view.Instructions)
+	view.Messages[1].Metadata["trace"] = "changed"
 	require.Equal(t, "private", ordered.Items[2].MessageEnvelope.Metadata["trace"])
 	require.Equal(t, before, call)
 
@@ -56,8 +64,11 @@ func TestEmptyResultValidation_RemainsNarrow(t *testing.T) {
 			require.ErrorContains(t, call.Validate(), "non-empty Text")
 		})
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("")}}}}
+	call := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("")}}},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+	}
 	require.ErrorContains(t, call.Validate(), "non-empty Text")
-	call.Messages[0].Parts = []aipapi.Part{{Kind: aipapi.PartToolResult}}
+	call.Instructions[0].Parts = []aipapi.Part{{Kind: aipapi.PartToolResult}}
 	require.ErrorContains(t, call.Validate(), "requires ToolCallID")
 }

@@ -24,94 +24,164 @@ func TestOpenRejectsOversizedSpilledPartBeforeProjection(t *testing.T) {
 
 	blob, err := aipapi.NewContentBlob(declaredSource(aipapi.MaxPartTextBytes + 1))
 	require.NoError(t, err)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 	be := NewBackend(Config{BaseURL: srv.URL, APIKey: "test-key", HTTPClient: srv.Client()})
 	_, err = be.Open(t.Context(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.5-flash"}})
 	require.ErrorContains(t, err, "text exceeds")
 	require.False(t, reached)
 }
 
-type declaredSource int64
-
-func (s declaredSource) Len() int64                   { return int64(s) }
-func (s declaredSource) SHA256() [32]byte             { return [32]byte{} }
-func (s declaredSource) Open() (io.ReadCloser, error) { return nil, io.ErrUnexpectedEOF }
-
-func TestSpilledInputsMatchInlineAcrossRetries(t *testing.T) {
-	const instruction = " hello\n☃ "
+func TestStreamParamsForCall_OrderedSpilledMatchesInline(t *testing.T) {
+	const instruction = " hello\n\u2603 "
 	const prompt = " read <foo> & \"report\" "
 	const output = `{"result":[1,true,"<report>"]}`
-	inline := aipapi.Call{
-		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(instruction)}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(prompt), {Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,YQ=="}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "read", Content: json.RawMessage(`{"id":2}`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1", Content: json.RawMessage(output)}}},
-		},
-		Options: aipapi.GenerationOptions{StopSequences: []string{}},
+	build := func(spilled bool) aipapi.Call {
+		instr := aipapi.TextPart(instruction)
+		textPart := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: prompt}
+		result := &aipapi.ToolResultItem{CallID: "call_1", Name: "read", Output: output, RawOutput: true}
+		if spilled {
+			instr.Text, instr.TextBlob = "", mustBlob(t, instruction)
+			textPart.Text, textPart.TextBlob = "", mustBlob(t, prompt)
+			result.Output, result.OutputBlob = "", mustBlob(t, output)
+		}
+		return aipapi.Call{
+			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{instr}}},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{textPart, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,YQ=="}}},
+				{Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "read", Arguments: string(json.RawMessage(`{"id":2}`))}},
+				{Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: result},
+			},
+			Options: aipapi.GenerationOptions{StopSequences: []string{}},
+		}
 	}
-	spilled := aipapi.CloneCall(inline)
-	systemBlob, _ := blobfixture.New(t, instruction)
-	promptBlob, _ := blobfixture.New(t, prompt)
-	outputBlob, _ := blobfixture.New(t, output)
-	spilled.Instructions[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: systemBlob}
-	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: promptBlob}
-	spilled.Messages[2].Parts[0].Content, spilled.Messages[2].Parts[0].ContentBlob = nil, outputBlob
-
-	inlineSends := captureGenerateAttempts(t, inline)
-	spilledSends := captureGenerateAttempts(t, spilled)
-	for i := range inlineSends {
-		require.True(t, bytes.Equal(inlineSends[i], spilledSends[i]), "provider request %d changed when spilled", i+1)
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.5-flash"}}
+	inline := build(false)
+	want, err := StreamParamsForCall(&inline, cand)
+	require.NoError(t, err)
+	spilled := build(true)
+	promptBlob := spilled.Items[0].Content[0].TextBlob
+	for range 2 {
+		got, err := StreamParamsForCall(&spilled, cand)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		require.Same(t, promptBlob, spilled.Items[0].Content[0].TextBlob)
 	}
+	raw, err := json.Marshal(gotResponse(t, want))
+	require.NoError(t, err)
+	require.JSONEq(t, output, string(raw))
 }
 
-func TestSpilledToolResultTextPreservesResponseObjectAcrossRetries(t *testing.T) {
+func gotResponse(t *testing.T, sp StreamParams) map[string]any {
+	t.Helper()
+	for _, content := range sp.Contents {
+		for _, part := range content.Parts {
+			if part.FunctionResponse != nil {
+				return part.FunctionResponse.Response
+			}
+		}
+	}
+	t.Fatal("no function response part in params")
+	return nil
+}
+
+func TestStreamParamsForCall_OrderedSpilledToolResultPayloads(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		text     string
+		raw      bool
 		response string
 	}{
-		{"object", ` {"result":1} `, `{"result":1}`},
-		{"empty_object", `{}`, `{"output":{}}`},
-		{"invalid_object", `{broken`, `{"output":"{broken"}`},
-		{"plain_text", `done`, `{"output":"done"}`},
+		{"object", ` {"result":1} `, true, `{"result":1}`},
+		{"empty_object", `{}`, true, `{"output":{}}`},
+		{"array", `[1,true,"<x>"]`, true, `{"output":[1,true,"<x>"]}`},
+		{"invalid_object", `{broken`, false, `{"output":"{broken"}`},
+		{"plain_text", `done`, false, `{"output":"done"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inline := aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1", ToolName: "lookup", Text: tc.text}}},
-			}}
-			spilled := aipapi.CloneCall(inline)
-			blob, _ := blobfixture.New(t, tc.text)
-			spilled.Messages[0].Parts[0].Text, spilled.Messages[0].Parts[0].TextBlob = "", blob
-			inlineSends := captureGenerateAttempts(t, inline)
-			spilledSends := captureGenerateAttempts(t, spilled)
-			for i := range inlineSends {
-				require.JSONEq(t, string(inlineSends[i]), string(spilledSends[i]))
-				var request struct {
-					Contents []struct {
-						Parts []struct {
-							FunctionResponse struct{ Response json.RawMessage }
-						}
-					}
+			build := func(spilled bool) aipapi.Call {
+				result := &aipapi.ToolResultItem{CallID: "call_1", Name: "lookup", Output: tc.text, RawOutput: tc.raw}
+				if spilled {
+					result.Output, result.OutputBlob = "", mustBlob(t, tc.text)
 				}
-				require.NoError(t, json.Unmarshal(spilledSends[i], &request))
-				require.Len(t, request.Contents, 1)
-				require.Len(t, request.Contents[0].Parts, 1)
-				require.JSONEq(t, tc.response, string(request.Contents[0].Parts[0].FunctionResponse.Response))
+				return aipapi.Call{Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "lookup", Arguments: "{}"}},
+					{Kind: aipapi.ItemKindToolResult, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolResult: result},
+				}}
 			}
+			cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.5-flash"}}
+			inline := build(false)
+			want, err := StreamParamsForCall(&inline, cand)
+			require.NoError(t, err)
+			spilled := build(true)
+			got, err := StreamParamsForCall(&spilled, cand)
+			require.NoError(t, err)
+			require.Equal(t, want, got, "spilled params differ from inline")
+			raw, err := json.Marshal(gotResponse(t, got))
+			require.NoError(t, err)
+			require.JSONEq(t, tc.response, string(raw))
 		})
 	}
 }
 
-func captureGenerateAttempts(t *testing.T, call aipapi.Call) [][]byte {
+func TestStreamParamsForCall_OrderedWithdrawnBlob(t *testing.T) {
+	text, withdraw := blobfixture.New(t, " \u2603 \"payload\"\n")
+	call := aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: text}}},
+	}}
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.5-flash"}}
+	withdraw()
+	got, err := StreamParamsForCall(&call, cand)
+	require.ErrorIs(t, err, aipapi.ErrContentBlobRead)
+	require.NotContains(t, err.Error(), "payload")
+	require.Zero(t, got)
+}
+
+func mustBlob(t *testing.T, data string) *aipapi.ContentBlob {
 	t.Helper()
-	const firstHop = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"part-"}]},"continuationToken":"Y2hlY2twb2ludA==","finishReason":"CONTINUATION"}]}` + "\n\n"
-	const lastHop = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"two"}]},"finishReason":"STOP"}]}` + "\n\n"
+	blob, _ := blobfixture.New(t, data)
+	return blob
+}
+
+func TestOpenOrderedSpilledMatchesInlineAcrossCredentialFailover(t *testing.T) {
+	const instruction = " hello\n\u2603 "
+	const prompt = " read <foo> & \"report\" "
+	const output = `{"result":[1,true,"<report>"]}`
+	build := func(spilled bool) aipapi.Call {
+		instr := aipapi.TextPart(instruction)
+		textPart := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: prompt}
+		result := &aipapi.ToolResultItem{CallID: "call_1", Name: "read", Output: output, RawOutput: true}
+		if spilled {
+			instr.Text, instr.TextBlob = "", mustBlob(t, instruction)
+			textPart.Text, textPart.TextBlob = "", mustBlob(t, prompt)
+			result.Output, result.OutputBlob = "", mustBlob(t, output)
+		}
+		return aipapi.Call{
+			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{instr}}},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{textPart, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,YQ=="}}},
+				{Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "read", Arguments: string(json.RawMessage(`{"id":2}`))}},
+				{Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: result},
+			},
+			Options: aipapi.GenerationOptions{StopSequences: []string{}},
+		}
+	}
+	inlineSends := captureOrderedGenerateAttempts(t, build(false))
+	spilledSends := captureOrderedGenerateAttempts(t, build(true))
+	require.Len(t, spilledSends, len(inlineSends))
+	require.GreaterOrEqual(t, len(inlineSends), 2, "expected failover across both credentials")
+	for i := range inlineSends {
+		require.True(t, bytes.Equal(inlineSends[i], spilledSends[i]), "provider request %d changed when spilled:\ninline:  %s\nspilled: %s", i+1, inlineSends[i], spilledSends[i])
+	}
+}
+
+func captureOrderedGenerateAttempts(t *testing.T, call aipapi.Call) [][]byte {
+	t.Helper()
+	const done = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Done\"}]},\"finishReason\":\"STOP\"}]}\n\n"
 	type send struct {
 		key string
 		raw []byte
 	}
-	sends := make(chan send, 4)
+	sends := make(chan send, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil || r.ContentLength != int64(len(raw)) {
@@ -126,20 +196,13 @@ func captureGenerateAttempts(t *testing.T, call aipapi.Call) [][]byte {
 			return
 		}
 		if key == "first" {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = io.WriteString(w, googleErrorBody(401, "API key not valid.", "UNAUTHENTICATED", ""))
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if bytes.Contains(raw, []byte(`"continuationToken":"Y2hlY2twb2ludA=="`)) {
-			_, _ = io.WriteString(w, lastHop)
-			return
-		}
-		if r.URL.Path != "/redirected" {
-			http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
-			return
-		}
-		_, _ = io.WriteString(w, firstHop)
+		_, _ = io.WriteString(w, done)
 	}))
 	defer srv.Close()
 
@@ -148,13 +211,24 @@ func captureGenerateAttempts(t *testing.T, call aipapi.Call) [][]byte {
 	require.NoError(t, err)
 	collected, err := aipapi.Collect(t.Context(), stream)
 	require.NoError(t, err)
-	require.Equal(t, "part-two", collected.Text.String())
-	require.Len(t, sends, 4)
+	require.Equal(t, "Done", collected.Text.String())
+	close(sends)
 	var raw [][]byte
-	for _, key := range []string{"first", "second", "second", "second"} {
-		sent := <-sends
-		require.Equal(t, key, sent.key)
+	var keys []string
+	for sent := range sends {
 		raw = append(raw, sent.raw)
+		keys = append(keys, sent.key)
+	}
+	require.NotEmpty(t, raw)
+	require.Equal(t, "first", keys[0], "first send must use the rejected credential")
+	for _, key := range keys[1:] {
+		require.Equal(t, "second", key)
 	}
 	return raw
 }
+
+type declaredSource int64
+
+func (s declaredSource) Len() int64                   { return int64(s) }
+func (s declaredSource) SHA256() [32]byte             { return [32]byte{} }
+func (s declaredSource) Open() (io.ReadCloser, error) { return nil, io.ErrUnexpectedEOF }

@@ -15,9 +15,6 @@ func TestDecisionCall_ExclusiveAuthority(t *testing.T) {
 	// request would let the invalid-payload check at the end of this test
 	// satisfy the subtest assertion for the wrong reason.
 	for name, mutate := range map[string]func(*aipapi.Call){
-		"messages": func(c *aipapi.Call) {
-			c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("text")}}}
-		},
 		"instructions": func(c *aipapi.Call) { c.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem}} },
 		"items":        func(c *aipapi.Call) { c.Items = []aipapi.Item{} },
 		"continuation": func(c *aipapi.Call) { c.PreviousResponseID = "parent" },

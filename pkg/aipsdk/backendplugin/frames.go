@@ -243,16 +243,16 @@ func eventPayloadBytes(e *CanonicalEvent) uint64 {
 		n += uint64(len(e.Error.Code)) + uint64(len(e.Error.Message))
 	}
 	if e.Usage != nil && e.Usage.RawUsageJSON.State() == RawJSONValue {
-		n += uint64(len(e.Usage.RawUsageJSON.Bytes()))
+		n += uint64(len(e.Usage.RawUsageJSON.view()))
 	}
 	if e.ReasoningSummary.State() == RawJSONValue {
-		n += uint64(len(e.ReasoningSummary.Bytes()))
+		n += uint64(len(e.ReasoningSummary.view()))
 	}
 	if e.ReasoningContent.State() == RawJSONValue {
-		n += uint64(len(e.ReasoningContent.Bytes()))
+		n += uint64(len(e.ReasoningContent.view()))
 	}
 	if e.ReasoningEncryptedContent.State() == RawJSONValue {
-		n += uint64(len(e.ReasoningEncryptedContent.Bytes()))
+		n += uint64(len(e.ReasoningEncryptedContent.view()))
 	}
 	return n
 }

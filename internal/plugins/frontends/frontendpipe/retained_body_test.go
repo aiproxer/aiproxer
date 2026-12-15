@@ -17,7 +17,7 @@ func TestRetainedBody_OptionalHistoryCannotLoseMandatoryPermit(t *testing.T) {
 			limiter := decodeqos.New(1, 100)
 			body := retainedBody{limiter: limiter}
 			t.Cleanup(body.close)
-			old, err := body.grow(t.Context(), nil, 10, 10)
+			old, err := body.grow(t.Context(), nil, 10, 10, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -43,7 +43,7 @@ func TestRetainedBody_OptionalHistoryCannotLoseMandatoryPermit(t *testing.T) {
 			if scenario == "insufficient-history" {
 				preferred = 100
 			}
-			next, err := body.grow(t.Context(), old, 20, preferred, history)
+			next, err := body.grow(t.Context(), old, 20, preferred, true, history)
 			if rival != nil {
 				rival()
 			}
@@ -72,17 +72,17 @@ func TestRetainedBodyGrowthChargesOverlap(t *testing.T) {
 	body := retainedBody{limiter: limiter}
 	t.Cleanup(body.close)
 
-	old, err := body.grow(t.Context(), nil, 5, 5)
+	old, err := body.grow(t.Context(), nil, 5, 5, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old = append(old, "abcde"...)
-	_, err = body.grow(t.Context(), old, 8, 8)
+	_, err = body.grow(t.Context(), old, 8, 8, true)
 	var denied retainedAdmissionError
 	if !errors.As(err, &denied) || denied.decision.Status != http.StatusTooManyRequests {
 		t.Fatalf("old 5 plus new 8 must not fit in 12: %v", err)
 	}
-	fresh, err := body.grow(t.Context(), old, 7, 8)
+	fresh, err := body.grow(t.Context(), old, 7, 8, true)
 	if err != nil || cap(fresh) != 7 || string(fresh) != "abcde" {
 		t.Fatalf("exact replacement at overlap limit: body=%q cap=%d err=%v", fresh, cap(fresh), err)
 	}
@@ -156,7 +156,7 @@ func TestCanonicalCaptureShrinkStaging(t *testing.T) {
 			limiter := decodeqos.New(1, budget)
 			retained := retainedBody{limiter: limiter}
 			t.Cleanup(retained.close)
-			tail, err := retained.grow(t.Context(), nil, 16, 16)
+			tail, err := retained.grow(t.Context(), nil, 16, 16, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -185,7 +185,7 @@ func TestCanonicalCaptureStagingGrowthChargesOverlap(t *testing.T) {
 	const block = spill.Threshold
 	retained := retainedBody{limiter: decodeqos.New(1, 2*block)}
 	t.Cleanup(retained.close)
-	tail, err := retained.grow(ctx, nil, block, block)
+	tail, err := retained.grow(ctx, nil, block, block, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,10 +28,6 @@ func mapInvocationToCall(inv Invocation) (aipapi.Call, error) {
 	if err != nil {
 		return aipapi.Call{}, err
 	}
-	messages, err := messagesToAipapi(inv.Messages)
-	if err != nil {
-		return aipapi.Call{}, err
-	}
 	toolChoice, err := ToolChoiceFromWire(inv.ToolChoice)
 	if err != nil {
 		return aipapi.Call{}, err
@@ -39,7 +35,6 @@ func mapInvocationToCall(inv Invocation) (aipapi.Call, error) {
 	call := aipapi.Call{
 		ID:             strings.TrimSpace(inv.RequestID),
 		Instructions:   instructions,
-		Messages:       messages,
 		Tools:          toolsToAipapi(inv.Tools),
 		ToolChoice:     toolChoice,
 		Options:        optionsToAipapi(inv.Options),
@@ -61,7 +56,7 @@ func mapInvocationToCall(inv Invocation) (aipapi.Call, error) {
 			mapped.Presence = aipapi.SemanticExtensionNull
 		case SemanticExtensionValue:
 			mapped.Presence = aipapi.SemanticExtensionValue
-			mapped.Data = append([]byte(nil), ext.Data.Bytes()...)
+			mapped.Data = ext.Data.Bytes()
 		}
 		call.SemanticExtensions = append(call.SemanticExtensions, mapped)
 	}

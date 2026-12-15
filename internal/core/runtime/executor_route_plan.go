@@ -95,20 +95,29 @@ func (e *Executor) prepareRouteSelector(ctx context.Context, selector string, re
 		e.BackendExecutionResolver, e.ExecutionCompositionPolicy, resolver)
 }
 
-func (e *Executor) routeAliases(ctx context.Context) *routing.AliasResolver {
-	if routing.RouteOriginFromContext(ctx) == routing.RouteOriginNamedModel {
-		return nil
+// ComposeRequestCandidates prepares one request's route selector under this
+// executor's routing configuration and returns its initial candidates. A
+// default route carrying a rejected unknown-model fallback is refused here,
+// exactly as buildRoutePlan refuses it.
+func (e *Executor) ComposeRequestCandidates(ctx context.Context, selector string, resolver routing.NativeModelResolver) ([]routing.AttemptCandidate, *routing.Selector, error) {
+	if _, err := routing.DefaultRouteFallback(ctx); err != nil {
+		return nil, nil, err
 	}
-	return e.SelectorAliases
+	sel, err := e.prepareRouteSelector(ctx, selector, resolver)
+	if err != nil {
+		return nil, nil, err
+	}
+	return routing.InitialCandidates(sel), sel, nil
+}
+
+func (e *Executor) routeAliases(ctx context.Context) *routing.AliasResolver {
+	return routing.AliasesForRouteOrigin(ctx, e.SelectorAliases)
 }
 
 func (e *Executor) buildRoutePlan(ctx context.Context, prep *preparedRequest) (*routePlanState, error) {
-	var fallback routing.ModelFallback
-	if routing.RouteOriginFromContext(ctx).IsDefaultRoute() {
-		fallback, _ = routing.ModelFallbackFromContext(ctx)
-	}
-	if fallback.Reject {
-		return nil, &routing.ModelNotFoundError{Model: fallback.Requested, Reason: fallback.Reason}
+	fallback, err := routing.DefaultRouteFallback(ctx)
+	if err != nil {
+		return nil, err
 	}
 	e.noteSelectorAuthority(ctx, prep.identity.traceID, prep.identity.routeAuth)
 	sel, err := e.prepareRouteSelector(ctx, prep.call.Route.Selector, prep.nativeResolver)

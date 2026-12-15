@@ -14,6 +14,9 @@ import (
 )
 
 func TestInspect_DiscoveredOptionalKinds_NoBuiltinCollision(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	cases := []struct {
 		kind  string

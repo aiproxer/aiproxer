@@ -54,11 +54,53 @@ func openAnthropic(ctx context.Context, hc *http.Client, baseURL, apiKey string,
 	return aipapi.CloseOnlyManagedStream{Stream: s}, nil
 }
 
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("opencode: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("opencode: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("opencode: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("opencode: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
 func anthropicRequestBody(call aipapi.Call, model string) ([]byte, error) {
 	if err := validateTextOnlyCall(call); err != nil {
 		return nil, err
 	}
-	text := firstUserText(call)
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
+	text := firstUserTextFromMessages(view.Messages)
 	payload := map[string]any{
 		"model":      model,
 		"max_tokens": 4096,
@@ -100,7 +142,15 @@ func streaming(call aipapi.Call) bool {
 }
 
 func firstUserText(call aipapi.Call) string {
-	for _, msg := range call.Messages {
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return ""
+	}
+	return firstUserTextFromMessages(view.Messages)
+}
+
+func firstUserTextFromMessages(messages []aipapi.Message) string {
+	for _, msg := range messages {
 		if msg.Role != aipapi.RoleUser {
 			continue
 		}

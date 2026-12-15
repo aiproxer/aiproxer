@@ -21,7 +21,38 @@ import (
 // helpers for ephemeral view tests
 
 func ephemeralCall(parts []aipapi.Part) aipapi.Call {
-	return aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: parts}}})}
+	content := make([]aipapi.ContentPart, 0, len(parts))
+	for _, p := range parts {
+		switch p.Kind {
+		case aipapi.PartText:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text, TextBlob: p.TextBlob})
+		case aipapi.PartRefusal:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, Refusal: p.Text, RefusalBlob: p.TextBlob, ChatRefusalContent: p.ChatRefusalContent})
+		case aipapi.PartImageRef:
+			cp := aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: p.ImageRef, ImageMIME: p.ImageMIME}
+			if len(p.Content) > 0 {
+				cp.Annotation = &aipapi.AnnotationPart{Type: "image_detail", Data: p.Content}
+			}
+			content = append(content, cp)
+		case aipapi.PartFileRef:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: p.FileRef, FileMIME: p.FileMIME, FileName: p.FileName})
+		case aipapi.PartReasoning:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: p.Reasoning})
+		case aipapi.PartToolResult:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartToolResult, Text: p.Text, TextBlob: p.TextBlob})
+		case aipapi.PartJSON:
+			cp := aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(p.Content)}
+			if len(p.Content) > 0 {
+				cp.Annotation = &aipapi.AnnotationPart{Type: "json_content", Data: p.Content}
+			}
+			content = append(content, cp)
+		default:
+			if p.Text != "" {
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text})
+			}
+		}
+	}
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: content}}}
 }
 
 func ephemeralReasoningTexts(call aipapi.Call) []string {

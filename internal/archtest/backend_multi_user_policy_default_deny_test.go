@@ -53,7 +53,7 @@ func manifestJSON(pluginID, kind, credentialMode, accessScope, executionClass st
   "build_id": "REPLACE_BUILD_ID",
   "executable": "bin/x",
   "sha256": "REPLACE_SHA256",
-  "protocol_major": 1,
+  "protocol_major": 2,
   "protocol_min_minor": 0,
   "protocol_max_minor": 0,
   "platforms": [{"os": "linux", "arch": "amd64"}],

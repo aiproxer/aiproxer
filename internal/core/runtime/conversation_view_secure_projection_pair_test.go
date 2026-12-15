@@ -15,23 +15,23 @@ import (
 
 func TestConversationViewSecureProjectionPair(t *testing.T) {
 	const after = conversationprojection.PlacementAfterMessage
-	msg := func(text string) aipapi.Message {
-		return aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}
+	msgItem := func(id, text string) aipapi.Item {
+		return aipapi.Item{Kind: aipapi.ItemKindMessage, ID: id, Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
 	}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ClientSessionID: "secure-projection-pair"},
-		Route:    libReRouteIntent(),
-		Messages: []aipapi.Message{msg("anchor"), msg("excluded"), msg("survivor")},
+		Session: aipapi.SessionRef{ClientSessionID: "secure-projection-pair"},
+		Route:   libReRouteIntent(),
+		Items:   []aipapi.Item{msgItem("m-anchor", "anchor"), msgItem("m-excluded", "excluded"), msgItem("m-survivor", "survivor")},
 	}
-	identityOf := func(m aipapi.Message) conversationprojection.MessageIdentity {
+	identityOf := func(it aipapi.Item) conversationprojection.MessageIdentity {
 		t.Helper()
-		id, err := conversationprojection.MessageIdentityOf(m)
+		id, err := conversationprojection.ItemIdentityOf(it)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
-	anchor := conversationprojection.MessageAnchor{Identity: identityOf(call.Messages[0]), Occurrence: 1}
+	anchor := conversationprojection.MessageAnchor{Identity: identityOf(call.Items[0]), Occurrence: 1}
 	overlay := conversationprojection.Overlay{
 		OverlayID:           "pair-anchor",
 		Revision:            2,
@@ -43,7 +43,7 @@ func TestConversationViewSecureProjectionPair(t *testing.T) {
 	}
 	snap := conversationprojection.Snapshot{
 		StateRevision: 7,
-		NeverBackend:  []conversationprojection.Tag{{Identity: identityOf(call.Messages[1]), Reason: "test"}},
+		NeverBackend:  []conversationprojection.Tag{{Identity: identityOf(call.Items[1]), Reason: "test"}},
 		Steering:      []conversationprojection.Overlay{overlay},
 	}
 	reader := &countingReader{base: &staticReader{snap: snap}}
@@ -59,72 +59,67 @@ func TestConversationViewSecureProjectionPair(t *testing.T) {
 	if reader.Count() != 1 || !ibt.secureTurnOK || !ibt.convSnapshotSet || !reflect.DeepEqual(ibt.conversationSnapshot, snap) {
 		t.Fatal("secure preparation must consume one authoritative snapshot")
 	}
-	if probe.calls != 1 || !probe.emptyInstructions {
-		t.Fatal("early projected Instructions must be present and empty")
+	if probe.calls != 1 || !probe.sawProjected {
+		t.Fatal("request transform must observe the early projected items")
 	}
 	if projected == nil || ibt.conversationFilteredBaseline == nil || ibt.ingressCall == nil {
 		t.Fatal("secure preparation did not return both projections and ingress")
 	}
 	filtered, ingress := ibt.conversationFilteredBaseline, ibt.ingressCall
-	if projected.Instructions != nil || filtered.Instructions == nil || len(filtered.Instructions) != 0 || ingress.Instructions != nil {
-		t.Fatal("lost early baseline presence or changed returned/ingress normalization")
-	}
 	for _, c := range []*aipapi.Call{projected, filtered, ingress} {
-		if c.Items != nil {
-			t.Fatal("legacy fixture acquired item authority")
+		if c.Items == nil || c.Instructions != nil {
+			t.Fatal("item fixture lost authority or gained an instruction envelope")
 		}
 	}
-	assertMessages := func(label string, c *aipapi.Call, texts ...string) {
+	assertItems := func(label string, c *aipapi.Call, texts ...string) {
 		t.Helper()
-		if len(c.Messages) != len(texts) {
-			t.Fatalf("%s message count = %d, want %d", label, len(c.Messages), len(texts))
+		if len(c.Items) != len(texts) {
+			t.Fatalf("%s item count = %d, want %d", label, len(c.Items), len(texts))
 		}
-		for i, m := range c.Messages {
+		for i, it := range c.Items {
 			role := aipapi.RoleUser
 			if texts[i] == "steering" {
 				role = aipapi.RoleSystem
 			}
-			if m.Role != role || len(m.Parts) != 1 || m.Parts[0].Kind != aipapi.PartText || m.Parts[0].Text != texts[i] {
-				t.Fatalf("%s message order or content changed at index %d", label, i)
+			if it.Kind != aipapi.ItemKindMessage || it.Role != role || len(it.Content) != 1 || it.Content[0].Kind != aipapi.ContentPartText || it.Content[0].Text != texts[i] {
+				t.Fatalf("%s item order or content changed at index %d", label, i)
 			}
 		}
 	}
-	assertMessages("projected", projected, "anchor", "steering", "projected mutation")
-	assertMessages("filtered", filtered, "anchor", "survivor")
-	assertMessages("ingress", ingress, "anchor", "excluded", "survivor")
-	assertMessages("caller", call, "anchor", "excluded", "survivor")
+	assertItems("projected", projected, "anchor", "steering", "projected mutation")
+	assertItems("filtered", filtered, "anchor", "survivor")
+	assertItems("ingress", ingress, "anchor", "excluded", "survivor")
+	assertItems("caller", call, "anchor", "excluded", "survivor")
 
 	ev := ibt.conversationEvidence
 	if ev == nil || ev.FilteredCount != 1 || ev.InjectedCount != 1 || ev.Fallbacks != nil || len(ev.Provenance) != 1 {
 		t.Fatal("wrong exclusion, injection, fallback, or provenance counts")
 	}
-	instruction, index := false, 1
 	want := conversationprojection.OverlayProvenance{
-		OverlayID:                   overlay.OverlayID,
-		Revision:                    overlay.Revision,
-		SlotOrdinal:                 overlay.SlotOrdinal,
-		ResolvedKind:                after,
-		ResolvedAnchor:              &anchor,
-		InjectedIdentity:            identityOf(aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("steering")}}),
-		InjectedAuthority:           "legacy",
-		InjectedLegacyIsInstruction: &instruction,
-		InjectedLegacyIndex:         &index,
-		InjectedTrajectoryIndex:     1,
+		OverlayID:               overlay.OverlayID,
+		Revision:                overlay.Revision,
+		SlotOrdinal:             overlay.SlotOrdinal,
+		ResolvedKind:            after,
+		ResolvedAnchor:          &anchor,
+		InjectedIdentity:        identityOf(aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "steering"}}}),
+		InjectedAuthority:       "item",
+		InjectedItemIndex:       1,
+		InjectedTrajectoryIndex: 1,
 	}
-	if !reflect.DeepEqual(ev.Provenance[0], want) || !ev.Provenance[0].MatchesMessage(projected.Messages[1]) {
-		t.Fatal("wrong exact anchor or injected legacy position")
+	if !reflect.DeepEqual(ev.Provenance[0], want) || !ev.Provenance[0].MatchesItem(projected.Items[1]) {
+		t.Fatal("wrong exact anchor or injected item position")
 	}
 
-	filtered.Messages[0].Parts[0].Text = "filtered mutation"
-	assertMessages("projected after baseline mutation", projected, "anchor", "steering", "projected mutation")
-	assertMessages("ingress after baseline mutation", ingress, "anchor", "excluded", "survivor")
-	assertMessages("caller after baseline mutation", call, "anchor", "excluded", "survivor")
+	filtered.Items[0].Content[0].Text = "filtered mutation"
+	assertItems("projected after baseline mutation", projected, "anchor", "steering", "projected mutation")
+	assertItems("ingress after baseline mutation", ingress, "anchor", "excluded", "survivor")
+	assertItems("caller after baseline mutation", call, "anchor", "excluded", "survivor")
 }
 
 // Use the existing request-transform seam before the later route-stage clone can hide aliasing.
 type projectionPairRequestProbe struct {
-	calls             int
-	emptyInstructions bool
+	calls        int
+	sawProjected bool
 }
 
 func (*projectionPairRequestProbe) ID() string                        { return "secure-projection-pair-test" }
@@ -132,10 +127,10 @@ func (*projectionPairRequestProbe) Order() int                        { return 0
 func (*projectionPairRequestProbe) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailClosed }
 func (p *projectionPairRequestProbe) Handle(_ context.Context, c *aipapi.Call, _ request.RequestMeta, _ request.Services) error {
 	p.calls++
-	p.emptyInstructions = c.Instructions != nil && len(c.Instructions) == 0
-	if len(c.Messages) != 3 || len(c.Messages[2].Parts) != 1 || c.Messages[2].Parts[0].Text != "survivor" {
+	p.sawProjected = len(c.Items) == 3 && len(c.Items[2].Content) == 1 && c.Items[2].Content[0].Text == "survivor"
+	if !p.sawProjected {
 		return errors.New("expected the retained tail before request transforms")
 	}
-	c.Messages[2].Parts[0].Text = "projected mutation"
+	c.Items[2].Content[0].Text = "projected mutation"
 	return nil
 }

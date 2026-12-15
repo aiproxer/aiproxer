@@ -155,7 +155,11 @@ func (t *turnTerminal) finalizeTokenAccounting(ctx context.Context, attempt *att
 		attempt.authority.Settle(ctx, usagelimit.SettlementKindFinal, aipapi.Event{}, false)
 		return aipapi.Event{}, false, nil
 	}
-	events := append(p.seenEventsCopy(), finish)
+	// Retained events exclude text/reasoning deltas: provider usage is read
+	// from the retained usage deltas in order and output counting reads the
+	// full released text through OutputText below.
+	retained := p.seenEventsCopy()
+	events := append(retained[:len(retained):len(retained)], finish)
 	result, err := p.streamUsage.Reconstruct(ctx, accountingstream.Input{
 		Backend:    strings.TrimSpace(attempt.cand.Primary.Backend),
 		Model:      strings.TrimSpace(attempt.cand.Primary.Model),
@@ -172,7 +176,7 @@ func (t *turnTerminal) finalizeTokenAccounting(ctx context.Context, attempt *att
 		return aipapi.Event{}, false, nil
 	}
 	authorityEv := authorityUsageEvent(result.Events)
-	clientUsageEv := mergeUsageEventsForClient(result.Events, tokenAccountingHasProviderUsage(p.seenEventsCopy()))
+	clientUsageEv := mergeUsageEventsForClient(result.Events, tokenAccountingHasProviderUsage(retained))
 	// Strip any residual monetary fields: protocol usage is a read-side projection
 	// only. Customer/operator money is owned exclusively by sealed current-record rating.
 	clientUsageEv.CostNanoUnits = 0

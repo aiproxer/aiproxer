@@ -23,6 +23,21 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 || d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", d.ProtocolMajor, d.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", d.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
+	}
 	f := d.Factories[0]
 	if f.Kind != service.FactoryKind || f.RoutePrefixes[0] != service.FactoryKind || f.SupportsFinalizeBilling {
 		t.Fatalf("%+v", f)
@@ -55,8 +70,8 @@ func TestParity_StreamingMessages(t *testing.T) {
 
 	cl := anthropic.NewClient(srv.URL, "test-key", srv.Client())
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
 		},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.Operation("anthropic.messages"),
@@ -125,8 +140,8 @@ func TestParity_NonStreamingMessages(t *testing.T) {
 
 	cl := anthropic.NewClient(srv.URL, "test-key", srv.Client())
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
 		},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.Operation("anthropic.messages"),
@@ -210,8 +225,8 @@ func TestParity_ToolUseStream(t *testing.T) {
 
 	cl := anthropic.NewClient(srv.URL, "test-key", srv.Client())
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Stock price of AAPL"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Stock price of AAPL"}}},
 		},
 		Tools: []aipapi.ToolDef{
 			{Name: "get_stock_price", Description: "Get stock price", Parameters: []byte(`{"type":"object","properties":{"symbol":{"type":"string"}}}`)},
@@ -318,8 +333,8 @@ func TestParity_ThinkingStream(t *testing.T) {
 
 	cl := anthropic.NewClient(srv.URL, "test-key", srv.Client())
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Solve puzzle"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Solve puzzle"}}},
 		},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.Operation("anthropic.messages"),
@@ -435,8 +450,8 @@ func TestParity_ExtraBody(t *testing.T) {
 
 	cl := anthropic.NewClient(srv.URL, "test-key", srv.Client())
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
 		},
 		Extensions: map[string]json.RawMessage{
 			"commandcode.extra_body.custom_opt": json.RawMessage(`"custom_val"`),

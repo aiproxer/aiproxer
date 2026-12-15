@@ -12,7 +12,7 @@ func TestClientEmulator_materializeUsesActualVisibleTool_policyAltersReasoning(t
 	tool := &reasoninge2e.ToolExchange{
 		ID: "call_1", Name: "lookup", Arguments: `{"q":1}`, Result: `{"ok":true}`,
 	}
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   11,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{{
@@ -21,9 +21,6 @@ func TestClientEmulator_materializeUsesActualVisibleTool_policyAltersReasoning(t
 			Tool:        tool,
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	emu := reasoninge2e.NewClientEmulator(plan)
 
 	msgs, err := emu.MaterializeChatRequest("ask-1")
@@ -97,68 +94,72 @@ func TestClientEmulator_materializeUsesActualVisibleTool_policyAltersReasoning(t
 
 func TestClientEmulator_preserveAndConflictPolicies(t *testing.T) {
 	t.Parallel()
-	t.Run("preserve", func(t *testing.T) {
-		t.Parallel()
-		plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-			Seed:   12,
-			Policy: reasoninge2e.PreserveAllReasoning,
-			Turns:  []reasoninge2e.TurnSpec{{VisibleText: "v", Reasoning: sampleReasoning("keep-me")}},
+	tests := []struct {
+		name              string
+		cfg               reasoninge2e.PlanConfig
+		recordedReasoning []reasoninge2e.ReasoningBlock
+		wantSubmittedText string
+		wantSubmittedMsg  string
+		wantObservedText  string
+	}{
+		{
+			name: "preserve",
+			cfg: reasoninge2e.PlanConfig{
+				Seed:   12,
+				Policy: reasoninge2e.PreserveAllReasoning,
+				Turns:  []reasoninge2e.TurnSpec{{VisibleText: "v", Reasoning: sampleReasoning("keep-me")}},
+			},
+			recordedReasoning: sampleReasoning("keep-me"),
+			wantSubmittedText: "keep-me",
+			wantSubmittedMsg:  "preserve must submit recorded/planned reasoning text",
+		},
+		{
+			name: "conflict",
+			cfg: reasoninge2e.PlanConfig{
+				Seed:   13,
+				Policy: reasoninge2e.ConflictReasoning,
+				Turns: []reasoninge2e.TurnSpec{{
+					VisibleText:       "v",
+					Reasoning:         sampleReasoning("observed"),
+					ConflictReasoning: sampleReasoning("client-alt"),
+				}},
+			},
+			recordedReasoning: sampleReasoning("observed"),
+			wantSubmittedText: "client-alt",
+			wantSubmittedMsg:  "conflict policy must submit alternate reasoning, not observed",
+			wantObservedText:  "observed",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan := mustBuildPlan(t, tc.cfg)
+			emu := reasoninge2e.NewClientEmulator(plan)
+			_, _ = emu.MaterializeChatRequest("u1")
+			if err := emu.Record(reasoninge2e.ChatResponse{
+				VisibleText: "v", Reasoning: tc.recordedReasoning,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			msgs, err := emu.MaterializeChatRequest("u2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msgs[1]["reasoning_content"] != tc.wantSubmittedText {
+				t.Fatal(tc.wantSubmittedMsg)
+			}
+			if tc.wantObservedText != "" {
+				if len(emu.ObservedHistory()[0].Reasoning) != 1 || emu.ObservedHistory()[0].Reasoning[0].Text != tc.wantObservedText {
+					t.Fatal("observed history must stay independent of submitted conflict reasoning")
+				}
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		emu := reasoninge2e.NewClientEmulator(plan)
-		_, _ = emu.MaterializeChatRequest("u1")
-		if err := emu.Record(reasoninge2e.ChatResponse{
-			VisibleText: "v", Reasoning: sampleReasoning("keep-me"),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		msgs, err := emu.MaterializeChatRequest("u2")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if msgs[1]["reasoning_content"] != "keep-me" {
-			t.Fatal("preserve must submit recorded/planned reasoning text")
-		}
-	})
-	t.Run("conflict", func(t *testing.T) {
-		t.Parallel()
-		plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-			Seed:   13,
-			Policy: reasoninge2e.ConflictReasoning,
-			Turns: []reasoninge2e.TurnSpec{{
-				VisibleText:       "v",
-				Reasoning:         sampleReasoning("observed"),
-				ConflictReasoning: sampleReasoning("client-alt"),
-			}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		emu := reasoninge2e.NewClientEmulator(plan)
-		_, _ = emu.MaterializeChatRequest("u1")
-		if err := emu.Record(reasoninge2e.ChatResponse{
-			VisibleText: "v", Reasoning: sampleReasoning("observed"),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		msgs, err := emu.MaterializeChatRequest("u2")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if msgs[1]["reasoning_content"] != "client-alt" {
-			t.Fatal("conflict policy must submit alternate reasoning, not observed")
-		}
-		if len(emu.ObservedHistory()[0].Reasoning) != 1 || emu.ObservedHistory()[0].Reasoning[0].Text != "observed" {
-			t.Fatal("observed history must stay independent of submitted conflict reasoning")
-		}
-	})
+	}
 }
 
 func TestClientEmulator_cannotMaterializeUnrecordedTurn(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   14,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{
@@ -166,9 +167,6 @@ func TestClientEmulator_cannotMaterializeUnrecordedTurn(t *testing.T) {
 			{VisibleText: "b"},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	emu := reasoninge2e.NewClientEmulator(plan)
 	_, _ = emu.MaterializeChatRequest("u1")
 	if err := emu.Record(reasoninge2e.ChatResponse{VisibleText: "a"}); err != nil {
@@ -189,7 +187,7 @@ func TestClientEmulator_cannotMaterializeUnrecordedTurn(t *testing.T) {
 
 func TestClientEmulator_recordValidatesAndContentSafe(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   15,
 		Policy: reasoninge2e.PreserveAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{{
@@ -197,12 +195,9 @@ func TestClientEmulator_recordValidatesAndContentSafe(t *testing.T) {
 			Reasoning:   sampleReasoning("secret-payload"),
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	emu := reasoninge2e.NewClientEmulator(plan)
 	_, _ = emu.MaterializeChatRequest("u")
-	err = emu.Record(reasoninge2e.ChatResponse{
+	err := emu.Record(reasoninge2e.ChatResponse{
 		VisibleText: "visible-wrong",
 		Reasoning:   sampleReasoning("secret-payload"),
 	})
@@ -220,7 +215,7 @@ func TestClientEmulator_recordValidatesAndContentSafe(t *testing.T) {
 
 func TestClientEmulator_defensiveCopies(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   16,
 		Policy: reasoninge2e.PreserveAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{{
@@ -231,9 +226,6 @@ func TestClientEmulator_defensiveCopies(t *testing.T) {
 			},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	emu := reasoninge2e.NewClientEmulator(plan)
 	_, _ = emu.MaterializeChatRequest("u1")
 	resp := reasoninge2e.ChatResponse{

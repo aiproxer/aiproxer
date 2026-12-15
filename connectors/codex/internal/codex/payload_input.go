@@ -96,7 +96,7 @@ func (inputFilePart) contentBlock() {}
 // bridge). Falls back to the default Codex instruction only when no system content is present.
 func resolveCodexInstructions(call *aipapi.Call) string {
 	instructions := joinInstructionText(call.Instructions)
-	for _, sysText := range systemMessageTexts(call.Messages) {
+	for _, sysText := range systemMessageTexts(call) {
 		if sysText == "" || instructionHasBlock(instructions, sysText) {
 			continue
 		}
@@ -129,27 +129,48 @@ func instructionHasBlock(instructions, block string) bool {
 	return false
 }
 
-func systemMessageTexts(msgs []aipapi.Message) []string {
-	var out []string
-	for _, m := range msgs {
-		if m.Role != aipapi.RoleSystem {
-			continue
-		}
-		var b strings.Builder
-		for _, p := range m.Parts {
-			if p.Kind != aipapi.PartText || strings.TrimSpace(p.Text) == "" {
+// systemMessageTexts returns the folded system blocks of the call for either
+// authority: legacy system messages, or ordered system message items (which
+// is also where a converted legacy system message lands).
+func systemMessageTexts(call *aipapi.Call) []string {
+	if call.HasItemAuthority() {
+		var out []string
+		for _, item := range call.Items {
+			if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleSystem {
 				continue
 			}
-			if b.Len() > 0 {
-				b.WriteByte('\n')
+			var b strings.Builder
+			for _, p := range item.Content {
+				if p.Kind != aipapi.ContentPartText || strings.TrimSpace(p.Text) == "" {
+					continue
+				}
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(p.Text)
 			}
-			b.WriteString(p.Text)
+			if b.Len() > 0 {
+				out = append(out, b.String())
+			}
 		}
-		if b.Len() > 0 {
-			out = append(out, b.String())
-		}
+		return out
 	}
-	return out
+	normalized := *call
+	if normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		proj := normalized
+		proj.Instructions = nil
+		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil || !adapted.HasItemAuthority() {
+			return nil
+		}
+		normalized = adapted
+	} else if !normalized.HasItemAuthority() {
+		return nil
+	}
+	return systemMessageTexts(&normalized)
 }
 
 func joinInstructionText(insts []aipapi.Message) string {
@@ -202,87 +223,72 @@ func normalizeCompactionInputItems(items []inputItem) ([]inputItem, error) {
 	return out, nil
 }
 
+// orderedConversationItems returns the item-authority conversation for call.
+// Item-authority calls pass through unchanged. Legacy calls are converted
+// once through checked entry normalization; Call.Instructions remains a
+// separate envelope folded by resolveCodexInstructions, never conversation
+// input. The conversion is a per-call local view; nothing is retained on
+// engine state.
+func orderedConversationItems(call *aipapi.Call) ([]aipapi.Item, error) {
+	if call.HasItemAuthority() {
+		return call.Items, nil
+	}
+	normalized := *call
+	if normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		proj := normalized
+		proj.Instructions = nil
+		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s: project legacy call: %w", ID, err)
+		}
+		normalized = adapted
+	}
+	if !normalized.HasItemAuthority() {
+		return nil, fmt.Errorf("%s: project legacy call: %w", ID, &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+	}
+	return normalized.Items, nil
+}
+
 func buildInputItems(call *aipapi.Call) ([]inputItem, error) {
 	if call.HasItemAuthority() {
 		if err := call.Validate(); err != nil {
 			return nil, fmt.Errorf("%s: invalid exact input: %w", ID, err)
 		}
-		return buildItemAuthorityInputItems(call.Items)
 	}
-	out := make([]inputItem, 0, len(call.Messages))
-	hasTools := len(call.Tools) > 0
-	for _, m := range call.Messages {
-		if m.Role == aipapi.RoleSystem {
-			continue
-		}
-		if m.Role == aipapi.RoleTool {
-			for _, p := range m.Parts {
-				if p.Kind != aipapi.PartToolResult {
-					return nil, fmt.Errorf("%s: unsupported tool part kind %q", ID, p.Kind)
-				}
-				if !hasTools {
-					// No-tools requests are a real client state, not malformed history:
-					// OpenCode can resend prior tool transcripts while asking the model
-					// to continue without exposing callable tools. Codex must see those
-					// records as plain conversation text, because a function_call_output
-					// without matching tools can stall the turn or make the model emit raw
-					// tool protocol back to the user.
-					out = append(out, textMessageItem{
-						Type:    "message",
-						Role:    "user",
-						Content: noToolsToolResultText(p),
-					})
-					continue
-				}
-				out = append(out, functionCallOutputItem{
-					Type:   "function_call_output",
-					CallID: p.ToolCallID,
-					Output: toolResultString(p),
-				})
-			}
-			continue
-		}
-		if m.Role == aipapi.RoleAssistant && len(m.Parts) > 0 {
-			items, ok, err := assistantFunctionCallItems(m.Parts, hasTools)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				out = append(out, items...)
-				continue
-			}
-		}
-		item, err := messageToInputItem(m)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
+	items, err := orderedConversationItems(call)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return buildItemAuthorityInputItems(items, len(call.Tools) > 0)
 }
 
-func buildItemAuthorityInputItems(items []aipapi.Item) ([]inputItem, error) {
+// buildItemAuthorityInputItems is the single ordered wire build. hasTools
+// selects the no-tools text adaptation for tool calls/results (ordinary
+// payload only; the native-history exact builder always passes true so its
+// fingerprints stay independent of the tools projection).
+func buildItemAuthorityInputItems(items []aipapi.Item, hasTools bool) ([]inputItem, error) {
 	out := make([]inputItem, 0, len(items))
 	for i, item := range items {
 		field := fmt.Sprintf("Items[%d]", i)
 		switch item.Kind {
 		case aipapi.ItemKindMessage:
 			switch item.Role {
+			case aipapi.RoleSystem:
+				// Folded into the instructions field (resolveCodexInstructions);
+				// system items are not legal Responses input items.
+				continue
 			case aipapi.RoleUser, aipapi.RoleDeveloper, aipapi.RoleAssistant:
 			default:
 				return nil, fmt.Errorf("%s: message role %q is not legal in Codex input items", field, item.Role)
 			}
-			content, err := canonicalContentBlocks(item.Content)
+			content, err := messageContentToInputItems(item)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", field, err)
 			}
-			if len(content) == 1 {
-				if text, ok := content[0].(inputTextPart); ok {
-					out = append(out, textMessageItem{Type: "message", Role: roleString(item.Role), Content: text.Text, phase: string(item.Phase)})
-					continue
-				}
-			}
-			out = append(out, richMessageItem{Type: "message", Role: roleString(item.Role), Content: content, phase: string(item.Phase)})
+			out = append(out, content...)
 		case aipapi.ItemKindReasoning:
 			if item.Reasoning == nil || item.Reasoning.Reasoning == nil {
 				return nil, fmt.Errorf("%s: reasoning payload is required", field)
@@ -299,13 +305,28 @@ func buildItemAuthorityInputItems(items []aipapi.Item) ([]inputItem, error) {
 			if item.ToolCall == nil {
 				return nil, fmt.Errorf("%s: tool call payload is required", field)
 			}
-			out = append(out, functionCallItem{
+			callItem := functionCallItem{
 				Type: "function_call", ID: item.ID, CallID: item.ToolCall.CallID,
 				Name: item.ToolCall.Name, Arguments: string(item.ToolCall.Arguments),
-			})
+			}
+			if !hasTools {
+				out = append(out, textMessageItem{
+					Type: "message", Role: "assistant",
+					Content: noToolsFunctionCallText(callItem),
+				})
+				continue
+			}
+			out = append(out, callItem)
 		case aipapi.ItemKindToolResult:
 			if item.ToolResult == nil {
 				return nil, fmt.Errorf("%s: tool result payload is required", field)
+			}
+			if !hasTools {
+				out = append(out, textMessageItem{
+					Type: "message", Role: "user",
+					Content: noToolsToolResultItemText(item),
+				})
+				continue
 			}
 			out = append(out, functionCallOutputItem{Type: "function_call_output", CallID: item.ToolResult.CallID, Output: item.ToolResult.Output})
 		case aipapi.ItemKindCompaction:
@@ -336,114 +357,90 @@ func buildItemAuthorityInputItems(items []aipapi.Item) ([]inputItem, error) {
 	return out, nil
 }
 
-func canonicalContentBlocks(parts []aipapi.ContentPart) ([]contentBlock, error) {
-	out := make([]contentBlock, 0, len(parts))
-	for _, p := range parts {
+// messageContentToInputItems projects one message item's content, splitting
+// reasoning content parts out as opaque reasoning items in source order
+// (the form a legacy assistant reasoning part takes after the checked
+// projection). A single text part stays a plain text message item; a rich
+// message drops whitespace-only text parts, matching the established legacy
+// rich-message build.
+func messageContentToInputItems(item aipapi.Item) ([]inputItem, error) {
+	if len(item.Content) == 1 && item.Content[0].Kind == aipapi.ContentPartText {
+		return []inputItem{textMessageItem{
+			Type: "message", Role: roleString(item.Role), Content: item.Content[0].Text, phase: string(item.Phase),
+		}}, nil
+	}
+	var out []inputItem
+	var pending []contentBlock
+	flush := func() {
+		if len(pending) == 0 {
+			return
+		}
+		if len(pending) == 1 {
+			if text, ok := pending[0].(inputTextPart); ok {
+				out = append(out, textMessageItem{Type: "message", Role: roleString(item.Role), Content: text.Text, phase: string(item.Phase)})
+				pending = pending[:0]
+				return
+			}
+		}
+		out = append(out, richMessageItem{Type: "message", Role: roleString(item.Role), Content: append([]contentBlock(nil), pending...), phase: string(item.Phase)})
+		pending = pending[:0]
+	}
+	for _, p := range item.Content {
 		switch p.Kind {
 		case aipapi.ContentPartText:
-			if p.Text != "" {
-				out = append(out, inputTextPart{Type: "input_text", Text: p.Text})
+			if strings.TrimSpace(p.Text) == "" {
+				continue
 			}
+			pending = append(pending, inputTextPart{Type: "input_text", Text: p.Text})
 		case aipapi.ContentPartImageRef:
-			out = append(out, inputImagePart{Type: "input_image", ImageURL: p.ImageRef})
+			pending = append(pending, inputImagePart{Type: "input_image", ImageURL: p.ImageRef})
 		case aipapi.ContentPartFileRef:
-			out = append(out, inputFilePart{Type: "input_file", FileData: p.FileData, Filename: p.FileName})
+			data, err := fileDataFromContentPart(p)
+			if err != nil {
+				return nil, err
+			}
+			pending = append(pending, inputFilePart{Type: "input_file", FileData: data, Filename: p.FileName})
+		case aipapi.ContentPartReasoning:
+			if p.Reasoning == nil {
+				return nil, newNativeHistoryBuildError("malformed_item")
+			}
+			if p.Reasoning.Dialect != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
+				return nil, newNativeHistoryBuildError("unsupported_dialect")
+			}
+			if len(p.Reasoning.Opaque) > aipapi.MaxReasoningOpaqueBytes {
+				return nil, newNativeHistoryBuildError("oversized_opaque")
+			}
+			canon, err := responseitem.CanonizeReasoningItemOpaque(p.Reasoning.Opaque)
+			if err != nil {
+				return nil, newNativeHistoryBuildError("invalid_opaque")
+			}
+			flush()
+			out = append(out, opaqueResponseItem{raw: canon})
 		default:
 			return nil, fmt.Errorf("unsupported exact message content kind %q", p.Kind)
 		}
 	}
+	flush()
+	if len(item.Content) == 0 {
+		out = append(out, richMessageItem{Type: "message", Role: roleString(item.Role), Content: []contentBlock{}, phase: string(item.Phase)})
+	}
 	return out, nil
 }
 
-func assistantFunctionCallItems(parts []aipapi.Part, hasTools bool) ([]inputItem, bool, error) {
-	out := make([]inputItem, 0, len(parts))
-	contentParts := make([]aipapi.Part, 0, len(parts))
-	sawStructuredItem := false
-	flushContent := func() error {
-		if len(contentParts) == 0 {
-			return nil
-		}
-		item, err := messageToInputItem(aipapi.Message{Role: aipapi.RoleAssistant, Parts: contentParts})
-		if err != nil {
-			return err
-		}
-		out = append(out, item)
-		contentParts = contentParts[:0]
-		return nil
+// fileDataFromContentPart resolves the inline file_data for one file content
+// part: the inline FileData when carried, else the base64 payload of a data
+// URL reference (the legacy file-part form after projection).
+func fileDataFromContentPart(p aipapi.ContentPart) (string, error) {
+	if p.FileData != "" {
+		return p.FileData, nil
 	}
-	for _, p := range parts {
-		if item, ok, err := partToOpaqueResponseItem(p); err != nil {
-			return nil, false, err
-		} else if ok {
-			if err := flushContent(); err != nil {
-				return nil, false, err
-			}
-			sawStructuredItem = true
-			out = append(out, item)
-			continue
-		}
-		item, ok, err := partToFunctionCallItem(p)
-		if err != nil {
-			return nil, false, err
-		}
-		if !ok {
-			contentParts = append(contentParts, p)
-			continue
-		}
-		if !hasTools {
-			sawStructuredItem = true
-			// Preserve the fact that a prior assistant action happened, but do not
-			// send Codex a structured function_call when this request has no tool
-			// schema. The structured form is reserved for tool-enabled turns where
-			// the backend can safely continue the protocol.
-			contentParts = append(contentParts, aipapi.TextPart(noToolsFunctionCallText(item)))
-			continue
-		}
-		if err := flushContent(); err != nil {
-			return nil, false, err
-		}
-		sawStructuredItem = true
-		out = append(out, item)
+	if _, b64, ok := stripDataURLBase64(p.FileRef); ok {
+		return b64, nil
 	}
-	if !sawStructuredItem {
-		return nil, false, nil
+	if p.FileRef != "" {
+		return "", fmt.Errorf("file part requires a data URL")
 	}
-	if err := flushContent(); err != nil {
-		return nil, false, err
-	}
-	return out, true, nil
-}
-
-func partToOpaqueResponseItem(p aipapi.Part) (inputItem, bool, error) {
-	var raw jsoncodec.RawMessage
-	switch p.Kind {
-	case aipapi.PartReasoning:
-		if p.Reasoning == nil {
-			return nil, false, newNativeHistoryBuildError("malformed_item")
-		}
-		if p.Reasoning.Dialect != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
-			return nil, false, newNativeHistoryBuildError("unsupported_dialect")
-		}
-		canon, err := responseitem.CanonizeReasoningItemOpaque(p.Reasoning.Opaque)
-		if err != nil {
-			return nil, false, newNativeHistoryBuildError("invalid_opaque")
-		}
-		raw = canon
-	case aipapi.PartJSON:
-		var header struct {
-			Type string `json:"type"`
-		}
-		if jsoncodec.Unmarshal(p.Content, &header) != nil || header.Type != "compaction" {
-			return nil, false, nil
-		}
-		raw = p.Content
-	default:
-		return nil, false, nil
-	}
-	if !jsoncodec.Valid(raw) {
-		return nil, false, newNativeHistoryBuildError("invalid_opaque")
-	}
-	return opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), raw...)}, true, nil
+	return "", nil
 }
 
 func noToolsFunctionCallText(item inputItem) string {
@@ -470,17 +467,23 @@ func noToolsFunctionCallText(item inputItem) string {
 	return b.String()
 }
 
-func noToolsToolResultText(p aipapi.Part) string {
+// noToolsToolResultItemText renders an ordered tool result as the plain
+// conversation text used when the request carries no callable tools.
+func noToolsToolResultItemText(item aipapi.Item) string {
 	var b strings.Builder
 	b.WriteString("Prior tool output (tools unavailable in this request).")
-	if id := strings.TrimSpace(p.ToolCallID); id != "" {
+	if id := strings.TrimSpace(item.ToolResult.CallID); id != "" {
 		b.WriteString(" call_id=")
 		b.WriteString(id)
 		b.WriteByte('.')
 	}
-	if len(p.Content) > 0 {
+	output := item.ToolResult.Output
+	if item.ToolResult.RawOutput {
+		output = toolResultDisplayText([]byte(output))
+	}
+	if output != "" {
 		b.WriteByte('\n')
-		b.WriteString(toolResultDisplayText(p.Content))
+		b.WriteString(output)
 	}
 	return b.String()
 }
@@ -583,52 +586,6 @@ func partToFunctionCallItem(p aipapi.Part) (inputItem, bool, error) {
 	return item, true, nil
 }
 
-func toolResultString(p aipapi.Part) string {
-	output := ""
-	if len(p.Content) > 0 {
-		output = string(p.Content)
-	}
-	outputRaw, err := jsoncodec.Marshal(output)
-	if err != nil {
-		return output
-	}
-	payload := map[string]jsoncodec.RawMessage{"output": outputRaw}
-	var existing map[string]jsoncodec.RawMessage
-	if jsoncodec.Unmarshal(p.Content, &existing) == nil {
-		if raw, ok := existing["exit_code"]; ok {
-			payload["exit_code"] = raw
-		}
-		if raw, ok := existing["workdir"]; ok {
-			payload["workdir"] = raw
-		}
-	}
-	raw, err := jsoncodec.Marshal(payload)
-	if err != nil {
-		return output
-	}
-	return string(raw)
-}
-
-func messageToInputItem(m aipapi.Message) (inputItem, error) {
-	role := roleString(m.Role)
-	if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText {
-		return textMessageItem{
-			Type:    "message",
-			Role:    role,
-			Content: m.Parts[0].Text,
-		}, nil
-	}
-	content, err := partsToContentList(m.Parts)
-	if err != nil {
-		return nil, err
-	}
-	return richMessageItem{
-		Type:    "message",
-		Role:    role,
-		Content: content,
-	}, nil
-}
-
 func roleString(r aipapi.Role) string {
 	switch r {
 	case aipapi.RoleUser:
@@ -642,50 +599,6 @@ func roleString(r aipapi.Role) string {
 	default:
 		return "user"
 	}
-}
-
-func partsToContentList(parts []aipapi.Part) ([]contentBlock, error) {
-	out := make([]contentBlock, 0, len(parts))
-	for _, p := range parts {
-		switch p.Kind {
-		case aipapi.PartText:
-			if strings.TrimSpace(p.Text) == "" {
-				continue
-			}
-			out = append(out, inputTextPart{Type: "input_text", Text: p.Text})
-		case aipapi.PartImageRef:
-			out = append(out, inputImagePart{
-				Type:     "input_image",
-				ImageURL: p.ImageRef,
-			})
-		case aipapi.PartFileRef:
-			b64, fname, err := fileDataFromPart(p)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, inputFilePart{
-				Type:     "input_file",
-				FileData: b64,
-				Filename: fname,
-			})
-		default:
-			return nil, fmt.Errorf("%s: unsupported part kind %q", ID, p.Kind)
-		}
-	}
-	return out, nil
-}
-
-func fileDataFromPart(p aipapi.Part) (dataB64, filename string, err error) {
-	filename = strings.TrimSpace(p.FileName)
-	ref := p.FileRef
-	if strings.HasPrefix(ref, "data:") {
-		_, b64, ok := stripDataURLBase64(ref)
-		if !ok {
-			return "", "", fmt.Errorf("%s: invalid data URL in file part", ID)
-		}
-		return b64, filename, nil
-	}
-	return "", "", fmt.Errorf("%s: file part requires a data URL", ID)
 }
 
 func stripDataURLBase64(dataURL string) (mime, b64 string, ok bool) {

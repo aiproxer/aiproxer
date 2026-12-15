@@ -553,9 +553,19 @@ func corpusCallHasPart(call *aipapi.Call, kind aipapi.PartKind) bool {
 	if call == nil {
 		return false
 	}
-	for _, message := range append(append([]aipapi.Message(nil), call.Instructions...), call.Messages...) {
+	for _, message := range call.Instructions {
 		for _, part := range message.Parts {
 			if part.Kind == kind {
+				return true
+			}
+		}
+	}
+	for _, item := range call.Items {
+		if item.Kind != aipapi.ItemKindMessage {
+			continue
+		}
+		for _, part := range item.Content {
+			if string(part.Kind) == string(kind) {
 				return true
 			}
 		}
@@ -605,7 +615,7 @@ func corpusCallHasJSON(call *aipapi.Call) bool {
 			}
 		}
 	}
-	for _, message := range append(append([]aipapi.Message(nil), call.Instructions...), call.Messages...) {
+	for _, message := range call.Instructions {
 		for _, part := range message.Parts {
 			if part.Kind == aipapi.PartJSON && json.Valid(part.Content) {
 				return true

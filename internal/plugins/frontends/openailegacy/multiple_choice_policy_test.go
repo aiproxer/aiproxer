@@ -123,7 +123,7 @@ func TestDecodeChatRequest_NativeMultipleChoiceFacts(t *testing.T) {
 			require.Len(t, decoded.Call.Items, 1)
 			assert.Equal(t, aipapi.RoleUser, decoded.Call.Items[0].Role)
 			assert.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "native batch"}}, decoded.Call.Items[0].Content)
-			assert.Empty(t, decoded.Call.Messages)
+			assert.True(t, decoded.Call.HasItemAuthority())
 		})
 	}
 }

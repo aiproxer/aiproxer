@@ -75,7 +75,7 @@ func censusOpenrouterManifest(t *testing.T) sdkmanifest.Manifest {
 		Version:          "0.0.1",
 		Executable:       "connector",
 		SHA256:           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-		ProtocolMajor:    1,
+		ProtocolMajor:    backendplugin.ProtocolMajorV2,
 		ProtocolMinMinor: 0,
 		ProtocolMaxMinor: 1,
 		Platforms:        []sdkmanifest.Platform{{OS: "linux", Arch: "amd64"}},
@@ -92,7 +92,9 @@ func censusOpenrouterManifest(t *testing.T) sdkmanifest.Manifest {
 
 func censusDescriptor(kinds ...backendplugin.FactoryDescriptor) backendplugin.PluginDescriptor {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
+		ProtocolMinor: backendplugin.ProtocolMinorOrderedItems,
+		Features:      []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		PluginID:      "com.aiproxer.openrouter",
 		Version:       "0.0.1",
 		Factories:     kinds,

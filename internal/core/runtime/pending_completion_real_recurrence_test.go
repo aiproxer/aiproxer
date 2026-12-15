@@ -874,7 +874,7 @@ func TestPendingReal_preparedCustomerUsageSurvivesUnavailablePreview(t *testing.
 			require.Len(t, meter.Facts(), 1)
 			assert.Equal(t, settled[0], meter.Facts()[0])
 			for i, ev := range traffic.ptc {
-				expected, err := json.Marshal(streamEventWire(ev))
+				expected, err := json.Marshal(expectedStreamEventWire(ev))
 				require.NoError(t, err)
 				assert.JSONEq(t, string(expected), recorder.payload[i])
 			}
@@ -1072,7 +1072,7 @@ func TestPendingReal_customerQuantityMatchesRecvCollectRecordingPTCAndSettlement
 				assert.Zero(t, pendingRealCountText(traffic.btp, pendingRealResult), "synthetic customer result is never provider traffic")
 				require.Len(t, recorder.payload, len(traffic.ptc))
 				for i, ev := range traffic.ptc {
-					expected, err := json.Marshal(streamEventWire(ev))
+					expected, err := json.Marshal(expectedStreamEventWire(ev))
 					require.NoError(t, err)
 					assert.JSONEq(t, string(expected), recorder.payload[i], "recorder canonical projection must match physical PTC")
 				}

@@ -79,9 +79,9 @@ func hostedDeclarationInvocation(t *testing.T, call aipapi.Call) backendplugin.I
 			ParametersJSON: backendplugin.RawJSONFromBytes(tool.Parameters),
 		})
 	}
-	if !inv.ItemAuthority || len(inv.Items) != len(call.Items) {
-		t.Fatalf("the invocation bridge must carry every history item: authority=%t items=%d, want %d",
-			inv.ItemAuthority, len(inv.Items), len(call.Items))
+	if len(inv.Items) != len(call.Items) {
+		t.Fatalf("the invocation bridge must carry every history item: items=%d, want %d",
+			len(inv.Items), len(call.Items))
 	}
 	if _, ok := inv.SafeMetadata[backendplugin.MetaExtensionPrefix+declaredWebSearchExtension]; !ok {
 		t.Fatalf("the invocation bridge lost the hosted-declaration carrier: %+v", inv.SafeMetadata)

@@ -2,9 +2,7 @@ package source
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"runtime"
 	"strings"
@@ -131,7 +129,7 @@ func TestPrepareSpillMatchesInlineWatermarkAndDelta(t *testing.T) {
 
 func TestPreparePreservesDecisionBesideOpaqueInlineReasoning(t *testing.T) {
 	reasoning := aipapi.Item{Kind: aipapi.ItemKindReasoning, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
-		Dialect: aipapi.ReasoningDialect("fixture"), Text: "prior reasoning", EncryptedContent: []byte("opaque"),
+		Dialect: aipapi.ReasoningDialect("fixture"), Text: "prior reasoning", EncryptedContent: []byte(`"opaque"`),
 	}}}
 	user := aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "We decided to retain the original behavior."}}}
 	call := aipapi.Call{Items: []aipapi.Item{reasoning, user}}
@@ -141,10 +139,7 @@ func TestPreparePreservesDecisionBesideOpaqueInlineReasoning(t *testing.T) {
 	require.Len(t, got.NewEntries, 1)
 	require.Equal(t, EntryUserDecision, got.NewEntries[0].Kind)
 	require.Equal(t, user.Content[0].Text, got.NewEntries[0].Text)
-	encoded, err := json.Marshal(user)
-	require.NoError(t, err)
-	sum := sha256.Sum256(fmt.Appendf(nil, "00000000:%08x:%s", len(encoded), encoded))
-	require.Equal(t, fmt.Sprintf("%x", sum), got.HighWatermark.Digest)
+	require.Equal(t, HighWatermark{ItemCount: 2, Digest: "40c78654bec80caad70d615c55b523659170248d42e35e72e7a1f248a789e8d9"}, got.HighWatermark)
 }
 
 func TestPrepareSpilledAttachmentHasBoundedAllocations(t *testing.T) {

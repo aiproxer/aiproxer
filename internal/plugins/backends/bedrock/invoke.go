@@ -16,8 +16,8 @@ import (
 	bedrockdoc "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/document"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 
-	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/internal/safecast"
@@ -68,6 +68,25 @@ func newRuntimeClient(ctx context.Context, cfg Config) (*bedrockruntime.Client, 
 	return bedrockruntime.NewFromConfig(awsCfg, opts...), nil
 }
 
+// converseStreamHTTPOptions returns the per-operation options that swap in a
+// streaming clone of httpClient for ConverseStream only. The SDK applies
+// functional options to a copy of the client options per operation and
+// builds its HTTP handler from the copy's HTTPClient, so the runtime client
+// (and the separately built inventory client) keep the shared timed client
+// while the stream body is read without http.Client.Timeout. A nil client
+// returns nil options, retaining the SDK default HTTP client.
+func converseStreamHTTPOptions(httpClient *http.Client) []func(*bedrockruntime.Options) {
+	streaming := httpclient.StreamingClient(httpClient)
+	if streaming == nil {
+		return nil
+	}
+	return []func(*bedrockruntime.Options){
+		func(o *bedrockruntime.Options) {
+			o.HTTPClient = streaming
+		},
+	}
+}
+
 // validateBedrockEndpointInput is plain input validation for the adapter: a plaintext
 // endpoint override is meaningless without a base_endpoint, so reject it explicitly
 // instead of silently ignoring DisableHTTPS. The standard distribution's endpoint
@@ -104,37 +123,44 @@ func resolveModelID(cand routing.AttemptCandidate, call aipapi.Call) string {
 // ConverseStreamInputForCall maps a canonical call to Bedrock ConverseStream input.
 // It runs [aipapi.Call.Validate] so numeric bounds (e.g. max_output_tokens for int32 fields) hold even when callers bypass the executor.
 func ConverseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate) (*bedrockruntime.ConverseStreamInput, error) {
+	in, _, err := converseStreamInputForCall(call, cand)
+	return in, err
+}
+
+// converseStreamInputForCall also returns the adapter-local legacy view the
+// wire was built from, so cache enrollment in the plugin Open path reads
+// the same per-call view instead of re-deriving it from the call.
+func converseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate) (*bedrockruntime.ConverseStreamInput, aipapi.LegacyProjectionResult, error) {
 	if call == nil {
-		return nil, fmt.Errorf("bedrock: nil call")
+		return nil, aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: nil call")
 	}
 	if err := call.Validate(); err != nil {
-		return nil, fmt.Errorf("bedrock: validate call: %w", err)
+		return nil, aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: validate call: %w", err)
 	}
 	modelID := resolveModelID(cand, *call)
 	if modelID == "" {
-		return nil, fmt.Errorf("bedrock: model id is required (route candidate or %s extension)", extModelJSONKey)
+		return nil, aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: model id is required (route candidate or %s extension)", extModelJSONKey)
 	}
 
-	inline, err := blobread.MaterializeLegacyCall(*call)
+	view, err := legacyViewForCall(*call, modelID)
 	if err != nil {
-		return nil, fmt.Errorf("bedrock: materialize request: %w", err)
+		return nil, aipapi.LegacyProjectionResult{}, err
 	}
-	call = &inline
 
-	messages, leadingInstructions, err := protocols.SplitLeadingSystemInstructions(call.Messages)
+	messages, leadingInstructions, err := protocols.SplitLeadingSystemInstructions(view.Messages)
 	if err != nil {
-		return nil, fmt.Errorf("bedrock: build system: %w", err)
+		return nil, aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: build system: %w", err)
 	}
 	msgs, err := buildMessages(messages)
 	if err != nil {
-		return nil, fmt.Errorf("bedrock: build messages: %w", err)
+		return nil, aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: build messages: %w", err)
 	}
 
 	in := &bedrockruntime.ConverseStreamInput{
 		ModelId:  aws.String(modelID),
 		Messages: msgs,
 	}
-	if text := aipapi.JoinInstructionText(call.Instructions); text != "" {
+	if text := aipapi.JoinInstructionText(view.Instructions); text != "" {
 		in.System = append(in.System, &types.SystemContentBlockMemberText{Value: text})
 	}
 	for _, text := range leadingInstructions {
@@ -158,12 +184,61 @@ func ConverseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate
 	if len(call.Tools) > 0 {
 		tc, err := buildToolConfig(call)
 		if err != nil {
-			return nil, fmt.Errorf("bedrock: build tool config: %w", err)
+			return nil, aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: build tool config: %w", err)
 		}
 		in.ToolConfig = tc
 	}
 
-	return in, nil
+	return in, view, nil
+}
+
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// build. The call is normalized to item authority on a local copy and
+// blob-materialized, then goes through checked projection with this
+// adapter's caps, so unrepresentable items fail before any upstream I/O.
+// The view is never retained on adapter state.
+func legacyViewForCall(call aipapi.Call, modelID string) (aipapi.LegacyProjectionResult, error) {
+	caps := ModelCapabilities(modelID)
+	delete(caps, aipapi.CapabilityOrderedItems)
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		inline, err := aipapi.MaterializeBlobs(aipapi.Call{Instructions: normalized.Instructions})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: materialize request: %w", err)
+		}
+		return aipapi.LegacyProjectionResult{Instructions: inline.Instructions}, nil
+	}
+	inline, err := aipapi.MaterializeBlobs(normalized)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: materialize request: %w", err)
+	}
+	if len(inline.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(inline, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: project ordered call: %w", err)
+		}
+		inline.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(inline, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: project ordered call: %w", err)
+	}
+	return view, nil
 }
 
 func buildMessages(messages []aipapi.Message) ([]types.Message, error) {
@@ -205,10 +280,14 @@ func aipMessageToBedrock(m aipapi.Message) (types.Message, error) {
 			return types.Message{}, fmt.Errorf("bedrock: tool message must have one tool_result part")
 		}
 		p := m.Parts[0]
+		content := string(p.Content)
+		if len(p.Content) == 0 {
+			content = p.Text
+		}
 		tb := types.ToolResultBlock{
 			ToolUseId: aws.String(p.ToolCallID),
 			Content: []types.ToolResultContentBlock{
-				&types.ToolResultContentBlockMemberText{Value: string(p.Content)},
+				&types.ToolResultContentBlockMemberText{Value: content},
 			},
 			Status: types.ToolResultStatusSuccess,
 		}
@@ -234,6 +313,52 @@ func bedrockSystemMessage(parts []aipapi.Part) (types.Message, error) {
 	return types.Message{Role: types.ConversationRoleSystem, Content: blocks}, nil
 }
 
+// toolUseBlockFromPart maps one assistant tool-call part. Canonical parts
+// carry identity in ToolCallID/ToolName with the argument document in
+// Content (the form the checked projection produces); the legacy envelope
+// form keeps the tool_use_id/name/input document in Content. Both forms
+// build the same ToolUseBlock.
+func toolUseBlockFromPart(p aipapi.Part) (types.ContentBlock, error) {
+	if id := strings.TrimSpace(p.ToolCallID); id != "" || strings.TrimSpace(p.ToolName) != "" {
+		name := strings.TrimSpace(p.ToolName)
+		if id == "" || name == "" {
+			return nil, fmt.Errorf("bedrock: assistant json part requires tool_use_id and name")
+		}
+		var input any
+		if len(p.Content) > 0 {
+			if err := jsoncodec.Unmarshal(p.Content, &input); err != nil {
+				return nil, fmt.Errorf("bedrock: assistant json part: %w", err)
+			}
+		}
+		if input == nil {
+			input = map[string]any{}
+		}
+		return &types.ContentBlockMemberToolUse{Value: types.ToolUseBlock{
+			ToolUseId: aws.String(id),
+			Name:      aws.String(name),
+			Input:     bedrockdoc.NewLazyDocument(input),
+		}}, nil
+	}
+	var payload map[string]any
+	if err := jsoncodec.Unmarshal(p.Content, &payload); err != nil {
+		return nil, fmt.Errorf("bedrock: assistant json part: %w", err)
+	}
+	toolUseID, okID := payload["tool_use_id"].(string)
+	toolName, okName := payload["name"].(string)
+	if !okID || !okName || toolUseID == "" || toolName == "" {
+		return nil, fmt.Errorf("bedrock: assistant json part requires tool_use_id and name")
+	}
+	input := payload["input"]
+	if input == nil {
+		input = map[string]any{}
+	}
+	return &types.ContentBlockMemberToolUse{Value: types.ToolUseBlock{
+		ToolUseId: aws.String(toolUseID),
+		Name:      aws.String(toolName),
+		Input:     bedrockdoc.NewLazyDocument(input),
+	}}, nil
+}
+
 func assistantPartsToContentBlocks(parts []aipapi.Part) ([]types.ContentBlock, error) {
 	out := make([]types.ContentBlock, 0, len(parts))
 	for _, p := range parts {
@@ -244,26 +369,11 @@ func assistantPartsToContentBlocks(parts []aipapi.Part) ([]types.ContentBlock, e
 			}
 			out = append(out, &types.ContentBlockMemberText{Value: p.Text})
 		case aipapi.PartJSON:
-			var payload map[string]any
-			if err := jsoncodec.Unmarshal(p.Content, &payload); err != nil {
-				return nil, fmt.Errorf("bedrock: assistant json part: %w", err)
+			block, err := toolUseBlockFromPart(p)
+			if err != nil {
+				return nil, err
 			}
-			toolUseID, okID := payload["tool_use_id"].(string)
-			toolName, okName := payload["name"].(string)
-			if !okID || !okName || toolUseID == "" || toolName == "" {
-				return nil, fmt.Errorf("bedrock: assistant json part requires tool_use_id and name")
-			}
-			input := payload["input"]
-			if input == nil {
-				input = map[string]any{}
-			}
-			out = append(out, &types.ContentBlockMemberToolUse{
-				Value: types.ToolUseBlock{
-					ToolUseId: aws.String(toolUseID),
-					Name:      aws.String(toolName),
-					Input:     bedrockdoc.NewLazyDocument(input),
-				},
-			})
+			out = append(out, block)
 		default:
 			return nil, fmt.Errorf("bedrock: unsupported assistant part kind %q", p.Kind)
 		}

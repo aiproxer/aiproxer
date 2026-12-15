@@ -57,9 +57,10 @@ func StageOpenAIChatGPTPlan(tb testing.TB) (pluginRoot string) {
 // loopback IP-literal origin. The endpoint therefore travels with the
 // executable alone when the trust layer stages a digest-named copy of it, and
 // no unverified file is written beside the staged artifact after verification.
-// Each caller's isolated endpoint produces a distinct binary and cache entry
-// (the ldflags are part of the staging cache key), so parallel fixtures never
-// share an endpoint. The production binary built by StageOpenAIChatGPTPlan is
+// Each caller's isolated endpoint produces a distinct binary (variant
+// staging builds directly for the call and is never retained in the
+// process-wide plain-build cache), so parallel fixtures never share an
+// endpoint. The production binary built by StageOpenAIChatGPTPlan is
 // unchanged: it carries no linked endpoint and no configuration can set one.
 //
 // The staged manifest, the ABI surface, the descriptor and the connector
@@ -73,7 +74,7 @@ func StageOpenAIChatGPTPlanReference(tb testing.TB, referenceBaseURL string) (pl
 	}
 	root := ConnectorTempDir(tb)
 	ldflags := "-w -X main.referenceBaseURL=" + reference
-	rel, digest := StageConnectorBinaryWithLdflags(tb, root, "connectors/openaichatgptplan", "./internal/testcmd", "aip-backend-openaichatgptplan", ldflags)
+	rel, digest := stageConnectorBinaryWithLdflags(tb, root, "connectors/openaichatgptplan", "./internal/testcmd", "aip-backend-openaichatgptplan", ldflags)
 	stageOpenAIChatGPTPlanManifest(tb, root, rel, digest)
 	return root
 }
@@ -121,7 +122,7 @@ func stageOpenAIChatGPTPlanManifest(tb testing.TB, root, rel, digest string) {
   "build_id":"test",
   "executable":%q,
   "sha256":%q,
-  "protocol_major":1,
+  "protocol_major":2,
   "protocol_min_minor":0,
   "protocol_max_minor":0,
   "platforms":[{"os":%q,"arch":%q}],

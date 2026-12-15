@@ -8,60 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/canonicaljson"
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
-
-func TestProjectedRawResultIdentityMatchesInlineOrderedBaseline(t *testing.T) {
-	session := spill.NewSession(spill.NewLedger(), nil)
-	t.Cleanup(session.Close)
-	raw := " \t{\"x\":\"" + strings.Repeat("雪", 24000) + "\\u003c\"}\r\n"
-	source, err := session.Store(strings.NewReader(raw), int64(len(raw)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	blob, err := aipapi.NewContentBlob(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var calls []aipapi.Call
-	for _, spilled := range []bool{false, true} {
-		p := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "c", ToolName: "work", Content: json.RawMessage(raw)}
-		if spilled {
-			p.Content, p.ContentBlob = nil, blob
-		}
-		c, err := aipapi.AdaptCallForCandidate(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{p}}}},
-			aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		calls = append(calls, c)
-	}
-	for _, metering := range []bool{false, true} {
-		want, ok := canonicaljson.SumCall(&calls[0], metering)
-		if !ok {
-			t.Fatal("inline baseline cannot be fingerprinted")
-		}
-		got, ok := canonicaljson.SumCall(&calls[1], metering)
-		if !ok || got != want {
-			t.Fatalf("same-shape canonical fingerprint differs (metering=%t)", metering)
-		}
-	}
-	materialized, err := aipapi.MaterializeBlobs(calls[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := json.Marshal(calls[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := json.Marshal(materialized)
-	if err != nil || string(a) != string(b) {
-		t.Fatalf("logical canonical bytes differ: %v", err)
-	}
-}
 
 func TestSpilledTextIdentityBoundedAllocation(t *testing.T) {
 	session := spill.NewSession(spill.NewLedger(), nil)

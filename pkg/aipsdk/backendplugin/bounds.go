@@ -1,9 +1,12 @@
 package backendplugin
 
-// Protocol and default wire bounds for the v1 ABI.
+// Protocol and default wire bounds for the backendplugin ABI.
 const (
-	// ProtocolMajorV1 is the only major version accepted by this package.
-	ProtocolMajorV1 = uint32(1)
+	// ProtocolMajorV2 is the only supported logical major (ordered-only). The existing
+	// protobuf transport namespace is retained; the major is carried in
+	// descriptor/negotiation state. Major-2 peers must declare and enable
+	// FeatureOrderedItems and must send ordered Invocation.Items.
+	ProtocolMajorV2 = uint32(2)
 	// ProtocolMinorExactReasoningParts adds dialect-tagged opaque reasoning parts
 	// to invocation parts and canonical stream events.
 	ProtocolMinorExactReasoningParts = uint32(1)
@@ -64,6 +67,12 @@ const (
 	// negotiate the minor and feature keeps the materialized invocation path.
 	ProtocolMinorStreamingBlobs = uint32(12)
 	FeatureStreamingBlobs       = "streaming_blobs_v1"
+	// ProtocolMinorRawToolResult adds the raw_output carrier on
+	// InvocationToolResult. A peer that does not negotiate the minor and
+	// feature must refuse raw tool-result output with
+	// ErrRawOutputCarrierUnsupported rather than downgrade it to text.
+	ProtocolMinorRawToolResult = uint32(13)
+	FeatureRawToolResult       = "raw_tool_result_v1"
 	// DefaultStreamedBlobChunkBytes bounds one streamed blob chunk payload.
 	DefaultStreamedBlobChunkBytes = uint64(256 << 10)
 	// DefaultMaxStreamedBlobBytes bounds one streamed blob length. It is far

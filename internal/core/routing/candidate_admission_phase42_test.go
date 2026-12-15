@@ -36,7 +36,7 @@ func TestContinuationCandidateRejectsNativeMismatch(t *testing.T) {
 func TestContinuationCandidateAdmissionRetainsStoredRequirements(t *testing.T) {
 	t.Parallel()
 	result := (routing.CandidateAdmissionCheck{
-		Call:         aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("new")}}}},
+		Call:         aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "new"}}}}},
 		Candidate:    routing.AttemptCandidate{Key: "provider-a:model-a", Primary: routing.Primary{Backend: "provider-a", Model: "model-a"}},
 		BackendCaps:  aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
 		Continuation: &routing.ContinuationConstraint{Requirements: aipapi.ProtocolRequirements{Capabilities: []aipapi.Capability{aipapi.CapabilityCompaction}}},

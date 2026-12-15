@@ -164,7 +164,7 @@ func (r testNativeResolver) ResolveModelBinding(backendID, model string) routing
 	return routing.ModelBinding{Kind: routing.ModelBindingUnknown}
 }
 
-func TestComposeInitialCandidates(t *testing.T) {
+func TestPrepareSelector_AliasBindingAndRefusals(t *testing.T) {
 	t.Parallel()
 	aliases, err := routing.NewAliasResolver([]routing.ModelAliasRule{
 		{Pattern: "^fast$", Replacement: "primary-be:fast-model"},
@@ -187,10 +187,11 @@ func TestComposeInitialCandidates(t *testing.T) {
 	}
 
 	// 1. Successful composition with alias and native binding
-	cands, sel, err := routing.ComposeInitialCandidates("fast", aliases, "default-be", execResolver, config.ExecutionCompositionSafe, nativeRes)
+	sel, err := routing.PrepareSelector("fast", aliases, "default-be", execResolver, config.ExecutionCompositionSafe, nativeRes)
 	if err != nil {
-		t.Fatalf("ComposeInitialCandidates failed: %v", err)
+		t.Fatalf("PrepareSelector failed: %v", err)
 	}
+	cands := routing.InitialCandidates(sel)
 	if sel == nil {
 		t.Fatal("expected non-nil selector")
 	}
@@ -202,16 +203,17 @@ func TestComposeInitialCandidates(t *testing.T) {
 	}
 
 	// 2. Default backend applied to model-only
-	cands2, _, err := routing.ComposeInitialCandidates("gpt-4o", nil, "default-be", execResolver, config.ExecutionCompositionSafe, nil)
+	sel2, err := routing.PrepareSelector("gpt-4o", nil, "default-be", execResolver, config.ExecutionCompositionSafe, nil)
 	if err != nil {
-		t.Fatalf("model-only ComposeInitialCandidates failed: %v", err)
+		t.Fatalf("model-only PrepareSelector failed: %v", err)
 	}
+	cands2 := routing.InitialCandidates(sel2)
 	if len(cands2) != 1 || cands2[0].Primary.Backend != "default-be" || cands2[0].Primary.Model != "gpt-4o" {
 		t.Fatalf("unexpected candidate for default backend: %#v", cands2)
 	}
 
 	// 3. Unresolved model-only declines
-	_, _, err = routing.ComposeInitialCandidates("gpt-4o", nil, "", execResolver, config.ExecutionCompositionSafe, nil)
+	_, err = routing.PrepareSelector("gpt-4o", nil, "", execResolver, config.ExecutionCompositionSafe, nil)
 	if !errors.Is(err, aipapi.ErrUnresolvedModelOnlySelector) {
 		t.Fatalf("expected ErrUnresolvedModelOnlySelector, got %v", err)
 	}
@@ -220,7 +222,7 @@ func TestComposeInitialCandidates(t *testing.T) {
 	nonInferenceResolver := routing.BackendExecutionResolverFunc(func(backendID string) (aipsdk.BackendExecutionClass, bool) {
 		return aipsdk.BackendExecutionAgentRuntime, true
 	})
-	_, _, err = routing.ComposeInitialCandidates("be1:m1 | be2:m2", nil, "", nonInferenceResolver, config.ExecutionCompositionSafe, nil)
+	_, err = routing.PrepareSelector("be1:m1 | be2:m2", nil, "", nonInferenceResolver, config.ExecutionCompositionSafe, nil)
 	if !errors.Is(err, routing.ErrUnsafeExecutionComposition) {
 		t.Fatalf("expected ErrUnsafeExecutionComposition, got %v", err)
 	}
@@ -233,7 +235,7 @@ func TestComposeInitialCandidates(t *testing.T) {
 			},
 		},
 	}
-	_, _, err = routing.ComposeInitialCandidates("be1:m1", nil, "", execResolver, config.ExecutionCompositionSafe, wrongBackendRes)
+	_, err = routing.PrepareSelector("be1:m1", nil, "", execResolver, config.ExecutionCompositionSafe, wrongBackendRes)
 	if !errors.Is(err, routing.ErrWrongBackendCanonical) {
 		t.Fatalf("expected ErrWrongBackendCanonical, got %v", err)
 	}

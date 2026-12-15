@@ -54,7 +54,6 @@ func TestWalkBlobSlotsVisitsEveryBlobField(t *testing.T) {
 	}
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{{Parts: []aipapi.Part{*part}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{*part}}},
 		Items: []aipapi.Item{
 			{Kind: aipapi.ItemKindMessage, Content: []aipapi.ContentPart{*content}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: result},
@@ -82,7 +81,7 @@ func TestWalkBlobSlotsVisitsEveryBlobField(t *testing.T) {
 	}
 	for name := range expected {
 		want := 1
-		if strings.HasPrefix(name, "Part.") || strings.HasPrefix(name, "ContentPart.") {
+		if strings.HasPrefix(name, "ContentPart.") {
 			want = 2
 		}
 		if seen[name] != want {
@@ -95,7 +94,7 @@ func TestWalkBlobSlotsVisitsEveryBlobField(t *testing.T) {
 	if aipapi.HasContentBlobs(aipapi.Call{}) {
 		t.Fatal("HasContentBlobs reported an empty call")
 	}
-	inline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("text")}}}}
+	inline := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "text"}}}}}
 	if aipapi.HasContentBlobs(inline) {
 		t.Fatal("HasContentBlobs reported an inline-only call")
 	}

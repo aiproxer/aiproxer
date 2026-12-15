@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,6 +61,88 @@ func TestPlanNativeCandidate_DirectPrimaryBindsGenerationModelWithoutUpstream(t 
 	}
 	if plan.Admission.Kind != aipapi.NegotiationLossless {
 		t.Fatalf("admission kind = %s, error = %v", plan.Admission.Kind, plan.Admission.Err())
+	}
+	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
+}
+
+// TestPlanNativeCandidate_NamedModelSelectorIsNotReExpanded proves a selector
+// the caller's route authority already produced from a bare client model is
+// planned exactly once: the second alias rule that matches the expanded
+// selector must not rewrite it to another backend.
+func TestPlanNativeCandidate_NamedModelSelectorIsNotReExpanded(t *testing.T) {
+	t.Parallel()
+
+	bundle, opens, upstreamRequests := nativePlannerFixture(t)
+	exec := bundle.execution.executor
+	aliases, err := routing.NewAliasResolver([]routing.ModelAliasRule{
+		{Pattern: "^friendly$", Replacement: "be:openai/gpt-a"},
+		{Pattern: "^be:openai/gpt-a$", Replacement: "be2:openai/gpt-a"},
+	})
+	if err != nil {
+		t.Fatalf("alias resolver: %v", err)
+	}
+	exec.SelectorAliases = aliases
+
+	ctx := routing.WithNamedModelPolicy(t.Context(), routing.NamedModelPolicy{
+		Lookup:  func(string) routing.NamedModelMatch { return routing.NamedModelMatch{} },
+		Aliases: aliases,
+	})
+	route := routing.NewPrefixSet(nil).ResolveNamedModel(ctx, "friendly", "")
+	if route.Origin != routing.RouteOriginNamedModel || route.Selector != "be:openai/gpt-a" {
+		t.Fatalf("route = %+v, want the named-model route be:openai/gpt-a", route)
+	}
+
+	plan, err := bundle.planNativeCandidate(routing.WithRouteOrigin(ctx, route.Origin), NativePlanRequest{
+		Protocol: "openai",
+		Endpoint: "/v1/chat/completions",
+		Selector: route.Selector,
+		Call:     aipapi.Call{ID: "native-plan-named"},
+	})
+	if err != nil {
+		t.Fatalf("planNativeCandidate: %v", err)
+	}
+	if plan.BackendID != "be" || plan.Model != "openai/gpt-a" {
+		t.Fatalf("plan = %+v, want be/openai/gpt-a: the expanded selector must not be re-expanded", plan)
+	}
+	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
+}
+
+// TestPlanNativeCandidate_UnknownModelRejectRefusesTheDefaultRoute proves a
+// native plan follows the same unknown-model policy as the executor: a bare
+// model that matched neither registry nor alias under
+// routing.unknown_model=reject resolves to the default route with a reject
+// fallback, and planning it must refuse with ModelNotFoundError instead of
+// planning the default backend. Serving the default route anyway would be a
+// silent degradation the operator explicitly refused.
+func TestPlanNativeCandidate_UnknownModelRejectRefusesTheDefaultRoute(t *testing.T) {
+	t.Parallel()
+
+	bundle, opens, upstreamRequests := nativePlannerFixture(t)
+	exec := bundle.execution.executor
+
+	ctx := routing.WithNamedModelPolicy(t.Context(), routing.NamedModelPolicy{
+		Lookup:        func(string) routing.NamedModelMatch { return routing.NamedModelMatch{} },
+		Aliases:       exec.SelectorAliases,
+		RejectUnknown: true,
+	})
+	route := routing.NewPrefixSet(nil).ResolveNamedModel(ctx, "missing", "be:openai/gpt-a")
+	if route.Origin != routing.RouteOriginDefault || !route.ModelFallback.Reject || route.ModelFallback.Requested != "missing" {
+		t.Fatalf("route = %+v, want the default route with a reject fallback for missing", route)
+	}
+	// Bind the route authority into ctx exactly as the frontend pipeline does:
+	// origin plus the model fallback for a default route.
+	planCtx := route.BindRegistryModel(routing.WithModelFallback(
+		routing.WithRouteOrigin(ctx, route.Origin), route.ModelFallback))
+
+	plan, err := bundle.planNativeCandidate(planCtx, NativePlanRequest{
+		Protocol: "openai",
+		Endpoint: "/v1/chat/completions",
+		Selector: route.Selector,
+		Call:     aipapi.Call{ID: "native-plan-unknown-reject"},
+	})
+	var notFound *routing.ModelNotFoundError
+	if !errors.As(err, &notFound) || notFound.Model != "missing" {
+		t.Fatalf("plan = %+v, err = %v, want ModelNotFoundError for missing", plan, err)
 	}
 	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
 }
@@ -336,6 +419,41 @@ func TestPlanNativeCandidate_UsesCurrentAdmissionAuthorityForMandatoryPolicy(t *
 	})
 	if !errors.Is(err, errNativeCandidateAdmission) {
 		t.Fatalf("strict admission error = %v, want errNativeCandidateAdmission", err)
+	}
+	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
+}
+
+func TestPlanNativeCandidate_OrderedCallerUnmutated(t *testing.T) {
+	t.Parallel()
+	bundle, opens, upstreamRequests := nativePlannerFixture(t)
+	be := bundle.execution.executor.Backends["be"]
+	be.Caps = aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems, aipapi.CapabilityTools)
+	bundle.execution.executor.Backends["be"] = be
+
+	orderedIn := NativePlanRequest{
+		Protocol: "openai",
+		Endpoint: "/v1/chat/completions",
+		Selector: "friendly",
+		Call: aipapi.Call{
+			ID:           "native-plan-ordered",
+			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be terse")}}},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
+				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "weather", Arguments: `{"city":"SF"}`}},
+				{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "weather", Output: "72F"}},
+			},
+		},
+	}
+	orderedBefore := aipapi.CloneCall(orderedIn.Call)
+	orderedPlan, err := bundle.planNativeCandidate(context.Background(), orderedIn)
+	if err != nil {
+		t.Fatalf("ordered plan: %v", err)
+	}
+	if orderedPlan.BackendID == "" || orderedPlan.Model == "" {
+		t.Fatalf("ordered plan must bind a candidate: %+v", orderedPlan)
+	}
+	if !reflect.DeepEqual(orderedIn.Call, orderedBefore) {
+		t.Fatalf("caller Call must stay unmutated: got %+v want %+v", orderedIn.Call, orderedBefore)
 	}
 	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
 }

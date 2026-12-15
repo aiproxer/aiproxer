@@ -49,7 +49,9 @@ func (a matcherAdapter) NewSecretProbe() func([]byte) bool {
 
 // ScanOccurrences is the neutral positional extension. It accepts only actual
 // request content and converts the engine's safe attribution to the SDK shape;
-// no catalog value crosses this adapter.
+// no catalog value crosses this adapter. The engine already returns a fresh
+// alias slice per occurrence, so the adapter passes it through instead of
+// cloning a second time.
 func (a matcherAdapter) ScanOccurrences(input []byte) []sdk.PositionalOccurrence {
 	occurrences := a.m.ScanOccurrences(input)
 	if len(occurrences) == 0 {
@@ -62,13 +64,19 @@ func (a matcherAdapter) ScanOccurrences(input []byte) []sdk.PositionalOccurrence
 			End:   occurrence.End,
 			Finding: sdk.Finding{
 				SecretRefName:   occurrence.SecretRefName,
-				Aliases:         append([]string(nil), occurrence.Aliases...),
+				Aliases:         occurrence.Aliases,
 				SourceCategory:  occurrence.SourceCategory,
 				OccurrenceCount: 1,
 			},
 		})
 	}
 	return out
+}
+
+// ScanOccurrencesAndFindings delegates the engine's fused single-pass scan.
+// Occurrences and findings carry their own alias clones.
+func (a matcherAdapter) ScanOccurrencesAndFindings(input string) ([]Occurrence, []sdk.Finding) {
+	return a.m.ScanOccurrencesAndFindings(input)
 }
 
 func (a matcherAdapter) RedactBytes(ctx context.Context, input []byte) ([]byte, []sdk.Finding, error) {

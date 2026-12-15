@@ -144,6 +144,11 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	if err := e.selectLocalAndBootstrap(outCtx, ibt, workingCall, frontendSelector); err != nil {
 		return nil, nil, outCtx, err
 	}
+	// Clone before projecting: projected and filtered share item payloads
+	// with their input, so a view clone keeps them off the working-call
+	// graph that submit hooks and bootstrap may have retained. The
+	// pre-bootstrap ingressClone above stays frozen because bootstrap
+	// mutates workingCall in place.
 	viewInput := aipapi.CloneCall(*workingCall)
 	snapView, projEv, projected, perr := e.snapshotAndProject(outCtx, ibt.aLeg.ALegID, viewInput)
 	if perr != nil {

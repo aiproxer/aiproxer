@@ -28,10 +28,12 @@ func (s *DurableStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand
 	}
 	lockOrder := make([]string, 0, len(cmd.Members))
 	byRule := map[string]app.AcquireSetMember{}
+	dimKeyByRule := make(map[string]string, len(cmd.Members))
 	for _, m := range cmd.Members {
 		id := strings.TrimSpace(m.RuleID)
 		lockOrder = append(lockOrder, id)
 		byRule[id] = m
+		dimKeyByRule[id] = string(m.Dimensions.Key())
 	}
 	lockOrder = domain.SortedRuleIDs(lockOrder)
 	nowUnix := cmd.Now.UnixNano()
@@ -60,7 +62,7 @@ func (s *DurableStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand
 	}
 	for _, ruleID := range lockOrder {
 		m := byRule[ruleID]
-		dimKey := string(m.Dimensions.Key())
+		dimKey := dimKeyByRule[ruleID]
 		if err := s.lockCapacity(ctx, tx, m.RuleID, dimKey); err != nil {
 			return app.AcquireSetResult{}, err
 		}
@@ -98,8 +100,7 @@ func (s *DurableStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand
 		if lease.RuleID == "" {
 			lease.RuleID = m.RuleID
 		}
-		dimKey := string(m.Dimensions.Key())
-		row, err := leaseToRow(s.cfg.StoreID, lease, dimKey)
+		row, err := leaseToRow(s.cfg.StoreID, lease, dimKeyByRule[ruleID])
 		if err != nil {
 			return app.AcquireSetResult{}, err
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -37,8 +38,8 @@ type closeCountingInstance struct {
 func (s *stubService) Describe(ctx context.Context) (backendplugin.PluginDescriptor, error) {
 	_ = ctx
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: 0, PluginID: "stub", Version: "0",
-		Features: []backendplugin.Feature{{Name: "count_tokens"}},
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorOrderedItems, PluginID: "stub", Version: "0",
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}},
 		Factories: []backendplugin.FactoryDescriptor{{
 			Kind: "stub", CredentialMode: backendplugin.CredentialModeNone,
 			AccessScope: backendplugin.AccessScopeLocalOnly, ProcessSharing: backendplugin.ProcessSharingPerInstance,
@@ -127,17 +128,31 @@ func (i *closeCountingInstance) Close(ctx context.Context) error {
 }
 
 func testOffer() backendplugin.ProtocolOffer {
+	return v2TestOffer()
+}
+
+func v2TestOffer() backendplugin.ProtocolOffer {
 	return backendplugin.ProtocolOffer{
-		Major: 1, Minor: 0, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: "count_tokens"}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}},
 	}
 }
 
 func startBufServer(t *testing.T, svc backendplugin.Service) (backendpluginv1.BackendPluginClient, func()) {
 	t.Helper()
+	return startBufServerWithOffer(t, svc, testOffer())
+}
+
+func startBufServerV2(t *testing.T, svc backendplugin.Service) (backendpluginv1.BackendPluginClient, func()) {
+	t.Helper()
+	return startBufServerWithOffer(t, svc, v2TestOffer())
+}
+
+func startBufServerWithOffer(t *testing.T, svc backendplugin.Service, offer backendplugin.ProtocolOffer) (backendpluginv1.BackendPluginClient, func()) {
+	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
-	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(testOffer(), svc))
+	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(offer, svc))
 	go func() { _ = gs.Serve(lis) }()
 	dialer := func(context.Context, string) (net.Conn, error) { return lis.Dial() }
 	conn, err := grpc.NewClient("passthrough:///buf", grpc.WithContextDialer(dialer), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -154,8 +169,23 @@ func startBufServer(t *testing.T, svc backendplugin.Service) (backendpluginv1.Ba
 func negotiateOK(t *testing.T, c backendpluginv1.BackendPluginClient) string {
 	t.Helper()
 	resp, err := c.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
-		HostFeatures: []*backendpluginv1.Feature{{Name: "count_tokens"}},
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.GetCompatible() || resp.GetNegotiationToken() == "" {
+		t.Fatalf("want compatible token, got %+v", resp)
+	}
+	return resp.GetNegotiationToken()
+}
+
+func negotiateV2OK(t *testing.T, c backendpluginv1.BackendPluginClient) string {
+	t.Helper()
+	resp, err := c.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -168,9 +198,9 @@ func negotiateOK(t *testing.T, c backendpluginv1.BackendPluginClient) string {
 
 func TestGRPCServer_NegotiateConfigureExecuteClose(t *testing.T) {
 	t.Parallel()
-	client, stop := startBufServer(t, &stubService{})
+	client, stop := startBufServerV2(t, &stubService{})
 	defer stop()
-	token := negotiateOK(t, client)
+	token := negotiateV2OK(t, client)
 	cfg, err := client.Configure(context.Background(), &backendpluginv1.ConfigureRequest{
 		InstanceId: "i1", FactoryKind: "stub", ConfigYaml: []byte("k: v\n"),
 		NegotiationToken: token,
@@ -189,9 +219,7 @@ func TestGRPCServer_NegotiateConfigureExecuteClose(t *testing.T) {
 	text := "hi"
 	inv := &backendpluginv1.Invocation{
 		RequestId: "r", AttemptId: "a", ALegId: "a", BLegId: "b", CanonicalModelId: "m",
-		Messages: []*backendpluginv1.Message{{Role: backendpluginv1.Role_ROLE_USER, Parts: []*backendpluginv1.Part{
-			{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text},
-		}}},
+		Items: []*backendpluginv1.InvocationItem{{Kind: "message", Id: "m1", Status: "completed", Role: backendpluginv1.Role_ROLE_USER, Content: []*backendpluginv1.InvocationContentPart{{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text}}}},
 	}
 	if err := stream.Send(&backendpluginv1.ExecuteClientFrame{
 		Kind: backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_START, InstanceId: "i1", Invocation: inv,
@@ -223,11 +251,11 @@ func TestGRPCServer_NegotiateConfigureExecuteClose(t *testing.T) {
 func TestGRPCServer_ProviderFailuresDoNotTransmitPrivateText(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	client, stop := startBufServer(t, &stubService{
+	client, stop := startBufServerV2(t, &stubService{
 		providerError: status.Error(codes.ResourceExhausted, "synthetic-private-provider-text"),
 	})
 	t.Cleanup(stop)
-	token := negotiateOK(t, client)
+	token := negotiateV2OK(t, client)
 	_, err := client.Configure(ctx, &backendpluginv1.ConfigureRequest{
 		InstanceId: "i1", FactoryKind: "stub", ConfigYaml: []byte("k: v\n"),
 		NegotiationToken: token,
@@ -255,9 +283,7 @@ func TestGRPCServer_ProviderFailuresDoNotTransmitPrivateText(t *testing.T) {
 		Kind: backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_START, InstanceId: "i1",
 		Invocation: &backendpluginv1.Invocation{
 			RequestId: "r", AttemptId: "a", ALegId: "a", BLegId: "b", CanonicalModelId: "m",
-			Messages: []*backendpluginv1.Message{{Role: backendpluginv1.Role_ROLE_USER, Parts: []*backendpluginv1.Part{
-				{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &userText},
-			}}},
+			Items: []*backendpluginv1.InvocationItem{{Kind: "message", Id: "m1", Status: "completed", Role: backendpluginv1.Role_ROLE_USER, Content: []*backendpluginv1.InvocationContentPart{{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &userText}}}},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -272,7 +298,7 @@ func TestGRPCServer_ProviderFailuresDoNotTransmitPrivateText(t *testing.T) {
 
 func TestGRPCServer_ConfigureRequiresNegotiationToken(t *testing.T) {
 	t.Parallel()
-	client, stop := startBufServer(t, &stubService{})
+	client, stop := startBufServerV2(t, &stubService{})
 	defer stop()
 	_, err := client.Configure(context.Background(), &backendpluginv1.ConfigureRequest{
 		InstanceId: "i1", FactoryKind: "stub",
@@ -296,12 +322,16 @@ func TestGRPCServer_OldMinorExactInvocationRejectedBeforeExecute(t *testing.T) {
 		t.Fatal(err)
 	}
 	dialect := string(aipapi.ReasoningDialectOpenAIResponsesItemV1)
+	reasoningText := "chain"
 	inv := &backendpluginv1.Invocation{
 		RequestId: "r", AttemptId: "a", ALegId: "a", BLegId: "b", CanonicalModelId: "m",
-		Messages: []*backendpluginv1.Message{{Role: backendpluginv1.Role_ROLE_ASSISTANT, Parts: []*backendpluginv1.Part{{
-			Kind: backendpluginv1.PartKind_PART_KIND_REASONING, ReasoningDialect: &dialect,
-			ReasoningSummary: &backendpluginv1.RawJSONValue{State: &backendpluginv1.RawJSONValue_Json{Json: []byte(`[]`)}},
-		}}}},
+		Items: []*backendpluginv1.InvocationItem{{
+			Kind: "message", Id: "m1", Status: "completed", Role: backendpluginv1.Role_ROLE_ASSISTANT,
+			Content: []*backendpluginv1.InvocationContentPart{{
+				Kind: backendpluginv1.PartKind_PART_KIND_REASONING, ReasoningDialect: &dialect, ReasoningText: &reasoningText,
+				ReasoningSummary: &backendpluginv1.RawJSONValue{State: &backendpluginv1.RawJSONValue_Json{Json: []byte(`[]`)}},
+			}},
+		}},
 	}
 	stream, err := client.Execute(context.Background())
 	if err != nil {
@@ -324,10 +354,10 @@ func TestGRPCServer_OldMinorExactInvocationRejectedBeforeExecute(t *testing.T) {
 
 func TestGRPCServer_NegotiateIncompatibleDeterministic(t *testing.T) {
 	t.Parallel()
-	client, stop := startBufServer(t, &stubService{})
+	client, stop := startBufServerV2(t, &stubService{})
 	defer stop()
 	resp, err := client.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
-		HostMajor: 2, HostMinor: 0, DisableTransportRetries: true,
+		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
 	})
 	if err != nil {
 		t.Fatalf("incompatible must be nil RPC error, got %v", err)
@@ -335,14 +365,17 @@ func TestGRPCServer_NegotiateIncompatibleDeterministic(t *testing.T) {
 	if resp.GetCompatible() || resp.GetNegotiationToken() != "" {
 		t.Fatalf("want incompatible empty token, got %+v", resp)
 	}
+	if reason := resp.GetRejectReason(); !strings.Contains(reason, backendplugin.ErrIncompatibleMajor.Error()) || !strings.Contains(reason, "host=1 plugin=2") {
+		t.Fatalf("want typed incompatible reject reason, got %q", reason)
+	}
 }
 
 func TestGRPCServer_NegotiateMalformedInvalidArgument(t *testing.T) {
 	t.Parallel()
-	client, stop := startBufServer(t, &stubService{})
+	client, stop := startBufServerV2(t, &stubService{})
 	defer stop()
 	_, err := client.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
 		HostFeatures: []*backendpluginv1.Feature{{Name: ""}, {Name: "x"}, {Name: "x"}},
 	})
 	if status.Code(err) != codes.InvalidArgument {
@@ -352,10 +385,10 @@ func TestGRPCServer_NegotiateMalformedInvalidArgument(t *testing.T) {
 
 func TestGRPCServer_DuplicateConfigureAlreadyExists(t *testing.T) {
 	t.Parallel()
-	client, stop := startBufServer(t, &stubService{})
+	client, stop := startBufServerV2(t, &stubService{})
 	defer stop()
-	t1 := negotiateOK(t, client)
-	t2 := negotiateOK(t, client)
+	t1 := negotiateV2OK(t, client)
+	t2 := negotiateV2OK(t, client)
 	req := func(tok string) *backendpluginv1.ConfigureRequest {
 		return &backendpluginv1.ConfigureRequest{
 			InstanceId: "dup", FactoryKind: "stub", NegotiationToken: tok,
@@ -375,12 +408,12 @@ func TestGRPCServer_CloseWaitsForExecuteLease(t *testing.T) {
 	t.Parallel()
 	executeStarted := make(chan struct{})
 	releaseHold := make(chan struct{})
-	client, stop := startBufServer(t, &stubService{
+	client, stop := startBufServerV2(t, &stubService{
 		executeStarted: executeStarted,
 		releaseHold:    releaseHold,
 	})
 	defer stop()
-	token := negotiateOK(t, client)
+	token := negotiateV2OK(t, client)
 	if _, err := client.Configure(context.Background(), &backendpluginv1.ConfigureRequest{
 		InstanceId: "lease", FactoryKind: "stub", NegotiationToken: token,
 		RuntimePolicy: &backendpluginv1.RuntimePolicy{DisableTransportRetries: true},
@@ -394,9 +427,7 @@ func TestGRPCServer_CloseWaitsForExecuteLease(t *testing.T) {
 	text := "hi"
 	inv := &backendpluginv1.Invocation{
 		RequestId: "r", AttemptId: "a", ALegId: "a", BLegId: "b", CanonicalModelId: "m",
-		Messages: []*backendpluginv1.Message{{Role: backendpluginv1.Role_ROLE_USER, Parts: []*backendpluginv1.Part{
-			{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text},
-		}}},
+		Items: []*backendpluginv1.InvocationItem{{Kind: "message", Id: "m1", Status: "completed", Role: backendpluginv1.Role_ROLE_USER, Content: []*backendpluginv1.InvocationContentPart{{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text}}}},
 	}
 	if err := stream.Send(&backendpluginv1.ExecuteClientFrame{
 		Kind: backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_START, InstanceId: "lease", Invocation: inv,
@@ -450,9 +481,9 @@ func TestGRPCServer_CloseWaitsForExecuteLease(t *testing.T) {
 
 func TestGRPCServer_ConcurrentConfigureSingleToken(t *testing.T) {
 	t.Parallel()
-	client, stop := startBufServer(t, &stubService{configureDelay: 40 * time.Millisecond})
+	client, stop := startBufServerV2(t, &stubService{configureDelay: 40 * time.Millisecond})
 	defer stop()
-	token := negotiateOK(t, client)
+	token := negotiateV2OK(t, client)
 	var okCount, failCount atomic.Int32
 	var wg sync.WaitGroup
 	for i := range 2 {
@@ -486,9 +517,9 @@ func TestGRPCServer_ConcurrentConfigureSingleToken(t *testing.T) {
 
 func TestGRPCServer_CloseRetryAfterFailure(t *testing.T) {
 	t.Parallel()
-	client, stop := startBufServer(t, &stubService{closeFails: 1})
+	client, stop := startBufServerV2(t, &stubService{closeFails: 1})
 	defer stop()
-	token := negotiateOK(t, client)
+	token := negotiateV2OK(t, client)
 	if _, err := client.Configure(context.Background(), &backendpluginv1.ConfigureRequest{
 		InstanceId: "closeretry", FactoryKind: "stub", NegotiationToken: token,
 		RuntimePolicy: &backendpluginv1.RuntimePolicy{DisableTransportRetries: true},
@@ -510,7 +541,7 @@ func TestGRPCServer_CloseRetryAfterFailure(t *testing.T) {
 
 func TestGRPCServer_HealthGuardedConcurrent(t *testing.T) {
 	t.Parallel()
-	srv := backendplugin.NewGRPCServer(testOffer(), &stubService{})
+	srv := backendplugin.NewGRPCServer(v2TestOffer(), &stubService{})
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Add(2)

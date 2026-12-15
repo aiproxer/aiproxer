@@ -32,7 +32,7 @@ func TestInjectSameRevisionDifferentBoundariesAreIndependent(t *testing.T) {
 func TestInjectRejectsWrongBranchAndDigestWithoutMutation(t *testing.T) {
 	t.Parallel()
 	e := testCapsule(t)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}}
 	before := aipapi.CloneCall(call)
 
 	wrongBranch := e
@@ -82,7 +82,7 @@ func TestInjectPreservesOpaqueAndEncryptedItemsByteForByte(t *testing.T) {
 func TestInjectBudgetFailureReturnsExactCallAndNoMarker(t *testing.T) {
 	t.Parallel()
 	e := testCapsule(t)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}}
 	got, err := Inject(Input{Call: call, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "txn", Limits: ProjectionLimits{MaxBytes: 1, MaxTokens: 1}})
 	if err == nil || !errors.Is(err, ErrProjectionBudget) || !reflect.DeepEqual(got.Call, call) || got.Applied || got.Marker != (Marker{}) {
 		t.Fatalf("budget failure did not roll back: got=%+v err=%v", got, err)
@@ -99,14 +99,14 @@ func TestInjectPreservesNonNilEmptyAuthoritySlices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if itemOut.Call.Items == nil || itemOut.Call.Messages != nil || itemOut.Call.Instructions != nil {
+	if itemOut.Call.Items == nil || itemOut.Call.Instructions != nil {
 		t.Fatalf("item authority nilness changed: %#v", itemOut.Call)
 	}
 	instructionOut, err := Inject(Input{Call: instructionCall, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "instructions"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(instructionOut.Call.Items) != 1 || instructionOut.Call.Messages != nil || instructionOut.Call.Instructions == nil {
+	if len(instructionOut.Call.Items) != 1 || instructionOut.Call.Instructions == nil {
 		t.Fatalf("instruction slice presence changed: %#v", instructionOut.Call)
 	}
 }

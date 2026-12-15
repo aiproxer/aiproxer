@@ -5,11 +5,73 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
+
+func TestBlockKey_MatchesOnlyOwnDimension(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		key        BlockKey
+		principal  string
+		credential string
+		tenant     string
+		department string
+		want       bool
+	}{
+		{name: "principal matches principal", key: BlockKey{Kind: PrincipalBlock, ID: "alice"}, principal: "alice", credential: "x", tenant: "x", department: "x", want: true},
+		{name: "principal id in other dimensions does not match", key: BlockKey{Kind: PrincipalBlock, ID: "alice"}, principal: "bob", credential: "alice", tenant: "alice", department: "alice"},
+		{name: "credential matches credential", key: BlockKey{Kind: CredentialBlock, ID: "cred-1"}, principal: "x", credential: "cred-1", tenant: "x", department: "x", want: true},
+		{name: "credential id as principal does not match", key: BlockKey{Kind: CredentialBlock, ID: "cred-1"}, principal: "cred-1", credential: "bob", tenant: "cred-1", department: "cred-1"},
+		{name: "tenant matches tenant", key: BlockKey{Kind: TenantBlock, ID: "t1"}, principal: "x", credential: "x", tenant: "t1", department: "x", want: true},
+		{name: "tenant id as department does not match", key: BlockKey{Kind: TenantBlock, ID: "t1"}, principal: "t1", credential: "t1", tenant: "other", department: "t1"},
+		{name: "department matches department", key: BlockKey{Kind: DepartmentBlock, ID: "d1"}, principal: "x", credential: "x", tenant: "x", department: "d1", want: true},
+		{name: "department id as tenant does not match", key: BlockKey{Kind: DepartmentBlock, ID: "d1"}, principal: "d1", credential: "d1", tenant: "d1", department: "other"},
+		{name: "qualified key never matches", key: BlockKey{Kind: TenantBlock, ID: "t1", Qualifier: scope.Qualifier{Tenant: scope.Known("t1")}}, principal: "x", credential: "x", tenant: "t1", department: "x"},
+		{name: "empty id never matches", key: BlockKey{Kind: PrincipalBlock}, principal: "", credential: "", tenant: "", department: ""},
+		{name: "unknown kind never matches", key: BlockKey{Kind: BlockKind("bogus"), ID: "alice"}, principal: "alice", credential: "alice", tenant: "alice", department: "alice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.key.Matches(tc.principal, tc.credential, tc.tenant, tc.department); got != tc.want {
+				t.Fatalf("Matches(%q,%q,%q,%q)=%v want %v", tc.principal, tc.credential, tc.tenant, tc.department, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBlockKey_ValidLengthBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		id   string
+		want bool
+	}{
+		{name: "256 bytes valid", id: strings.Repeat("a", 256), want: true},
+		{name: "257 bytes invalid", id: strings.Repeat("a", 257)},
+		{name: "single char valid", id: "a", want: true},
+		{name: "empty invalid", id: ""},
+		{name: "slash invalid", id: "a/b"},
+		{name: "backslash invalid", id: `a\b`},
+		{name: "padded invalid", id: " alice "},
+		{name: "control char invalid", id: "a\tb"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			key := BlockKey{Kind: PrincipalBlock, ID: tc.id}
+			if got := key.Valid(); got != tc.want {
+				t.Fatalf("Valid() for id len=%d =%v want %v", len(tc.id), got, tc.want)
+			}
+		})
+	}
+	if (BlockKey{Kind: BlockKind("bogus"), ID: "alice"}).Valid() {
+		t.Fatal("unknown block kind must be invalid")
+	}
+}
 
 func TestBlockSet_VersionedReplacementKeepsAbsoluteExpiryAndIsolation(t *testing.T) {
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)

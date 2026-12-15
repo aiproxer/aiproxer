@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -44,7 +45,9 @@ func TestHandler_canceledContextBeforeTryAdmitReturns503WithoutExecutor(t *testi
 func TestHandler_decodeLimiterSaturationReturns429WithoutExecutor(t *testing.T) {
 	t.Parallel()
 
-	limiter := decodeqos.New(1, math.MaxInt64)
+	// Strict mode pinned (max_waiters=0): active slot held, queue disabled,
+	// so saturation rejects immediately with 429 (#3126).
+	limiter := decodeqos.New(1, math.MaxInt64, decodeqos.WithQueue(0, 0))
 	release, ok, err := limiter.TryAcquire(t.Context(), 0)
 	if err != nil || !ok {
 		t.Fatalf("pre-acquire limiter: ok=%v err=%v", ok, err)
@@ -66,6 +69,55 @@ func TestHandler_decodeLimiterSaturationReturns429WithoutExecutor(t *testing.T) 
 	}
 	if exec.called {
 		t.Fatal("executor was called while decode limiter was saturated")
+	}
+}
+
+func TestHandler_decodeQueueWaitsForSlotThenSucceeds(t *testing.T) {
+	t.Parallel()
+
+	// Two-tier admission (#3126): with queueing enabled, a request arriving
+	// while the single active slot is held waits for it instead of
+	// rejecting 429, and proceeds once the holder releases.
+	limiter := decodeqos.New(1, math.MaxInt64, decodeqos.WithQueue(4, 5*time.Second))
+	release, ok, err := limiter.TryAcquire(t.Context(), 0)
+	if err != nil || !ok {
+		t.Fatalf("pre-acquire limiter: ok=%v err=%v", ok, err)
+	}
+
+	exec := &recordingExecutor{}
+	h := &openailegacy.Handler{Exec: exec, DefaultRouteSelector: "stub:gpt-4o-mini", DecodeAdmission: limiter}
+	rr := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(readGolden(t, "create_text_nonstream.json")))
+		h.ServeHTTP(rr, req)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for limiter.Stats().Waiters != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("request never queued: stats=%+v", limiter.Stats())
+		}
+		runtime.Gosched()
+	}
+	select {
+	case <-done:
+		t.Fatal("handler returned while decode slot was still held")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not finish after slot release")
+	}
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status: %d body: %s, want queued request to succeed", rr.Code, rr.Body.String())
+	}
+	if !exec.called {
+		t.Fatal("executor was not called for queued request")
 	}
 }
 

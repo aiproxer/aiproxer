@@ -7,6 +7,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -80,6 +81,27 @@ func TestMapper_reasoningOutputItemDone_emitsExactPart(t *testing.T) {
 		t.Fatalf("dialect=%q", parts[0].Dialect)
 	}
 	assertJSONEqual(t, `{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"s"}],"content":[{"type":"reasoning_text","text":"c"}],"encrypted_content":"enc","status":"completed"}`, string(parts[0].Opaque))
+}
+
+// Claim: a completed reasoning item whose id exceeds the
+// ReasoningPart.ID bound (MaxRefStringBytes) is rejected by stream
+// assembly with a content-free error, instead of emitting a canonical
+// part that downstream event validation rejects (#2886 oversize-id
+// remediation).
+// Source: assembly dual-carries carriers from the canonized envelope;
+// buildReasoningOpaque owns the ID bound before emission.
+// Mutant: omit the ID bound in buildReasoningOpaque -> oversize part
+// is emitted -> FAIL.
+func TestMapper_reasoningOutputItemDone_oversizeIDRejected2886(t *testing.T) {
+	t.Parallel()
+	m, q := newTestMapper()
+	longID := strings.Repeat("r", aipapi.MaxRefStringBytes+1)
+	item := mustOutputItem(t, `{"type":"reasoning","id":"`+longID+`","summary":[{"type":"summary_text","text":"s"}],"status":"completed"}`)
+	err := m.ReasoningOutputItemDone(0, item)
+	assertReasoningErrorContentSafe(t, err)
+	if parts := reasoningParts(drainEvents(q)); len(parts) != 0 {
+		t.Fatalf("oversize reasoning part must not be emitted, got %d parts", len(parts))
+	}
 }
 
 func TestMapper_reasoningAssembly_deltasNoReasoningDelta(t *testing.T) {
@@ -422,6 +444,168 @@ func TestMapper_reasoningConflictingDuplicateID(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), `"text":"a"`) || strings.Contains(err.Error(), "summary_text") {
 		t.Fatalf("content-safe error required: %v", err)
+	}
+}
+
+func TestMapper_reasoningDuplicateEncryptedRefreshIsBenign(t *testing.T) {
+	t.Parallel()
+	m, q := newTestMapper()
+	// Meta-shaped sequence: done carries encrypted_content A; the
+	// completed payload repeats the same id/summary with re-encrypted
+	// content B. That is a refresh, not a conflict: no error, one part.
+	a := mustOutputItem(t, `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"AAA"}`)
+	b := mustOutputItem(t, `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"BBB"}`)
+	if err := m.ReasoningOutputItemDone(0, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.EmitCompletedReasoningItems(responses.Response{Output: []responses.ResponseOutputItemUnion{b}}); err != nil {
+		t.Fatalf("encrypted refresh duplicate must not error: %v", err)
+	}
+	parts := reasoningParts(drainEvents(q))
+	if len(parts) != 1 {
+		t.Fatalf("parts=%d, want 1 (first emit stands)", len(parts))
+	}
+	if opaque := string(parts[0].Opaque); !strings.Contains(opaque, `"AAA"`) || strings.Contains(opaque, `"BBB"`) {
+		t.Fatalf("first emit must stand, opaque=%s", opaque)
+	}
+	// A genuine summary conflict at the same index still errors.
+	c := mustOutputItem(t, `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"b"}],"status":"completed","encrypted_content":"CCC"}`)
+	if err := m.EmitCompletedReasoningItems(responses.Response{Output: []responses.ResponseOutputItemUnion{c}}); err == nil {
+		t.Fatal("expected conflicting duplicate id error for differing summary")
+	}
+}
+
+// #3031: Meta-shaped sequence behind the mid-stream "conflicting
+// duplicate id" failures on Pi muse-ember turns with tools. The
+// streamed output_item.done carries summary only (no
+// encrypted_content); the response.completed payload repeats the same
+// id/summary with encrypted_content filled in. The first emit stands
+// and the completed duplicate is suppressed, not a hard error (the
+// re-encrypted variant is pinned by
+// TestMapper_reasoningDuplicateEncryptedRefreshIsBenign above).
+func TestMapper_reasoningSummaryOnlyDoneCompletedEncryptedIsBenign3031(t *testing.T) {
+	t.Parallel()
+	done := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}],"status":"completed"}`
+	completed := `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}],"status":"completed","encrypted_content":"BBB"}`
+
+	assertFirstStand := func(t *testing.T, q *stream.PendingEventQueue, wantText string) []aipapi.Event {
+		t.Helper()
+		evs := drainEvents(q)
+		parts := reasoningParts(evs)
+		if len(parts) != 1 {
+			t.Fatalf("parts=%d, want 1 (first emit stands)", len(parts))
+		}
+		opaque := string(parts[0].Opaque)
+		if strings.Contains(opaque, "encrypted_content") {
+			t.Fatalf("first emit must stand without encrypted_content, opaque=%s", opaque)
+		}
+		if wantText != "" && !strings.Contains(opaque, `"`+wantText+`"`) {
+			t.Fatalf("summary lost, opaque=%s", opaque)
+		}
+		return evs
+	}
+
+	t.Run("EmitCompletedReasoningItems", func(t *testing.T) {
+		t.Parallel()
+		m, q := newTestMapper()
+		if err := m.ReasoningOutputItemDone(0, mustOutputItem(t, done)); err != nil {
+			t.Fatal(err)
+		}
+		resp := responses.Response{Output: []responses.ResponseOutputItemUnion{mustOutputItem(t, completed)}}
+		if err := m.EmitCompletedReasoningItems(resp); err != nil {
+			t.Fatalf("summary-only done -> encrypted completed must not error: %v", err)
+		}
+		assertFirstStand(t, q, "plan")
+	})
+
+	t.Run("EmitCompletedOutputByIndexWithToolCall", func(t *testing.T) {
+		t.Parallel()
+		m, q := newTestMapper()
+		if err := m.ReasoningOutputItemDone(0, mustOutputItem(t, done)); err != nil {
+			t.Fatal(err)
+		}
+		fc := mustOutputItem(t, `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{}","status":"completed"}`)
+		resp := responses.Response{Output: []responses.ResponseOutputItemUnion{mustOutputItem(t, completed), fc}}
+		if err := m.EmitCompletedOutputByIndex(resp); err != nil {
+			t.Fatalf("summary-only done -> encrypted completed (tools) must not error: %v", err)
+		}
+		evs := assertFirstStand(t, q, "plan")
+		finished := 0
+		for _, ev := range evs {
+			if ev.Kind == aipapi.EventToolCallFinished {
+				finished++
+			}
+		}
+		if finished != 1 {
+			t.Fatalf("tool_call_finished=%d, want 1", finished)
+		}
+	})
+
+	// Fuller completed payload that also spells out the empty content
+	// array the streamed done item omitted: still a refresh, not a
+	// conflict.
+	t.Run("EmitCompletedReasoningItemsEmptyContentAdded", func(t *testing.T) {
+		t.Parallel()
+		m, q := newTestMapper()
+		doneEmpty := `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed"}`
+		completedEmpty := `{"type":"reasoning","id":"rs_1","summary":[],"content":[],"status":"completed","encrypted_content":"BBB"}`
+		if err := m.ReasoningOutputItemDone(0, mustOutputItem(t, doneEmpty)); err != nil {
+			t.Fatal(err)
+		}
+		resp := responses.Response{Output: []responses.ResponseOutputItemUnion{mustOutputItem(t, completedEmpty)}}
+		if err := m.EmitCompletedReasoningItems(resp); err != nil {
+			t.Fatalf("empty-content completed refresh must not error: %v", err)
+		}
+		assertFirstStand(t, q, "")
+	})
+}
+
+func TestMapper_emitReasoningDraftEncryptedRefreshIsBenign(t *testing.T) {
+	t.Parallel()
+	m, q := newTestMapper()
+	a := mustOutputItem(t, `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"AAA"}`)
+	if err := m.ReasoningOutputItemDone(0, a); err != nil {
+		t.Fatal(err)
+	}
+	drainEvents(q)
+	// draftFor keys drafts by item ID, so ReasoningOutputItemDone cannot
+	// produce a second ready draft for an emitted ID (queueReasoningReady
+	// short-circuits it). Build the duplicate directly to pin
+	// emitReasoningDraft's already-emitted guard.
+	b := mustOutputItem(t, `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"BBB"}`)
+	d := &reasoningDraft{outputIndex: 0, id: "rs_1", ready: true, readyItem: b, readyHasItem: true}
+	if err := m.emitReasoningDraft(d); err != nil {
+		t.Fatalf("encrypted refresh duplicate must not error: %v", err)
+	}
+	if d.ready || d.emitted {
+		t.Fatalf("duplicate draft must be suppressed unemitted: ready=%v emitted=%v", d.ready, d.emitted)
+	}
+	if got := len(reasoningParts(drainEvents(q))); got != 0 {
+		t.Fatalf("parts=%d, want 0 (first emit stands)", got)
+	}
+}
+
+func TestReasoningOpaqueEqualIgnoringEncrypted(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"refreshed ciphertext", `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"AAA"}`, `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"BBB"}`, true},
+		{"absent vs present", `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed"}`, `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"BBB"}`, true},
+		{"null vs present", `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":null}`, `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"BBB"}`, true},
+		{"absent vs empty content", `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"AAA"}`, `{"type":"reasoning","id":"rs_1","summary":[],"content":[],"status":"completed","encrypted_content":"BBB"}`, true},
+		{"absent vs populated content", `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"AAA"}`, `{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"c"}],"status":"completed","encrypted_content":"BBB"}`, false},
+		{"differing summary", `{"type":"reasoning","id":"rs_1","summary":[],"status":"completed","encrypted_content":"AAA"}`, `{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"b"}],"status":"completed","encrypted_content":"BBB"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := reasoningOpaqueEqualIgnoringEncrypted(jsoncodec.RawMessage(tc.a), jsoncodec.RawMessage(tc.b)); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

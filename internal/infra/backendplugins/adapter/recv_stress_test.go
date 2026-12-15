@@ -52,7 +52,7 @@ func TestRecv_StressCancel(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeBlockedCancel, SlowWait: time.Hour}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "stress-cancel", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -116,7 +116,7 @@ func openFakeStream(t *testing.T, fake *testkit.FakeService, id string) aipapi.M
 	t.Helper()
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: id, FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {

@@ -70,7 +70,7 @@ func TestCanonicalSpillHost_ReasoningReplayClassificationAndInterleaved(t *testi
 	t.Cleanup(upstream.Close)
 
 	observed := make(chan int64, 4)
-	handler := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+	handler, _ := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
   auth_mode: external
 access:

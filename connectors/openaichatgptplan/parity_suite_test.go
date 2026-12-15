@@ -123,8 +123,10 @@ func TestDescribe_DirectInferenceFactory(t *testing.T) {
 	// cannot exercise. The cancellation handshake is provided by the shared
 	// execute helper this connector runs, and the accounting evidence sideband
 	// is bridged once per completed stream by the managed stream. Ordered
-	// items and proxy-owned session authority remain unadvertised: promising
-	// them would make the host send content this build drops.
+	// items are advertised and exercised through the same shared execute
+	// helper, which receives the ordered invocation. Proxy-owned session
+	// authority remains unadvertised: promising it would make the host send
+	// content this build drops.
 	//
 	// semantic_extensions_v1 is exercised narrowly: it is the bounded ABI
 	// carrier that lets the preview policy receive a client prompt-cache hint
@@ -133,9 +135,11 @@ func TestDescribe_DirectInferenceFactory(t *testing.T) {
 	// promises exact field semantics, including exact reasoning/file/extension
 	// fields, which the public SIWC preview route does not accept.
 	exercisedFeatures := map[string]bool{
+		backendplugin.FeatureRawToolResult:         true,
 		backendplugin.FeatureCancellationHandshake: true,
 		backendplugin.FeatureAccountingEvidence:    true,
 		backendplugin.FeatureSemanticExtensions:    true,
+		backendplugin.FeatureOrderedItems:          true,
 	}
 	advertised := map[string]bool{}
 	for _, f := range d.Features {
@@ -486,9 +490,9 @@ func TestExecute_FailsExplicitlyWithoutRegistrationStore(t *testing.T) {
 		ALegID:           "al-1",
 		BLegID:           "bl-1",
 		CanonicalModelID: service.FactoryKind + "/some-model",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 	}
 	ms := &memStream{ctx: context.Background(), inbox: []backendplugin.ClientFrame{{
@@ -610,7 +614,7 @@ func TestConformance_BoundaryNegotiateDescribeConfigureClose(t *testing.T) {
 		t.Fatalf("descriptor validation: %v", err)
 	}
 	host := backendplugin.ProtocolOffer{
-		Major:                   backendplugin.ProtocolMajorV1,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   backendplugin.ProtocolMinorAccountingEvidenceV2,
 		DisableTransportRetries: true,
 		Features:                desc.Features,

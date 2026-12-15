@@ -147,8 +147,8 @@ func TestApplyCompatItems_nonChatOriginsUnchanged(t *testing.T) {
 			if !reflect.DeepEqual(call.Items, before.Items) {
 				t.Fatalf("items mutated for operation %q (gate must keep today's behavior): %#v", op, call.Items)
 			}
-			if call.Messages != nil || len(call.Instructions) != 0 {
-				t.Fatalf("legacy fields mutated for operation %q: messages=%#v instructions=%#v", op, call.Messages, call.Instructions)
+			if len(call.Instructions) != 0 {
+				t.Fatalf("instructions mutated for operation %q: %#v", op, call.Instructions)
 			}
 			if call.Items[4].Kind != aipapi.ItemKindToolResult {
 				t.Fatalf("orphan repair must stay inert outside the gate: %#v", call.Items[4])
@@ -220,7 +220,11 @@ func TestApplyCompatItems_chatOriginMatchesGroupedFixtureAfterAdaptation(t *test
 	if got, want := legacyRender(adapted.Instructions), legacyRender(legacy.Instructions); !reflect.DeepEqual(got, want) {
 		t.Fatalf("instructions after adaptation differ from legacy path:\n got %q\nwant %q", got, want)
 	}
-	if got, want := legacyRender(adapted.Messages), legacyRender(fixtureMessages(legacy)); !reflect.DeepEqual(got, want) {
+	view, err := aipapi.ProjectItemsToLegacyView(*items, target)
+	if err != nil {
+		t.Fatalf("project items call to legacy view: %v", err)
+	}
+	if got, want := legacyRender(view.Messages), legacyRender(fixtureMessages(legacy)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("messages after adaptation differ from legacy path:\n got %q\nwant %q", got, want)
 	}
 }

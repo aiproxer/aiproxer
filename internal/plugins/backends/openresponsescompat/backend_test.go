@@ -40,10 +40,7 @@ func buildErr(t *testing.T, instanceID, raw string) error {
 
 func openResponsesCall(op aipapi.Operation) aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     op,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,

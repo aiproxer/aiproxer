@@ -48,19 +48,23 @@ func (h *Handler) prefixCodec() *frontendpipe.PrefixCodec {
 		},
 		Decode: func(ctx frontendpipe.DecodeContext, prefix prefixreuse.VerifiedPrefix) (*frontendpipe.Decoded, []prefixreuse.DecodedItem, error) {
 			storeFalseByDefault, storeTrueWithoutPrincipal := h.synthesizedStoreFalseDefaults(ctx.Ctx)
-			decoded, items, err := DecodeCreateRequestResume(ctx.Body, DecodeOptions{
+			historySpan, historyItems := ctx.HistoryLayout()
+			decoded, items, err := decodeCreateRequest(ctx.Body, DecodeOptions{
 				RouteSelector:             ctx.RouteSelector,
 				Headers:                   ctx.Headers,
 				HTTPHeaders:               h.HTTPHeaders,
 				NamespaceTools:            h.Config.NamespaceTools,
 				StrictTruncation:          h.Config.StrictTruncation,
+				StrictStore:               h.Config.StrictStore,
 				StatelessCodex:            h.Config.StatelessCodex,
 				storeFalseByDefault:       storeFalseByDefault,
 				storeTrueWithoutPrincipal: storeTrueWithoutPrincipal,
 				AllowContinuation:         h.ContinuationStore != nil,
 				AllowBodySessionMetadata:  h.Config.AllowBodySessionMetadata,
 				syntaxValidated:           ctx.BodyWasValidated(),
-			}, prefix)
+				historySpan:               historySpan,
+				historyItems:              historyItems,
+			}, &prefix, ctx.ValidToolCarrier)
 			if err != nil {
 				return nil, nil, err
 			}

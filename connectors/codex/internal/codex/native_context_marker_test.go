@@ -38,7 +38,7 @@ func TestConsumeNativeContinuityMarker_acceptsOnlyFixedPostureAndDeletesIt(t *te
 func TestPayloadForCall_doesNotSerializeNativeContinuityMarker(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Extensions: map[string]json.RawMessage{
 			nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue),
 		},

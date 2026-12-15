@@ -12,7 +12,6 @@
       "Selector": "stub"
     },
     "Instructions": null,
-    "Messages": null,
     "Items": [
       {
         "kind": "message",
@@ -26,7 +25,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:98e84b33965f9c2c3b6460a73ee76306b91758f9fad12b5e1826cef70f9eae02",
+          "group_id": "chat-message-v2:d9c407ce5a0f970107dd6a4be5eeb420",
           "index": 0,
           "count": 1,
           "origin": "messages",
@@ -45,7 +44,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:ce27edf99887afcc544e6f87bcde09e41261a4376c8560710b8bb527a49e66ed",
+          "group_id": "chat-message-v2:c9d49dbe4033b9daebd9ba93f658f2d0",
           "index": 0,
           "count": 1,
           "origin": "messages",

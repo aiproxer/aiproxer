@@ -28,8 +28,9 @@ func (h *cacheAffinityPartHook) HandleRequestParts(_ context.Context, call *aipa
 	call.Session.ContinuityKey = "late-legacy-continuity"
 	call.Session.ResumeToken = "late-resume-token"
 	h.observed.Store("call", aipapi.CloneCall(*call))
-	call.Messages = append(call.Messages, aipapi.Message{
-		Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hook-appended")},
+	call.Items = append(call.Items, aipapi.Item{
+		Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hook-appended"}},
 	})
 	return nil
 }
@@ -62,7 +63,7 @@ func TestStandardBundle_DownstreamCacheAffinityReachesBackendOpen(t *testing.T) 
 			call := &aipapi.Call{
 				Session:        aipapi.SessionRef{ClientSessionID: "client-hint", ContinuityKey: "legacy-continuity"},
 				Route:          aipapi.RouteIntent{Selector: "stub:gpt-4o-mini"},
-				Messages:       []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				Items:          []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 				PromptCacheKey: tc.clientKey,
 				Invocation: aipapi.Invocation{
 					Operation:    aipapi.OperationOpenAIChatCompletions,
@@ -99,9 +100,9 @@ func TestStandardBundle_DownstreamCacheAffinityReachesBackendOpen(t *testing.T) 
 				require.NoError(t, err)
 				require.Equal(t, want, key)
 			}
-			require.Empty(t, beforeHook.Items)
-			require.Len(t, beforeHook.Messages, 1)
-			require.Empty(t, delivered.Messages)
+			require.True(t, beforeHook.HasItemAuthority())
+			require.Len(t, beforeHook.Items, 1)
+			require.True(t, delivered.HasItemAuthority())
 			require.Len(t, delivered.Items, 2)
 			require.Len(t, delivered.Items[1].Content, 1)
 			require.Equal(t, "hook-appended", delivered.Items[1].Content[0].Text)

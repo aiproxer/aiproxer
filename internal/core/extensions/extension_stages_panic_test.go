@@ -73,10 +73,11 @@ func (toolNopFilter) Handle(context.Context, *aipapi.Call, toolcatalog.CatalogMe
 
 func validUserCall() *aipapi.Call {
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartText,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartText,
 				Text: "hi",
 			}},
 		}},

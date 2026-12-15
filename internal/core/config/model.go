@@ -1,6 +1,7 @@
 package config
 
 import (
+	"runtime"
 	"strings"
 	"time"
 
@@ -335,13 +336,24 @@ type ServerConfig struct {
 	// ShutdownTimeout bounds HTTP drain and host close on process shutdown.
 	// Empty defaults to 15s.
 	ShutdownTimeout string `yaml:"shutdown_timeout"`
-	// MaxConcurrentDecodes caps concurrent frontend protocol decode/materialization work.
-	// Zero selects the documented default (32) during validation. Body ReadAll and JSON
-	// preflight run before admission.
+	// MaxConcurrentDecodes caps concurrent frontend protocol decode/materialization work
+	// (the active tier). Zero selects the documented default
+	// max(32, 4*GOMAXPROCS) via EffectiveMaxConcurrentDecodes; negative values
+	// are invalid in validation (the accessor defensively applies the same
+	// default). Requests beyond the
+	// active tier wait in the bounded decode queue (see MaxDecodeWaiters) before any
+	// request body is read or retained.
 	MaxConcurrentDecodes int `yaml:"max_concurrent_decodes"`
 	// MaxInflightDecodeBytes caps weighted in-flight decode bytes across concurrent decodes
 	// while decode is active. Zero selects the documented default (64 MiB) during validation.
 	MaxInflightDecodeBytes int64 `yaml:"max_inflight_decode_bytes"`
+	// MaxDecodeWaiters bounds requests waiting for an active decode slot before their
+	// bodies are read. Nil selects the documented default (10000); an explicit zero
+	// disables queueing (fail-fast admission). Negative values are invalid.
+	MaxDecodeWaiters *int `yaml:"max_decode_waiters,omitempty"`
+	// MaxDecodeWait bounds how long a request may wait for an active decode slot.
+	// Empty selects the documented default (2s). Expiry rejects with 429.
+	MaxDecodeWait string `yaml:"max_decode_wait"`
 	// MaxPendingWireEvents caps backend adapter-internal pending-event queues per stream (0 = unlimited).
 	MaxPendingWireEvents int `yaml:"max_pending_wire_events"`
 	// PreRequestKeepalive optionally emits SSE comment keepalives while streaming frontends wait for
@@ -403,9 +415,14 @@ const (
 	defaultPreRequestKAInterval    = 15 * time.Second
 	DefaultShutdownTimeout         = 15 * time.Second
 
-	defaultMaxRequestBodyBytes    int64 = 32 << 20
-	DefaultMaxConcurrentDecodes         = 32
-	DefaultMaxInflightDecodeBytes       = 64 << 20
+	defaultMaxRequestBodyBytes int64 = 32 << 20
+	// DefaultMaxConcurrentDecodes is the floor of the active-width default:
+	// EffectiveMaxConcurrentDecodes returns max(DefaultMaxConcurrentDecodes,
+	// 4*GOMAXPROCS) when no explicit value is configured.
+	DefaultMaxConcurrentDecodes   = 32
+	DefaultMaxInflightDecodeBytes = 64 << 20
+	DefaultMaxDecodeWaiters       = 10000
+	DefaultMaxDecodeWait          = 2 * time.Second
 )
 
 func parseServerDurationOrDefault(s string, def time.Duration) time.Duration {
@@ -457,12 +474,39 @@ func (s ServerConfig) EffectiveMaxRequestBodyBytes() int64 {
 	return 0
 }
 
-// EffectiveMaxConcurrentDecodes returns MaxConcurrentDecodes when positive, otherwise the default (32).
+// defaultMaxConcurrentDecodes is the active decode width for a host with the
+// given GOMAXPROCS: wide enough to keep cores busy, never below 32.
+func defaultMaxConcurrentDecodes(gomaxprocs int) int {
+	return max(DefaultMaxConcurrentDecodes, 4*gomaxprocs)
+}
+
+// EffectiveMaxConcurrentDecodes returns MaxConcurrentDecodes when positive,
+// otherwise the core-proportional default max(32, 4*GOMAXPROCS) (issue #3126).
+// Validation rejects negative values; the <= 0 fallback keeps off-validated-path
+// configs on the default instead of a negative width.
 func (s ServerConfig) EffectiveMaxConcurrentDecodes() int {
 	if s.MaxConcurrentDecodes > 0 {
 		return s.MaxConcurrentDecodes
 	}
-	return DefaultMaxConcurrentDecodes
+	return defaultMaxConcurrentDecodes(runtime.GOMAXPROCS(0))
+}
+
+// EffectiveMaxDecodeWaiters returns the configured decode-queue bound: nil
+// selects the documented default (10000), an explicit zero disables queueing.
+// Validation rejects negative values; the accessor clamps them to zero
+// (strict) so off-validated-path configs cannot yield a negative queue bound.
+func (s ServerConfig) EffectiveMaxDecodeWaiters() int {
+	if s.MaxDecodeWaiters != nil {
+		return max(*s.MaxDecodeWaiters, 0)
+	}
+	return DefaultMaxDecodeWaiters
+}
+
+// EffectiveMaxDecodeWait returns MaxDecodeWait or the default (2s).
+// Unparseable or non-positive values (invalid in validation) fall back to
+// the default, never a zero or negative wait.
+func (s ServerConfig) EffectiveMaxDecodeWait() time.Duration {
+	return parseServerDurationOrDefault(s.MaxDecodeWait, DefaultMaxDecodeWait)
 }
 
 // EffectiveMaxInflightDecodeBytes returns MaxInflightDecodeBytes when positive, otherwise the default (64 MiB).
@@ -634,6 +678,20 @@ type SecureSessionConfig struct {
 	// AuditDurability is "best_effort" or "durable"; durable requires a durable store (sqlite or postgres)
 	// and a long token fingerprint key.
 	AuditDurability string `yaml:"audit_durability"`
+	// StreamRecording is "boundary" (default) or "per_delta": granularity of
+	// secure-session stream evidence rows. Boundary mode records rows at turn,
+	// tool, error, usage, and finish boundaries carrying the accumulated
+	// content; content deltas between boundaries create no rows. Each
+	// boundary row re-carries the full accumulated snapshot, so a
+	// tool-heavy turn with large accumulated text charges roughly
+	// boundaries x snapshot against the evidence caps (the cap still
+	// bounds retention; the recorder surfaces the retention error). In
+	// boundary mode a process kill (SIGKILL) mid-stream loses in-flight
+	// deltas since the last boundary in durable stores; per_delta keeps one row pair per
+	// canonical event for forensic opt-in. Startup-only (restart-required):
+	// threaded to the recorder and the response pipeline at construction and
+	// immutable for the life of a turn.
+	StreamRecording string `yaml:"stream_recording"`
 	// RedactionDefault is "standard" or "strict" for operator-visible session payloads (diagnostics);
 	// invalid values rejected when enabled.
 	RedactionDefault string `yaml:"redaction_default"`

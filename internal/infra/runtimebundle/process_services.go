@@ -14,11 +14,11 @@ import (
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/spill"
+	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/trust"
 	"github.com/aiproxer/aiproxer/internal/infra/db"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"golang.org/x/sync/semaphore"
@@ -93,6 +93,7 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 		hostEnv:        in.HostEnv,
 
 		observerPanicReports: new(runtime.ObserverPanicReports),
+		KeepaliveWheel:       stream.NewTimerWheel(stream.TimerWheelConfig{}),
 	}
 
 	register := func(c func() error) {
@@ -100,6 +101,7 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 			ps.closers = append(ps.closers, c)
 		}
 	}
+	register(func() error { return ps.KeepaliveWheel.Close() })
 	adoptBackgroundAuxAndDetector(parent, &in, ps, register)
 	owner := &processResourceOwner{register: register}
 	fail := func(err error) (*ProcessServices, error) {
@@ -390,7 +392,7 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	owner.Own(ps.individualLeaseRecovery.Close)
 
 	decodeBytes := in.Cfg.Server.EffectiveMaxInflightDecodeBytes()
-	ps.DecodeAdmission = decodeqos.New(in.Cfg.Server.EffectiveMaxConcurrentDecodes(), decodeBytes)
+	ps.DecodeAdmission = newProcessDecodeLimiter(in.Cfg, in.Log, ps.Metrics, decodeBytes)
 	if in.Opts.Production.NativeResponsesSeam != nil {
 		ps.nativeGzipReplayBudget = semaphore.NewWeighted(decodeBytes)
 	}

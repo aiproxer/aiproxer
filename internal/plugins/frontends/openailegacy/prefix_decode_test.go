@@ -255,13 +255,12 @@ func TestDecodeResumed_PrefixItemsUsedDirectlyNotReparsed(t *testing.T) {
 	body := `{"model":"gpt-4o-mini","messages":[{"role":"user","content":"original"}]}`
 	// Inject a prefix item with different content than what parseMessage would produce.
 	// If the codec re-parses, it would produce "original"; if it uses the prefix, it produces "injected".
-	injectedMsg := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("injected")}}
 	prefix := prefixreuse.VerifiedPrefix{
 		Present:             true,
 		SourceCount:         1,
 		RetainedSourceCount: 1,
 		Items: []prefixreuse.DecodedItem{
-			{SourceIndex: 0, Outcome: prefixreuse.DecodedItems, Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{injectedMsg}})},
+			{SourceIndex: 0, Outcome: prefixreuse.DecodedItems, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "injected"}}}}},
 		},
 	}
 	resumed, items := mustResumeDecode(t, body, prefix)

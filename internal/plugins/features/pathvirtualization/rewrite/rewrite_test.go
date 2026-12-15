@@ -219,14 +219,6 @@ func TestRewriteCallDoesNotMutateInput(t *testing.T) {
 
 	call := &aipapi.Call{
 		Items: []aipapi.Item{itemToolCall(`{"file_path":"` + fixtureTarget + `"}`)},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{
-					Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: "read_file",
-					Content: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`),
-				},
-			}},
-		},
 	}
 	before := snapshotCall(t, call)
 
@@ -240,7 +232,6 @@ func TestRewriteCallDoesNotMutateInput(t *testing.T) {
 
 	// Writing through the published call must not reach the input either.
 	got.Items[0].ToolCall.Arguments = "changed"
-	got.Messages[0].Parts[0].Content[0] = '['
 	if after := snapshotCall(t, call); !reflect.DeepEqual(before, after) {
 		t.Fatal("published call shares payload bytes with the input call")
 	}
@@ -267,11 +258,6 @@ func snapshotCall(t *testing.T, call *aipapi.Call) string {
 			for _, part := range item.ToolResult.Parts {
 				parts = append(parts, part.Text)
 			}
-		}
-	}
-	for _, message := range call.Messages {
-		for _, part := range message.Parts {
-			parts = append(parts, string(part.Content), part.Text)
 		}
 	}
 	if len(parts) == 0 {
@@ -1175,14 +1161,6 @@ func TestStatsSkipOrderIsDeterministic(t *testing.T) {
 				Kind:     aipapi.ItemKindToolCall,
 				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: string(`{"file_path":"` + fixtureTarget + `"}`)},
 			}},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: "other_tool", Content: json.RawMessage(`{"x":1}`)},
-				}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", Text: fixtureRoot},
-				}},
-			},
 		}
 	}
 	first := build()

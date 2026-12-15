@@ -27,7 +27,7 @@ func decodeAnthropicMedia(t *testing.T, content string) *aipapi.Call {
 	raw := []byte(`{"model":"fixture","max_tokens":64,"messages":[{"role":"user","content":[` + content + `]}]}`)
 	decoded, err := frontanthropic.DecodeMessageRequest(raw, frontanthropic.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
-	return legacyAnthropicCall(t, decoded.Call)
+	return decoded.Call
 }
 
 func TestAnthropicURLMedia_NativeSources(t *testing.T) {
@@ -192,7 +192,7 @@ func TestAnthropicURLMedia_GeminiURLImageMIME(t *testing.T) {
 	}
 
 	call := decodeAnthropicMedia(t, `{"type":"image","source":{"type":"url","url":"`+anthropicMediaImageURL+`"}}`)
-	call.Messages[0].Parts[0].ImageMIME = "image/png"
+	call.Items[0].Content[0].ImageMIME = "image/png"
 	params, err := gemini.StreamParamsForCall(call, candidate)
 	require.NoError(t, err)
 	raw, err := json.Marshal(params.Contents)

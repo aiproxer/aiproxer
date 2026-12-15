@@ -23,11 +23,8 @@ func TestIntegration_refbackendMissingAPIKeyOpenFails(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: ""})
 	call := aipapi.Call{
-		ID: "auth",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "auth",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	_, err := be.Open(context.Background(), call, cand)
@@ -43,11 +40,8 @@ func TestIntegration_refbackendStreamingText(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
 	call := aipapi.Call{
-		ID: "int1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "int1",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gpt-4o-mini"},
@@ -75,7 +69,7 @@ func TestIntegration_refbackendDefaultVerbosityWithoutRequestOverride(t *testing
 	t.Cleanup(srv.Close)
 
 	be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test", DefaultVerbosity: aipapi.VerbosityHigh})
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	es, err := be.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
 	if err != nil {
 		t.Fatal(err)
@@ -100,11 +94,8 @@ func TestIntegration_refbackendStreamUsage(t *testing.T) {
 	streamOptsRaw, _ := json.Marshal(map[string]bool{"include_usage": true})
 	be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
 	call := aipapi.Call{
-		ID: "int2",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("ping")},
-		}},
+		ID:    "int2",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 		Extensions: map[string]json.RawMessage{
 			"openailegacy.stream_options": streamOptsRaw,
 		},
@@ -139,15 +130,8 @@ func TestIntegration_refbackendMultimodalRequestBody(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
 	call := aipapi.Call{
-		ID: "mm",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("x"),
-				{Kind: aipapi.PartImageRef, ImageRef: "https://example.com/i.png"},
-				aipapi.FilePart("data:application/pdf;base64,QUFB", "application/pdf", "f.pdf"),
-			},
-		}},
+		ID:    "mm",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/i.png"}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64,QUFB", FileMIME: "application/pdf", FileName: "f.pdf"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -182,11 +166,8 @@ func TestIntegration_refbackendToolCallsStream(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
 	call := aipapi.Call{
-		ID: "tool-int",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("weather?")},
-		}},
+		ID:    "tool-int",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather?"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gpt-4o-mini"},
@@ -228,11 +209,8 @@ func TestIntegration_refbackend429_singleUpstreamHTTPAttemptWhenSDKMaxRetriesZer
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "rl",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rl",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gpt-4o-mini"},
@@ -268,11 +246,8 @@ func TestIntegration_refbackend500_recoverablePreOutputWhenSDKMaxRetriesZero(t *
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "ise",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "ise",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gpt-4o-mini"},
@@ -311,11 +286,8 @@ func TestIntegration_refbackend400_errorCarriesBackendID(t *testing.T) {
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "badreq",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "badreq",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gpt-4o-mini"},
@@ -362,11 +334,8 @@ func TestIntegration_refbackend429_singleAttemptAfterSlow429Response(t *testing.
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "rl-slow",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rl-slow",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gpt-4o-mini"},
@@ -419,11 +388,8 @@ func TestIntegration_multiKey429ThenSuccessOnSecondCredential(t *testing.T) {
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "rot429",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rot429",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -470,11 +436,8 @@ func TestIntegration_multiKey401ThenSuccessOnSecondCredential(t *testing.T) {
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "rot401",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rot401",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -521,11 +484,8 @@ func TestIntegration_eventOrderUnchangedAfter429Rotation(t *testing.T) {
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "order",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("order-check")},
-		}},
+		ID:    "order",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "order-check"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	es, err := be.Open(ctx, call, cand)

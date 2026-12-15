@@ -154,14 +154,11 @@ func TestLocalTurnMapBackedCandidate_CompileGenerationOrderAndIsolation(t *testi
 	assert.Equal(t, int64(0), candZ.HandleCount())
 
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{
-			{
-				Role: aipapi.RoleUser,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "valid user text message"},
-				},
-			},
-		},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "valid user text message"}},
+		}},
 	}
 
 	execView := generation.ExecutorView()
@@ -255,14 +252,11 @@ func TestLocalTurnMalformedMapCandidate_CompileGenerationAttributedAndPriorGener
 	assert.Equal(t, int64(0), base.HandleCount())
 
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{
-			{
-				Role: aipapi.RoleUser,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "valid user message"},
-				},
-			},
-		},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "valid user message"}},
+		}},
 	}
 
 	execView := genBaseline.ExecutorView()

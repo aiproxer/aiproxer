@@ -102,6 +102,8 @@ func TestActivation_DescriptorRejectionRetainsBudgetCause(t *testing.T) {
 			Secrets:     req.Secrets,
 			Negotiation: backendplugin.Negotiation{
 				Compatible:      true,
+				NegotiatedMajor: backendplugin.ProtocolMajorV2,
+				PluginMajor:     backendplugin.ProtocolMajorV2,
 				NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 				EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 			},
@@ -166,6 +168,8 @@ func TestDiscoveredCleanup_KeepsBudgetCauseBesideTransportDeath(t *testing.T) {
 			Secrets:     req.Secrets,
 			Negotiation: backendplugin.Negotiation{
 				Compatible:      true,
+				NegotiatedMajor: backendplugin.ProtocolMajorV2,
+				PluginMajor:     backendplugin.ProtocolMajorV2,
 				NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 				EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 			},

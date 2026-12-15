@@ -126,9 +126,9 @@ func TestMarshalCallMaterializesSpillForCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inline := aipapi.Call{Instructions: []aipapi.Message{}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(payload)}}}}
-	part := aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
-	spilled := aipapi.Call{Instructions: []aipapi.Message{}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{part}}}}
+	inline := aipapi.Call{Instructions: []aipapi.Message{}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: payload}}}}}
+	part := aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
+	spilled := aipapi.Call{Instructions: []aipapi.Message{}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}}}
 	want, err := json.Marshal(inline)
 	if err != nil {
 		t.Fatal(err)
@@ -137,13 +137,13 @@ func TestMarshalCallMaterializesSpillForCapture(t *testing.T) {
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("captured JSON = %s, want %s, error = %v", got, want, err)
 	}
-	if spilled.Messages[0].Parts[0].TextBlob != blob {
+	if spilled.Items[0].Content[0].TextBlob != blob {
 		t.Fatal("canonical capture changed the input")
 	}
 	if err := json.Unmarshal(got, &spilled); err != nil {
 		t.Fatal(err)
 	}
-	if part := spilled.Messages[0].Parts[0]; part.Text != payload || part.TextBlob != nil {
+	if part := spilled.Items[0].Content[0]; part.Text != payload || part.TextBlob != nil {
 		t.Fatal("canonical capture did not round-trip to inline content")
 	}
 
@@ -153,7 +153,7 @@ func TestMarshalCallMaterializesSpillForCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	spilled.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	if got, err := aipapi.MarshalCallJSON(&spilled); got != nil || !errors.Is(err, aipapi.ErrContentBlobRead) {
 		t.Fatalf("failed source should produce no capture and a sanitized error, got %q, %v", got, err)
 	}
@@ -193,7 +193,7 @@ func BenchmarkCanonicalBlobValidation(b *testing.B) {
 }
 
 func BenchmarkCanonicalInlineTextMarshal(b *testing.B) {
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("x", 32<<10))}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", 32<<10)}}}}}
 	b.ReportAllocs()
 	for b.Loop() {
 		if _, err := json.Marshal(call); err != nil {

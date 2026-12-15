@@ -88,8 +88,18 @@ func (h *Host) BackendPolicyExclusions(ctx context.Context) ([]management.Backen
 	return rows, err
 }
 
+// compareScopedRule is the ScopedRules publish order every write site
+// maintains sorted, so listing never re-sorts the full rule set.
+// Backend-model scopes sort before factory scopes, then by exact key.
+func compareScopedRule(a, b b.ScopedRule) int {
+	return cmp.Or(
+		cmp.Compare(a.FactoryKind, b.FactoryKind), cmp.Compare(a.Backend, b.Backend), cmp.Compare(a.Model, b.Model))
+}
+
 // Hold the projection guard until the accepted generation is visible.
 func (s *backendAdminState) installBackendProjection(p b.Snapshot) func() {
+	p.ScopedRules = slices.Clone(p.ScopedRules)
+	slices.SortFunc(p.ScopedRules, compareScopedRule)
 	s.mu.Lock()
 	s.Snapshot = p
 	return s.mu.Unlock
@@ -101,6 +111,8 @@ func (s *backendAdminState) applyBackendProjection(p b.Snapshot) {
 	if p.Fence != s.Fence || p.Revision <= s.Revision || !maps.Equal(p.Incarnations, s.Incarnations) {
 		return
 	}
+	p.ScopedRules = slices.Clone(p.ScopedRules)
+	slices.SortFunc(p.ScopedRules, compareScopedRule)
 	s.Snapshot = p
 }
 
@@ -146,16 +158,6 @@ func (s *backendAdminState) exclusionListLocked() management.BackendExclusionLis
 	for _, rule := range s.ScopedRules {
 		out.Rules = append(out.Rules, management.BackendExclusionRule{Backend: rule.Backend, Model: rule.Model, FactoryKind: rule.FactoryKind, Reason: rule.Reason})
 	}
-	slices.SortFunc(out.Rules, func(a, b management.BackendExclusionRule) int {
-		// Backend-model scopes sort before factory scopes, then by exact key.
-		if n := cmp.Compare(a.FactoryKind, b.FactoryKind); n != 0 {
-			return n
-		}
-		if n := cmp.Compare(a.Backend, b.Backend); n != 0 {
-			return n
-		}
-		return cmp.Compare(a.Model, b.Model)
-	})
 	return out
 }
 
@@ -210,7 +212,7 @@ func (h *Host) SetBackendExclusion(ctx context.Context, rule management.BackendE
 			state := &h.process.sharedMutable.backendAdmin
 			scoped := b.ScopedRule{Backend: rule.Backend, Model: rule.Model, FactoryKind: rule.FactoryKind, Reason: rule.Reason}
 			state.mu.RLock()
-			retained := slices.ContainsFunc(state.ScopedRules, func(r b.ScopedRule) bool { return rule.FactoryKind != "" && r.FactoryKind == rule.FactoryKind })
+			retained := rule.FactoryKind != "" && slices.ContainsFunc(state.ScopedRules, func(r b.ScopedRule) bool { return r.FactoryKind == rule.FactoryKind })
 			state.mu.RUnlock()
 			clearRetained := rule.FactoryKind != "" && !disabled && retained
 			if !known && !clearRetained {
@@ -269,19 +271,17 @@ func (h *Host) SetBackendExclusion(ctx context.Context, rule management.BackendE
 }
 
 func (s *backendAdminState) setScopedLocked(rule b.ScopedRule, disabled bool) error {
-	i := slices.IndexFunc(s.ScopedRules, func(r b.ScopedRule) bool {
-		return r.Backend == rule.Backend && r.Model == rule.Model && r.FactoryKind == rule.FactoryKind
-	})
+	i, found := slices.BinarySearchFunc(s.ScopedRules, rule, compareScopedRule)
 	switch {
-	case !disabled && i >= 0:
+	case !disabled && found:
 		s.ScopedRules = slices.Delete(s.ScopedRules, i, i+1)
 	case !disabled:
-	case i >= 0:
+	case found:
 		s.ScopedRules[i] = rule
 	case len(s.ScopedRules) >= maxBackendExclusionRules:
 		return management.ErrBackendExclusionsFull
 	default:
-		s.ScopedRules = append(s.ScopedRules, rule)
+		s.ScopedRules = slices.Insert(s.ScopedRules, i, rule)
 	}
 	return nil
 }

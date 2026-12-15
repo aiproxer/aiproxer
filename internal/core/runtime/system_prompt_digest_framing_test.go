@@ -250,13 +250,6 @@ func TestOrderedSystemPromptDigestPreimage_AttestsEveryInstruction(t *testing.T)
 // phantom record.
 func TestSystemPromptDigestPreimage_EmptyWritesNothing(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
-	var legacy bytes.Buffer
-	if !writeSystemPromptDigestPreimage(&legacy, call, nil) {
-		t.Fatal("preimage must encode")
-	}
-	require.Empty(t, legacy.Bytes())
-
 	ordered := aipapi.Call{Items: []aipapi.Item{
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
 	}}

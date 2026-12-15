@@ -14,9 +14,7 @@ import (
 
 func TestCustomSpelling_FileStoreReopensExactDocument(t *testing.T) {
 	raw := " \t\"\\u0061\"\n"
-	legacy := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", CustomTool: true, Content: []byte(raw)}}}}}
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(legacy, aipapi.DefaultOrderedItemProjectionTarget())
-	require.NoError(t, err)
+	items := []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ID: "tool-call-0", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "work", Arguments: "a", CustomArgumentJSON: raw, CustomTool: true}}}
 	path := filepath.Join(tempdir.Canonical(t), "records.json")
 	store, err := filestore.NewFileStore(path, aipcont.DefaultStorageLimits())
 	require.NoError(t, err)

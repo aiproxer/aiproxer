@@ -136,8 +136,8 @@ func TestConversationBootstrap_FirstSnapshotAndLazyReuse(t *testing.T) {
 			pr, _, cleanup, err := ex.prepareRequest(ctx, call)
 			require.NoError(t, err)
 			require.Len(t, pr.conversationSnapshot.Steering, 1)
-			require.Len(t, pr.call.Instructions, 3)
-			require.Equal(t, call.Instructions, pr.call.Instructions[:2])
+			require.Equal(t, call.Instructions, pr.call.Instructions)
+			require.Equal(t, "PRIVATE-735-STRUCTURAL-e8c1f", pr.call.Items[0].Content[0].Text)
 			require.Equal(t, call.Instructions, pr.identity.ingressCall.Instructions)
 			if secure {
 				require.Len(t, recorder.recorded, 1)
@@ -153,14 +153,14 @@ func TestConversationBootstrap_FirstSnapshotAndLazyReuse(t *testing.T) {
 				later.Route.Selector = "be:changed"
 				later.Session = resume
 				later.Session.ALegID = legID
-				later.Messages = append(later.Messages, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next-client-turn")}})
+				later.Items = runtimeAppendEnvelopedItems(later.Items, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next-client-turn")}})
 				pr, _, cleanup, err = ex.prepareRequest(ctx, &later)
 				require.NoError(t, err)
 				require.Equal(t, legID, pr.identity.aLeg.ALegID)
 				require.Equal(t, prefix, pr.call.Instructions)
 				require.Equal(t, later.Instructions, pr.identity.ingressCall.Instructions)
 				if secure {
-					require.Len(t, recorder.recorded[turn-1].Lines, 2+len(later.Messages))
+					require.Len(t, recorder.recorded[turn-1].Lines, 2+len(later.Items))
 				}
 				cleanup()
 				call = &later

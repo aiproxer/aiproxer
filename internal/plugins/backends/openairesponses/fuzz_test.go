@@ -16,7 +16,7 @@ func FuzzParamsForCall(f *testing.F) {
 	ext := map[string]json.RawMessage{extModelJSONKey: rawModel}
 	base := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "stub:gpt-4o-mini"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Extensions: ext,
 	}
 	cand := routing.AttemptCandidate{
@@ -36,7 +36,7 @@ func FuzzParamsForCall(f *testing.F) {
 			txt = "."
 		}
 		c := *base
-		c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(txt)}}}
+		c.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: txt}}}}
 		_, _ = ParamsForCall(&c, cand)
 	})
 }

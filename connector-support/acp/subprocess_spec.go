@@ -439,7 +439,11 @@ func (b *subprocessBackend) runTurn(ctx context.Context, call *aipapi.Call, key 
 	if rt != nil {
 		state = rt.HistoryState()
 	}
-	result := b.history.ComputeHistoryAndUserMessage(call.Messages, state)
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", b.proto.Label(), err)
+	}
+	result := b.history.ComputeHistoryAndUserMessage(view.Messages, state)
 	if result.ResetNeeded {
 		_ = b.pool.KillRuntimeContext(ctx, key)
 	}
@@ -470,7 +474,7 @@ func (b *subprocessBackend) runTurn(ctx context.Context, call *aipapi.Call, key 
 						res.SessionID = newSid
 						rt.RotateSession(newSid, sysPrompt)
 						rt.ResetHistoryState()
-						result.UserMessage = serializeTranscript(call.Messages)
+						result.UserMessage = serializeTranscript(view.Messages)
 						result.ResetNeeded = false
 						delivered = true
 					}

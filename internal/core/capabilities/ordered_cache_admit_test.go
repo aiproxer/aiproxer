@@ -20,8 +20,11 @@ func orderedCacheCall(t *testing.T) aipapi.Call {
 	if err != nil {
 		t.Fatal(err)
 	}
+	msg := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}
+	items := []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}
+	aipapi.SetMessageEnvelopes(items, msg, aipapi.MessageOriginMessages)
 	return aipapi.Call{
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:              items,
 		SemanticExtensions: []aipapi.SemanticExtension{ext},
 	}
 }
@@ -87,7 +90,7 @@ func TestAdmitCandidate_StrictOrderedExclusionBeforeUpstream(t *testing.T) {
 func TestAdmitCandidate_AnchorMismatchUsesExplicitPolicy(t *testing.T) {
 	t.Parallel()
 	call := orderedCacheCall(t)
-	call.Messages[0].Parts[0] = aipapi.TextPart("changed by hook")
+	call.Items[0].Content[0].Text = "changed by hook"
 	capable := aipapi.NewBackendCaps(aipapi.CapabilityOrderedCacheBreakpoints)
 	support := aipapi.DialectSupport{ExtensionTypes: []aipapi.ExtensionRequirement{aipapi.OrderedCacheBreakpointRequirement()}}
 	serve := capabilities.AdmitCandidate(context.Background(), call, aipapi.Invocation{}, routing.AttemptCandidate{}, orderedCacheFacts(capable, support))

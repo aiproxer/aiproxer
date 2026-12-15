@@ -25,9 +25,10 @@ func TestCaptureFrontendIngress_CapturesPublicQuantities(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		ID: "req-1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 		}},
 		Session: aipapi.SessionRef{ALegID: "a-1", ResumeToken: "secret-resume"},
 	}
@@ -62,9 +63,10 @@ func TestFreezeBillable_IgnoresCredentials(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		ID: "req-1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 		}},
 		Session: aipapi.SessionRef{ALegID: "a-1", ResumeToken: "secret-resume"},
 	}
@@ -83,10 +85,11 @@ func TestFreezeBillable_FreezesReasoningOpaque(t *testing.T) {
 	opaque := []byte(`{"k":"v"}`)
 	call := aipapi.Call{
 		ID: "req-reason-1",
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartReasoning,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartReasoning,
 				Reasoning: &aipapi.ReasoningPart{
 					Dialect: aipapi.ReasoningDialectAnthropicRedactedThinkingV1,
 					Opaque:  opaque,
@@ -113,9 +116,10 @@ func TestBindScope_PreservesBillableFreeze(t *testing.T) {
 	snap, err := checkpoint.CaptureFrontendIngress(checkpoint.FrontendIngressInput{
 		Call: aipapi.Call{
 			ID: "req-1",
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}},
 			}},
 		},
 		CheckpointID: "cp-1",
@@ -149,7 +153,7 @@ func TestReuseSameFrontendIngressAcrossAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, err := holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
-		Call:         aipapi.Call{ID: "req-1", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("later")}}}},
+		Call:         aipapi.Call{ID: "req-1", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "later"}}}}},
 		CheckpointID: "cp-other",
 		StreamID:     "stream-other",
 		Now:          time.Unix(2, 0).UTC(),
@@ -192,7 +196,7 @@ func TestRequestHolder_StoreBackendIngressConcurrent(t *testing.T) {
 			defer wg.Done()
 			id := fmt.Sprintf("attempt-%d", i)
 			_, err := h.StoreBackendIngress(checkpoint.BackendIngressInput{
-				Call:         aipapi.Call{ID: "req-race", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}},
+				Call:         aipapi.Call{ID: "req-race", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}},
 				AttemptID:    id,
 				BLegID:       id,
 				ALegID:       "a-1",
@@ -391,42 +395,9 @@ func TestCheckpointWidening_OrderedOptionalRaw(t *testing.T) {
 	}
 }
 
-func TestCheckpointWidening_ProjectedRawResultUsesSameOrderedShape(t *testing.T) {
-	raw := " \t{\"x\":\"雪\\u003c\"}\r\n"
-	b, err := aipapi.NewContentBlob(checkpointBlobSource(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	makeCall := func(spilled bool) aipapi.Call {
-		p := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "c", Content: json.RawMessage(raw)}
-		if spilled {
-			p.Content, p.ContentBlob = nil, b
-		}
-		c, err := aipapi.AdaptCallForCandidate(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{p}}}},
-			aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	inline, spilled := makeCall(false), makeCall(true)
-	if err := checkpoint.AssertNotWidened(inline, spilled); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkpoint.AssertNotWidened(spilled, inline); err != nil {
-		t.Fatal(err)
-	}
-	changed := aipapi.CloneCall(inline)
-	changed.Items[0].ToolResult.Output = "changed"
-	if err := checkpoint.AssertNotWidened(spilled, changed); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
-		t.Fatalf("changed output was not rejected: %v", err)
-	}
-}
-
 func TestCheckpointWidening_UsesLogicalBlobPayload(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat(`text < > & \\"`, 5000)
-	raw := `{"result":true}`
 	blob := func(s string) *aipapi.ContentBlob {
 		t.Helper()
 		b, err := aipapi.NewContentBlob(checkpointBlobSource(s))
@@ -434,9 +405,6 @@ func TestCheckpointWidening_UsesLogicalBlobPayload(t *testing.T) {
 			t.Fatal(err)
 		}
 		return b
-	}
-	legacy := func(part aipapi.Part) aipapi.Call {
-		return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{part}}}}
 	}
 	ordered := func(part aipapi.ContentPart) aipapi.Call {
 		return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}}}
@@ -448,18 +416,6 @@ func TestCheckpointWidening_UsesLogicalBlobPayload(t *testing.T) {
 		name                     string
 		inline, spilled, changed aipapi.Call
 	}{
-		{
-			name:    "legacy text",
-			inline:  legacy(aipapi.Part{Kind: aipapi.PartText, Text: text}),
-			spilled: legacy(aipapi.Part{Kind: aipapi.PartText, TextBlob: blob(text)}),
-			changed: legacy(aipapi.Part{Kind: aipapi.PartText, TextBlob: blob("!" + text[1:])}),
-		},
-		{
-			name:    "legacy structured tool result",
-			inline:  legacy(aipapi.Part{Kind: aipapi.PartToolResult, Content: []byte(raw)}),
-			spilled: legacy(aipapi.Part{Kind: aipapi.PartToolResult, ContentBlob: blob(raw)}),
-			changed: legacy(aipapi.Part{Kind: aipapi.PartToolResult, ContentBlob: blob(" " + raw + " ")}),
-		},
 		{
 			name:    "ordered attachment",
 			inline:  ordered(aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: "ref", FileData: text}),

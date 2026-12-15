@@ -72,7 +72,7 @@ type bindHostInput struct {
 	Compose                HandlerComposer
 	AdmissionListener      func(net.Listener) net.Listener
 	PreparePolicy          hostadmission.PreparePolicy
-	BindPolicyCommands     func(hostadmission.PolicyCommand)
+	BindPolicyCommands     func(hostadmission.PolicyCommandExecutor)
 	Logger                 *slog.Logger
 	Config                 *config.Config
 	Effective              *config.EffectiveConfig
@@ -146,7 +146,7 @@ func bindHost(configPath string, in bindHostInput) (*Host, error) {
 	}
 	if in.BindPolicyCommands != nil {
 		if err := safety.Call(safety.BoundaryExtension, "bind_policy_commands", func() error {
-			in.BindPolicyCommands(coord.PolicyCommand)
+			in.BindPolicyCommands(coord)
 			return nil
 		}); err != nil {
 			coord.BeginShutdown()

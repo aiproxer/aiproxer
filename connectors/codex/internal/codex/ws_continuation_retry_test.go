@@ -79,14 +79,16 @@ func TestWebSocketAuto_RetriesStaleContinuationWithFullInput(t *testing.T) {
 	t.Cleanup(func() { _ = engine.Close() })
 
 	first := aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "test-session"},
-		Messages: []aipapi.Message{nativeText(aipapi.RoleUser, "first turn")},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "test-session"},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first turn"}}},
+		},
 	}
 	const model = "gpt-5.3-codex-spark"
 	collectNativeEvents(t, engine, first, model)
 
 	second := first
-	second.Messages = append(slices.Clone(first.Messages), nativeText(aipapi.RoleUser, "second turn"))
+	second.Items = append(slices.Clone(first.Items), aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second turn"}}})
 	events := collectNativeEvents(t, engine, second, model)
 	if logText := logs.String(); !strings.Contains(logText, "codex.debug.upstream_error") || strings.Contains(logText, "synthetic-private-provider-message") {
 		t.Fatal("upstream rejection was not logged safely with debug logging enabled")

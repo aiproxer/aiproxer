@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/auxreq"
 	"github.com/aiproxer/aiproxer/internal/core/config"
@@ -14,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/terminalwork/workstore"
 	"github.com/aiproxer/aiproxer/internal/infra/tracing"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
@@ -33,6 +35,40 @@ func processServicesTestConfig() *config.Config {
 			MaxConcurrentDecodes:   4,
 			MaxInflightDecodeBytes: 1024,
 		},
+	}
+}
+
+func TestProcessServices_DecodeAdmissionQueueWiring(t *testing.T) {
+	t.Parallel()
+
+	cfg := processServicesTestConfig()
+	waiters := 7
+	cfg.Server.MaxDecodeWaiters = &waiters
+	cfg.Server.MaxDecodeWait = "3s"
+	opts := &runtimebundle.BuildOptions{PluginRegistry: pluginreg.NewRegistry()}
+	ps, err := runtimebundle.NewProcessServices(context.Background(), runtimebundle.ProcessServicesInput{
+		Cfg:  cfg,
+		Log:  testkit.DiscardLogger(),
+		Opts: opts,
+		Tracing: runtimebundle.ProcessTracing{
+			Shutdown: func(context.Context) error { return nil },
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewProcessServices: %v", err)
+	}
+	t.Cleanup(func() { _ = ps.Close() })
+
+	limiter, ok := ps.DecodeAdmission.(*decodeqos.Limiter)
+	if !ok || limiter == nil {
+		t.Fatalf("DecodeAdmission type = %T, want *decodeqos.Limiter", ps.DecodeAdmission)
+	}
+	if limiter.MaxConcurrent() != 4 || limiter.MaxWaiters() != 7 || limiter.MaxWait() != 3*time.Second {
+		t.Fatalf("limiter queue = concurrent:%d waiters:%d wait:%v, want 4/7/3s",
+			limiter.MaxConcurrent(), limiter.MaxWaiters(), limiter.MaxWait())
+	}
+	if ps.Metrics == nil || ps.Metrics.DecodeAdmission == nil {
+		t.Fatal("expected metrics DecodeAdmission prom wired to the process limiter")
 	}
 }
 

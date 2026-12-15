@@ -9,7 +9,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRawResultPresence_ABIRejectsBeforeMapping(t *testing.T) {
+func rawNegotiation() backendplugin.Negotiation {
+	return backendplugin.Negotiation{
+		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
+		NegotiatedMinor: backendplugin.ProtocolMinorRawToolResult,
+		EnabledFeatures: []string{
+			backendplugin.FeatureOrderedItems,
+			backendplugin.FeatureStreamingBlobs,
+			backendplugin.FeatureRawToolResult,
+		},
+	}
+}
+
+func TestRawResultPresence_CarrierGatedByNegotiation(t *testing.T) {
 	for _, raw := range []string{"", "null", "\"contents\"", "{}", "[]", "true"} {
 		for _, spilled := range []bool{false, true} {
 			result := &aipapi.ToolResultItem{CallID: "c", Output: raw, RawOutput: true}
@@ -18,6 +32,16 @@ func TestRawResultPresence_ABIRejectsBeforeMapping(t *testing.T) {
 				result.Output = ""
 			}
 			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: result}}}
+
+			// Negotiated: the raw_output carrier maps exact bytes and the flag.
+			inv := invocationFor(call)
+			require.NoError(t, backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, rawNegotiation()))
+			require.True(t, inv.Items[0].ToolResult.RawOutput)
+			require.NotNil(t, inv.Items[0].ToolResult.Output)
+			require.Equal(t, raw, *inv.Items[0].ToolResult.Output)
+
+			// Unnegotiated (no-negotiation helper and ordered-only negotiation):
+			// typed refusal before any mapping, no partial map.
 			for _, negotiated := range []bool{false, true} {
 				inv := invocationFor(call)
 				before := inv
@@ -27,11 +51,11 @@ func TestRawResultPresence_ABIRejectsBeforeMapping(t *testing.T) {
 				} else {
 					err = backendplugin.ApplyCallWireMetadata(&inv, call, nil)
 				}
-				require.ErrorIs(t, err, backendplugin.ErrUnsupportedPartKind)
+				require.ErrorIs(t, err, backendplugin.ErrRawOutputCarrierUnsupported)
 				require.Equal(t, before, inv, "unsupported type must not partially map")
 			}
 			result.RawOutput = false
-			inv := invocationFor(call)
+			inv = invocationFor(call)
 			require.NoError(t, backendplugin.ApplyCallWireMetadata(&inv, call, nil), "existing ordinary text materialization remains supported")
 			require.Equal(t, raw, *inv.Items[0].ToolResult.Output)
 		}

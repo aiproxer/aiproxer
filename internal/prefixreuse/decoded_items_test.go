@@ -98,7 +98,7 @@ func TestValueOwnerItem_ReferenceFieldsRequireExplicitHandling(t *testing.T) {
 		{reflect.TypeFor[aipapi.ToolCallItem](), "CallID Name Arguments CustomArgumentJSON ProviderItemID"},
 		{reflect.TypeFor[aipapi.ToolResultItem](), "CallID Name Output OutputBlob Parts CustomOutput CustomOutputBlob ProviderItemID"},
 		{reflect.TypeFor[aipapi.ReasoningItem](), "Reasoning"},
-		{reflect.TypeFor[aipapi.ReasoningPart](), "Dialect Text Signature Opaque Summary Content EncryptedContent"},
+		{reflect.TypeFor[aipapi.ReasoningPart](), "Dialect ID Status Text Signature Opaque Summary Content EncryptedContent"},
 		{reflect.TypeFor[aipapi.CompactionItem](), "EncapsulatedID Dialect Implementor EncryptedContent Opaque"},
 		{reflect.TypeFor[aipapi.OpaqueExtension](), "Namespace Type Implementor Direction Data"},
 		{reflect.TypeFor[aipapi.ItemReference](), "ID"},

@@ -21,8 +21,8 @@ func IsEssentialBackendKind(id string) bool {
 	return slices.Contains(EssentialBackendKinds(), id)
 }
 
-// EssentialBackendBundle returns only the five essential families plus approved
-// dependency-free compatible modes.
+// EssentialBackendBundle returns the essential built-in backend table:
+// built-in families plus approved dependency-free compatible modes.
 func EssentialBackendBundle(keys UpstreamAPIKeys) Bundle {
 	return Bundle{Backends: backendRegistrationsFrom(standardBackendContributions(keys))}
 }

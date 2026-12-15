@@ -31,6 +31,9 @@ func (e *Executor) initialModelIntent(ctx context.Context, raw string) (InitialM
 	if model := routing.RegistryModelIntent(ctx, raw); model != "" {
 		return InitialModelIntent{Model: model}, nil
 	}
+	if _, err := routing.DefaultRouteFallback(ctx); err != nil {
+		return InitialModelIntent{}, err
+	}
 	sel, err := routing.CompileSelector(raw, e.routeAliases(ctx), e.DefaultBackend)
 	if err != nil {
 		return InitialModelIntent{}, err

@@ -72,13 +72,21 @@ type fakeProcess struct {
 
 var nextFakePID atomic.Int64
 
+// fakePIDBase keeps fake PIDs far from real OS process IDs. Identity
+// capture/recheck queries the OS by PID (start time, exe path); a fake PID
+// colliding with a real process (routine on Windows, where PIDs recycle
+// rapidly across many processes) makes stillSameProcess report a mismatch
+// against the cmdFirstArg fallback, and retirement then skips the transport
+// close the pool tests assert. No real PID approaches this range.
+const fakePIDBase = 1 << 30
+
 func newFakeProcess(t *testing.T) *fakeProcess {
 	t.Helper()
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW := io.Pipe()
 	stderrR, stderrW := io.Pipe()
 	return &fakeProcess{
-		pid:     int(nextFakePID.Add(1)),
+		pid:     fakePIDBase + int(nextFakePID.Add(1)),
 		stdinR:  stdinR,
 		stdinW:  stdinW,
 		stdoutR: stdoutR,

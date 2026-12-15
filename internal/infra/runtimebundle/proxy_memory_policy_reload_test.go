@@ -292,23 +292,38 @@ func proxyMemoryJ5Script(exec *runtime.Executor, backend *proxyMemoryPhaseBacken
 // still running. It is the direct evidence that the candidate generations
 // left no loop behind: the worker's and the capture's Stop return only after
 // their loops exited, so a live loop names an unowned candidate resource.
+// The count is process-global, so parallel sibling tests contribute their
+// own live loops: fixtures capture a baseline before compiling their
+// candidate generation and require the count to return to it (see
+// proxyMemoryJ5WaitLoopsWithin), never to an absolute zero.
 func proxyMemoryJ5LiveLoops() int {
 	buf := make([]byte, 4<<20)
-	count := 0
-	for range 1000 {
-		n := goruntime.Stack(buf, true)
-		stack := string(buf[:n])
-		count = strings.Count(stack, "proxymemory.(*Worker).run") +
-			strings.Count(stack, "proxymemory.(*Capture).run")
-		if count == 0 {
-			return 0
+	n := goruntime.Stack(buf, true)
+	stack := string(buf[:n])
+	return strings.Count(stack, "proxymemory.(*Worker).run") +
+		strings.Count(stack, "proxymemory.(*Capture).run")
+}
+
+// proxyMemoryJ5WaitLoopsWithin polls until the live-loop count returns to
+// baseline or a bounded deadline passes, returning the last count. A loop
+// goroutine closes its done channel before it exits, so a dump taken in
+// that window can still name it; under CI load the winding-down loops may
+// also need real time to be scheduled out. A permanent leak reports count
+// above baseline after the deadline unless a sibling generation's loops
+// exited during the wait and offset it — the baseline-relative check is a
+// canary, and the synchronous dispose remains the primary evidence.
+func proxyMemoryJ5WaitLoopsWithin(baseline int) int {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		count := proxyMemoryJ5LiveLoops()
+		if count <= baseline {
+			return count
 		}
-		// A loop goroutine closes its done channel before it exits, so a dump
-		// taken in that window can still name it. The scheduler gets a turn
-		// and the dump is taken again; nothing sleeps.
-		goruntime.Gosched()
+		if time.Now().After(deadline) {
+			return count
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return count
 }
 
 // proxyMemoryBillingSeams admits the background phases without the money
@@ -363,6 +378,7 @@ func TestProxyMemoryTargetCompilerReachesTheFeatureAcrossGenerations(t *testing.
 	t.Cleanup(func() { _ = ps.Close() })
 
 	backend := &proxyMemoryPhaseBackend{}
+	baselineLoops := proxyMemoryJ5LiveLoops()
 	firstWorker, firstExecutor, disposeFirst, err := runtimebundle.ProxyMemoryGenerationForTest(ctx, runtimebundle.GenerationCompileInput{
 		Process:   ps,
 		Candidate: first,
@@ -385,8 +401,8 @@ func TestProxyMemoryTargetCompilerReachesTheFeatureAcrossGenerations(t *testing.
 			if memory != nil {
 				errs = append(errs, memory.Close())
 			}
-			if loops := proxyMemoryJ5LiveLoops(); loops != 0 {
-				errs = append(errs, fmt.Errorf("a candidate generation left %d background loop(s) behind", loops))
+			if loops := proxyMemoryJ5WaitLoopsWithin(baselineLoops); loops > baselineLoops {
+				errs = append(errs, fmt.Errorf("a candidate generation left %d background loop(s) behind", loops-baselineLoops))
 			}
 			for _, err := range errs {
 				if err != nil {

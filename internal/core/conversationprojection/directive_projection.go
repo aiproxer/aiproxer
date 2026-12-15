@@ -8,14 +8,25 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
-// ApplyDirectiveAdaptation consumes the accepted conversion owner's occurrence
-// correspondence and the existing projection verifier's adapted positions.
-func ApplyDirectiveAdaptation(ctx context.Context, before, after aipapi.Call, destinations []aipapi.AuthorityPosition, verified []InjectedPosition) {
+// ApplyDirectiveVerification consumes the ordered projection verifier's
+// positions for the single ordered call. Candidate adaptation is the identity
+// (pkg/aipapi projectCandidateView returns the call unchanged and its
+// occurrence correspondence is the source positions in order), so the
+// destination mapping is the identity by construction and no adapted call or
+// destination list is an input. The ledger validation below is unchanged:
+// it proves the call still matches the recorded entries, remaps the projected
+// set through the identity mapping, rejects verified positions outside that
+// set, and clears ownership on any mismatch.
+func ApplyDirectiveVerification(ctx context.Context, call aipapi.Call, verified []InjectedPosition) {
 	s := DirectiveStateFromContext(ctx)
 	if s == nil {
 		return
 	}
-	previous, current := aipapi.AuthorityOccurrences(before), aipapi.AuthorityOccurrences(after)
+	previous, current := aipapi.AuthorityOccurrences(call), aipapi.AuthorityOccurrences(call)
+	var destinations []aipapi.AuthorityPosition
+	for _, occ := range current {
+		destinations = append(destinations, occ.Position)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	valid := previous != nil && current != nil && destinations != nil && slices.Equal(s.entries, previous) && len(previous) == len(destinations) && len(current) == len(destinations)
@@ -91,16 +102,12 @@ func ApplyDirectiveProjection(ctx context.Context, before, after aipapi.Call, ev
 			switch p.InjectedAuthority {
 			case "item":
 				pos = policydecision.DirectivePosition{Region: policydecision.DirectiveRegionItems, Index: p.InjectedItemIndex}
-			case "legacy":
-				if p.InjectedLegacyIndex == nil || p.InjectedLegacyIsInstruction == nil {
+			case "envelope":
+				if p.InjectedEnvelopeIndex == nil {
 					valid = false
 					continue
 				}
-				region := policydecision.DirectiveRegionMessages
-				if *p.InjectedLegacyIsInstruction {
-					region = policydecision.DirectiveRegionInstructions
-				}
-				pos = policydecision.DirectivePosition{Region: region, Index: *p.InjectedLegacyIndex}
+				pos = policydecision.DirectivePosition{Region: policydecision.DirectiveRegionInstructions, Index: *p.InjectedEnvelopeIndex}
 			default:
 				valid = false
 				continue

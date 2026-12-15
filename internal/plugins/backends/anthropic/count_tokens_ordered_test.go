@@ -21,7 +21,7 @@ func TestTokenCounter_DecodedAutomaticCacheReachesProvider(t *testing.T) {
 			body := `{"model":"fixture","max_tokens":64` + control + `,"system":"instructions","messages":[{"role":"user","content":"hello"}]}`
 			decoded, err := frontend.DecodeMessageRequest([]byte(body), frontend.DecodeOptions{RouteSelector: "anthropic:fixture"})
 			require.NoError(t, err)
-			require.Nil(t, decoded.Call.Messages)
+			require.True(t, decoded.Call.HasItemAuthority())
 			require.NotEmpty(t, decoded.Call.Items)
 			var sent []byte
 			calls := 0
@@ -46,7 +46,7 @@ func TestTokenCounter_DecodedAutomaticCacheReachesProvider(t *testing.T) {
 			_, present, err := decoded.Call.AutomaticCacheControl()
 			require.NoError(t, err)
 			require.Equal(t, control != "", present)
-			require.Nil(t, decoded.Call.Messages)
+			require.True(t, decoded.Call.HasItemAuthority())
 		})
 	}
 }

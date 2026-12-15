@@ -7,217 +7,262 @@ import (
 	"github.com/aiproxer/aiproxer/internal/testkit/reasoninge2e"
 )
 
-func TestOracle_positive_restoreDropPreserveNoneConflict(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   5,
-		Policy: reasoninge2e.DropAllReasoning,
-		Turns: []reasoninge2e.TurnSpec{
-			{
-				VisibleText: "drop-me",
-				Reasoning:   sampleReasoning("hidden"),
-				Tool: &reasoninge2e.ToolExchange{
-					ID: "call_a", Name: "lookup", Arguments: `{"q":1}`, Result: `{"v":2}`,
-				},
-			},
-			{VisibleText: "plain"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	obs := reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{
-			{
-				TurnID:      plan.Turns()[0].ID,
-				VisibleText: "drop-me",
-				Reasoning:   sampleReasoning("hidden"),
-				Tool: &reasoninge2e.ToolExchange{
-					ID: "call_a", Name: "lookup", Arguments: `{"q":1}`, Result: `{"v":2}`,
-				},
-			},
-			{TurnID: plan.Turns()[1].ID, VisibleText: "plain"},
-		},
-	}
-	if err := reasoninge2e.Check(plan, obs); err != nil {
-		t.Fatalf("positive check: %v", err)
-	}
-}
-
-func TestOracle_positive_preserveNoDuplication(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   6,
-		Policy: reasoninge2e.PreserveAllReasoning,
-		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "p", Reasoning: sampleReasoning("keep")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+// singleTurnObs builds a one-turn backend observation for the first planned
+// turn, using that turn's observed visible text (every single-turn oracle
+// case observes the planned visible text unchanged).
+func singleTurnObs(plan reasoninge2e.Plan, reasoning []reasoninge2e.ReasoningBlock, tool *reasoninge2e.ToolExchange) reasoninge2e.BackendRequestObservation {
 	tr := plan.Turns()[0]
-	obs := reasoninge2e.BackendRequestObservation{
+	return reasoninge2e.BackendRequestObservation{
 		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "p", Reasoning: sampleReasoning("keep"),
+			TurnID:      tr.ID,
+			VisibleText: tr.Observed.VisibleText,
+			Reasoning:   reasoning,
+			Tool:        tool,
 		}},
 	}
-	if err := reasoninge2e.Check(plan, obs); err != nil {
-		t.Fatal(err)
-	}
 }
 
-func TestOracle_positive_conflictUntouched(t *testing.T) {
+type oracleCase struct {
+	name string
+	cfg  reasoninge2e.PlanConfig
+	obs  func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation
+}
+
+func TestOracle_positive(t *testing.T) {
 	t.Parallel()
 	alt := sampleReasoning("alt")
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   8,
-		Policy: reasoninge2e.ConflictReasoning,
-		Turns: []reasoninge2e.TurnSpec{{
-			VisibleText: "c", Reasoning: sampleReasoning("obs"), ConflictReasoning: alt,
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	tool := &reasoninge2e.ToolExchange{
+		ID: "call_a", Name: "lookup", Arguments: `{"q":1}`, Result: `{"v":2}`,
 	}
-	tr := plan.Turns()[0]
-	obs := reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "c", Reasoning: alt,
-		}},
+	tests := []oracleCase{
+		{
+			name: "restoreDropPreserveNoneConflict",
+			cfg: reasoninge2e.PlanConfig{
+				Seed:   5,
+				Policy: reasoninge2e.DropAllReasoning,
+				Turns: []reasoninge2e.TurnSpec{
+					{
+						VisibleText: "drop-me",
+						Reasoning:   sampleReasoning("hidden"),
+						Tool:        tool,
+					},
+					{VisibleText: "plain"},
+				},
+			},
+			obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+				turns := plan.Turns()
+				return reasoninge2e.BackendRequestObservation{
+					AssistantTurns: []reasoninge2e.BackendTurnObservation{
+						{
+							TurnID:      turns[0].ID,
+							VisibleText: "drop-me",
+							Reasoning:   sampleReasoning("hidden"),
+							Tool: &reasoninge2e.ToolExchange{
+								ID: "call_a", Name: "lookup", Arguments: `{"q":1}`, Result: `{"v":2}`,
+							},
+						},
+						{TurnID: turns[1].ID, VisibleText: "plain"},
+					},
+				}
+			},
+		},
+		{
+			name: "preserveNoDuplication",
+			cfg: reasoninge2e.PlanConfig{
+				Seed:   6,
+				Policy: reasoninge2e.PreserveAllReasoning,
+				Turns:  []reasoninge2e.TurnSpec{{VisibleText: "p", Reasoning: sampleReasoning("keep")}},
+			},
+			obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+				return singleTurnObs(plan, sampleReasoning("keep"), nil)
+			},
+		},
+		{
+			name: "conflictUntouched",
+			cfg: reasoninge2e.PlanConfig{
+				Seed:   8,
+				Policy: reasoninge2e.ConflictReasoning,
+				Turns: []reasoninge2e.TurnSpec{{
+					VisibleText: "c", Reasoning: sampleReasoning("obs"), ConflictReasoning: alt,
+				}},
+			},
+			obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+				return singleTurnObs(plan, alt, nil)
+			},
+		},
 	}
-	if err := reasoninge2e.Check(plan, obs); err != nil {
-		t.Fatal(err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan := mustBuildPlan(t, tc.cfg)
+			if err := reasoninge2e.Check(plan, tc.obs(plan)); err != nil {
+				t.Fatalf("positive check: %v", err)
+			}
+		})
 	}
 }
 
-func TestOracle_fail_missingRestoration(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   9,
-		Policy: reasoninge2e.DropAllReasoning,
-		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "d", Reasoning: sampleReasoning("need-restore")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := plan.Turns()[0]
-	err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "d",
-		}},
-	})
-	if err == nil {
-		t.Fatal("expected missing restoration error")
-	}
-	assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
-}
-
-func TestOracle_fail_insertionOnNone(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   10,
-		Policy: reasoninge2e.PreserveAllReasoning,
-		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "plain"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := plan.Turns()[0]
-	err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "plain", Reasoning: sampleReasoning("inserted"),
-		}},
-	})
-	if err == nil {
-		t.Fatal("expected insertion error")
-	}
-	assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
-}
-
-func TestOracle_fail_duplicationWhenPreserved(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   12,
-		Policy: reasoninge2e.PreserveAllReasoning,
-		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "p", Reasoning: sampleReasoning("once")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := plan.Turns()[0]
-	dup := append(sampleReasoning("once"), sampleReasoning("once")...)
-	err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "p", Reasoning: dup,
-		}},
-	})
-	if err == nil {
-		t.Fatal("expected duplication error")
-	}
-	assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
-}
-
-func TestOracle_fail_conflictRewritten(t *testing.T) {
+func TestOracle_failures(t *testing.T) {
 	t.Parallel()
 	alt := sampleReasoning("alt")
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   13,
-		Policy: reasoninge2e.ConflictReasoning,
-		Turns: []reasoninge2e.TurnSpec{{
-			VisibleText: "c", Reasoning: sampleReasoning("obs"), ConflictReasoning: alt,
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	dupPreserved := append(sampleReasoning("once"), sampleReasoning("once")...)
+	dupDropped := append(sampleReasoning("hidden"), sampleReasoning("extra")...)
+	tests := []struct {
+		oracleCase
+		wantErr string
+		want    string
+		forbid  string
+	}{
+		{
+			oracleCase: oracleCase{
+				name: "missingRestoration",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   9,
+					Policy: reasoninge2e.DropAllReasoning,
+					Turns:  []reasoninge2e.TurnSpec{{VisibleText: "d", Reasoning: sampleReasoning("need-restore")}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, nil, nil)
+				},
+			},
+			wantErr: "expected missing restoration error",
+		},
+		{
+			oracleCase: oracleCase{
+				name: "insertionOnNone",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   10,
+					Policy: reasoninge2e.PreserveAllReasoning,
+					Turns:  []reasoninge2e.TurnSpec{{VisibleText: "plain"}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, sampleReasoning("inserted"), nil)
+				},
+			},
+			wantErr: "expected insertion error",
+		},
+		{
+			oracleCase: oracleCase{
+				name: "duplicationWhenPreserved",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   12,
+					Policy: reasoninge2e.PreserveAllReasoning,
+					Turns:  []reasoninge2e.TurnSpec{{VisibleText: "p", Reasoning: sampleReasoning("once")}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, dupPreserved, nil)
+				},
+			},
+			wantErr: "expected duplication error",
+		},
+		{
+			oracleCase: oracleCase{
+				name: "conflictRewritten",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   13,
+					Policy: reasoninge2e.ConflictReasoning,
+					Turns: []reasoninge2e.TurnSpec{{
+						VisibleText: "c", Reasoning: sampleReasoning("obs"), ConflictReasoning: alt,
+					}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, sampleReasoning("obs"), nil)
+				},
+			},
+			wantErr: "expected conflict rewrite error",
+		},
+		{
+			oracleCase: oracleCase{
+				name: "toolMismatch",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   14,
+					Policy: reasoninge2e.PreserveAllReasoning,
+					Turns: []reasoninge2e.TurnSpec{{
+						VisibleText: "t",
+						Tool:        &reasoninge2e.ToolExchange{ID: "call_1", Name: "fn", Arguments: `{}`, Result: `ok`},
+					}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, nil, &reasoninge2e.ToolExchange{ID: "call_2", Name: "fn", Arguments: `{}`, Result: `ok`})
+				},
+			},
+			wantErr: "expected tool mismatch",
+		},
+		{
+			oracleCase: oracleCase{
+				name: "wrongContent_dropped",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   21,
+					Policy: reasoninge2e.DropAllReasoning,
+					Turns:  []reasoninge2e.TurnSpec{{VisibleText: "d", Reasoning: sampleReasoning("need-restore")}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, sampleReasoning("wrong-restore"), nil)
+				},
+			},
+			wantErr: "expected restoration_content error",
+			want:    "restoration_content",
+		},
+		{
+			oracleCase: oracleCase{
+				name: "wrongContent_preserved",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   22,
+					Policy: reasoninge2e.PreserveAllReasoning,
+					Turns:  []reasoninge2e.TurnSpec{{VisibleText: "p", Reasoning: sampleReasoning("keep")}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, sampleReasoning("mutated-keep"), nil)
+				},
+			},
+			wantErr: "expected preserved_content error",
+			want:    "preserved_content",
+		},
+		{
+			oracleCase: oracleCase{
+				name: "droppedExcessIsDuplication",
+				cfg: reasoninge2e.PlanConfig{
+					Seed:   23,
+					Policy: reasoninge2e.DropAllReasoning,
+					Turns:  []reasoninge2e.TurnSpec{{VisibleText: "d", Reasoning: sampleReasoning("hidden")}},
+				},
+				obs: func(plan reasoninge2e.Plan) reasoninge2e.BackendRequestObservation {
+					return singleTurnObs(plan, dupDropped, nil)
+				},
+			},
+			wantErr: "expected duplication error",
+			want:    "reasoning_duplication",
+			forbid:  "restoration_incomplete",
+		},
 	}
-	tr := plan.Turns()[0]
-	err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "c", Reasoning: sampleReasoning("obs"),
-		}},
-	})
-	if err == nil {
-		t.Fatal("expected conflict rewrite error")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan := mustBuildPlan(t, tc.cfg)
+			tr := plan.Turns()[0]
+			err := reasoninge2e.Check(plan, tc.obs(plan))
+			if err == nil {
+				t.Fatal(tc.wantErr)
+			}
+			if tc.want != "" && !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %s: %v", tc.want, err)
+			}
+			if tc.forbid != "" && strings.Contains(err.Error(), tc.forbid) {
+				t.Fatalf("excess must not be labeled %s: %v", tc.forbid, err)
+			}
+			assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
+		})
 	}
-	assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
-}
-
-func TestOracle_fail_toolMismatch(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   14,
-		Policy: reasoninge2e.PreserveAllReasoning,
-		Turns: []reasoninge2e.TurnSpec{{
-			VisibleText: "t",
-			Tool:        &reasoninge2e.ToolExchange{ID: "call_1", Name: "fn", Arguments: `{}`, Result: `ok`},
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := plan.Turns()[0]
-	err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "t",
-			Tool: &reasoninge2e.ToolExchange{ID: "call_2", Name: "fn", Arguments: `{}`, Result: `ok`},
-		}},
-	})
-	if err == nil {
-		t.Fatal("expected tool mismatch")
-	}
-	assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
 }
 
 func TestOracle_fail_turnCountMismatch(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   15,
 		Policy: reasoninge2e.PreserveAllReasoning,
 		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "a"}, {VisibleText: "b"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
+	err := reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
 		AssistantTurns: []reasoninge2e.BackendTurnObservation{{TurnID: "x", VisibleText: "a"}},
 	})
 	if err == nil {
@@ -236,102 +281,17 @@ func TestOracle_fail_turnCountMismatch(t *testing.T) {
 	assertNoPayloadLeak(t, msg)
 }
 
-func TestOracle_fail_wrongContent_droppedAndPreserved(t *testing.T) {
-	t.Parallel()
-	t.Run("dropped", func(t *testing.T) {
-		t.Parallel()
-		plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-			Seed:   21,
-			Policy: reasoninge2e.DropAllReasoning,
-			Turns:  []reasoninge2e.TurnSpec{{VisibleText: "d", Reasoning: sampleReasoning("need-restore")}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		tr := plan.Turns()[0]
-		err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-			AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-				TurnID: tr.ID, VisibleText: "d", Reasoning: sampleReasoning("wrong-restore"),
-			}},
-		})
-		if err == nil {
-			t.Fatal("expected restoration_content error")
-		}
-		if !strings.Contains(err.Error(), "restoration_content") {
-			t.Fatalf("reason code: %v", err)
-		}
-		assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
-	})
-	t.Run("preserved", func(t *testing.T) {
-		t.Parallel()
-		plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-			Seed:   22,
-			Policy: reasoninge2e.PreserveAllReasoning,
-			Turns:  []reasoninge2e.TurnSpec{{VisibleText: "p", Reasoning: sampleReasoning("keep")}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		tr := plan.Turns()[0]
-		err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-			AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-				TurnID: tr.ID, VisibleText: "p", Reasoning: sampleReasoning("mutated-keep"),
-			}},
-		})
-		if err == nil {
-			t.Fatal("expected preserved_content error")
-		}
-		if !strings.Contains(err.Error(), "preserved_content") {
-			t.Fatalf("reason code: %v", err)
-		}
-		assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
-	})
-}
-
-func TestOracle_fail_droppedExcessIsDuplication(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   23,
-		Policy: reasoninge2e.DropAllReasoning,
-		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "d", Reasoning: sampleReasoning("hidden")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := plan.Turns()[0]
-	dup := append(sampleReasoning("hidden"), sampleReasoning("extra")...)
-	err = reasoninge2e.Check(plan, reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID: tr.ID, VisibleText: "d", Reasoning: dup,
-		}},
-	})
-	if err == nil {
-		t.Fatal("expected duplication error")
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "reasoning_duplication") {
-		t.Fatalf("want reasoning_duplication: %v", err)
-	}
-	if strings.Contains(msg, "restoration_incomplete") {
-		t.Fatalf("excess must not be labeled incomplete: %v", err)
-	}
-	assertSafeOracleErr(t, err, plan.Seed, tr.ID, string(tr.Mode))
-}
-
 func TestOracle_multiBlock_order(t *testing.T) {
 	t.Parallel()
 	blocks := []reasoninge2e.ReasoningBlock{
 		{Dialect: "d1", Text: "first", Signature: "sig-first", Opaque: []byte(`{"o":"1"}`)},
 		{Dialect: "d2", Text: "second", Signature: "sig-second", Opaque: []byte(`{"o":"2"}`)},
 	}
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   24,
 		Policy: reasoninge2e.PreserveAllReasoning,
 		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "m", Reasoning: blocks}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	tr := plan.Turns()[0]
 	t.Run("exact_order", func(t *testing.T) {
 		t.Parallel()

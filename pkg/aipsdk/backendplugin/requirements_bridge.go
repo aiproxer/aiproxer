@@ -9,25 +9,9 @@ const (
 	MetaProtocolRequirements = "aip.protocol_requirements"
 )
 
-// ApplyItemAuthorityMetadata is deprecated; ordered item wire uses first-class invocation fields via ApplyOrderedItemWire.
-func ApplyItemAuthorityMetadata(inv *Invocation, call aipapi.Call) {
-	ApplyOrderedItemWire(inv, call)
-}
-
-// HasItemAuthorityMetadata reports whether the invocation declares item authority.
-func HasItemAuthorityMetadata(meta map[string]string) bool {
-	_ = meta
-	return false
-}
-
-// HasItemAuthorityInvocation reports item authority from first-class invocation fields.
-func HasItemAuthorityInvocation(inv Invocation) bool {
-	return HasItemAuthorityWire(inv)
-}
-
 // ProtocolRequirementsFromInvocation decodes requirements from first-class invocation fields.
 func ProtocolRequirementsFromInvocation(inv Invocation) (aipapi.ProtocolRequirements, bool) {
-	if !inv.ItemAuthority {
+	if len(inv.Items) == 0 {
 		return aipapi.ProtocolRequirements{}, false
 	}
 	req := aipapi.ProtocolRequirements{}

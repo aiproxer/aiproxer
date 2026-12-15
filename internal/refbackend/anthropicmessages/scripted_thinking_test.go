@@ -92,11 +92,8 @@ func TestScriptedThinkingResponder_SSERoundTripViaAnthropicBackend(t *testing.T)
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "think-sse",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "think-sse",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "claude-3-5-haiku-20241022"},
@@ -137,11 +134,8 @@ func TestScriptedThinkingResponder_SSEFrontendEncodeRoundTrip_redactedAndTool(t 
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "think-fe-tool",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "think-fe-tool",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "lookup",
 			Description: "lookup",
@@ -186,11 +180,8 @@ func TestScriptedThinkingResponder_SSEFrontendEncodeRoundTrip(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "think-fe",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "think-fe",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Extensions: map[string]json.RawMessage{
 			"model": json.RawMessage(`"claude-3-5-haiku-20241022"`),
 		},

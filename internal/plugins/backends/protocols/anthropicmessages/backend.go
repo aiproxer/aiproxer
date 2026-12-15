@@ -17,6 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/checkcfg"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
@@ -60,6 +61,10 @@ type Config struct {
 	SupportsResponsesStoreOptOut bool
 	CacheEnrollment              string
 	CacheTTL                     string
+	// CacheMaxTargets and CacheMaxTotalBytes bound retained renewal
+	// targets in the cache controller; non-positive selects controller defaults.
+	CacheMaxTargets    int
+	CacheMaxTotalBytes int
 	// SupportsClientAutomaticCacheControl is an explicit adapter fact: only a
 	// verified native Anthropic origin may accept a client top-level directive.
 	SupportsClientAutomaticCacheControl bool
@@ -161,8 +166,8 @@ func NewBackend(cfg Config) execbackend.Backend {
 			if err != nil {
 				return nil, err
 			}
-			if fragments.Present() && len(projected.Instructions) != 0 && marks.count == 0 {
-				if err := fragments.TrimJoinedInstructions(ctx, projected.Instructions); err != nil {
+			if fragments.Present() && marks.count == 0 {
+				if err := fragments.TrimJoinedInstructionsForCall(ctx, projected); err != nil {
 					return nil, err
 				}
 			}
@@ -237,7 +242,7 @@ func NewBackend(cfg Config) execbackend.Backend {
 				case fragments.Present():
 					// The SDK treats any extra middleware as a custom credential
 					// resolver. Keep its missing-credential guard in this mode.
-					requestOpts = append(requestOpts, option.WithHTTPClient(spillHTTPClient(cfg.HTTPClient, fragments)))
+					requestOpts = append(requestOpts, option.WithHTTPClient(spillHTTPClient(httpclient.StreamingClient(cfg.HTTPClient), fragments)))
 				}
 				observePreparedInput(ctx, p, fragments)
 				stream := cli.Messages.NewStreaming(ctx, p, requestOpts...)

@@ -387,12 +387,9 @@ func bf403pOpen(be execbackend.Backend, owner sdkbilling.PreparedSendControl, mo
 	}
 	capTokens := 64
 	call := aipapi.Call{
-		ID:    "bf403p-uncovered",
-		Route: aipapi.RouteIntent{Selector: openailegacyFactoryKind + ":" + model},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("uncovered route")},
-		}},
+		ID:         "bf403p-uncovered",
+		Route:      aipapi.RouteIntent{Selector: openailegacyFactoryKind + ":" + model},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "uncovered route"}}}},
 		Options:    aipapi.GenerationOptions{MaxOutputTokens: &capTokens},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, TransportMode: aipapi.TransportModeNonStreaming},
 	}
@@ -416,12 +413,9 @@ func bf403pOpenCandidate(be execbackend.Backend, owner sdkbilling.PreparedSendCo
 	}
 	capTokens := 64
 	call := aipapi.Call{
-		ID:    "bf403p-candidate",
-		Route: aipapi.RouteIntent{Selector: openailegacyFactoryKind + ":" + cand.Primary.Model},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("candidate probe")},
-		}},
+		ID:         "bf403p-candidate",
+		Route:      aipapi.RouteIntent{Selector: openailegacyFactoryKind + ":" + cand.Primary.Model},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "candidate probe"}}}},
 		Options:    aipapi.GenerationOptions{MaxOutputTokens: &capTokens},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, TransportMode: aipapi.TransportModeNonStreaming},
 	}

@@ -25,7 +25,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:182eb5a3ecd228081eb26f0d5571d3de2f1ce437bd8e9ae4401e1c6fa8ef0b64",
+          "group_id": "chat-message-v2:666e781db1e73ec3062a5153f8c96c54",
           "index": 0,
           "count": 1,
           "origin": "messages",
@@ -44,7 +44,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:096756ea58e06a7b8faf2e4b0ad8490020aad6336eee46aafded827ad3f989c2",
+          "group_id": "chat-message-v2:9257cbfb99e8c3d52035f3cc36e60786",
           "index": 0,
           "count": 3,
           "origin": "messages",
@@ -61,7 +61,7 @@
           "arguments": "{}"
         },
         "message_envelope": {
-          "group_id": "chat-message-v1:096756ea58e06a7b8faf2e4b0ad8490020aad6336eee46aafded827ad3f989c2",
+          "group_id": "chat-message-v2:9257cbfb99e8c3d52035f3cc36e60786",
           "index": 1,
           "count": 3,
           "origin": "messages",
@@ -78,7 +78,7 @@
           "arguments": "{}"
         },
         "message_envelope": {
-          "group_id": "chat-message-v1:096756ea58e06a7b8faf2e4b0ad8490020aad6336eee46aafded827ad3f989c2",
+          "group_id": "chat-message-v2:9257cbfb99e8c3d52035f3cc36e60786",
           "index": 2,
           "count": 3,
           "origin": "messages",
@@ -96,7 +96,7 @@
           "raw_output": true
         },
         "message_envelope": {
-          "group_id": "chat-message-v1:af0d3314eeb9de50998b257df4df014eec6f70b903a8a033c0ce2d057293b576",
+          "group_id": "chat-message-v2:784651c5af704d7f4fb9bf8dea36e3a9",
           "index": 0,
           "count": 1,
           "origin": "messages",
@@ -114,7 +114,7 @@
           "raw_output": true
         },
         "message_envelope": {
-          "group_id": "chat-message-v1:ad0deabd4b055e87cd204051fd7421af5ea686f8ca7d9ee210dbe1cfeef85f10",
+          "group_id": "chat-message-v2:0a48a9ffcaf5dd55061e0ab4f046151f",
           "index": 0,
           "count": 1,
           "origin": "messages",

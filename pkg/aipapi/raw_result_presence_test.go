@@ -19,41 +19,37 @@ func TestRawResultPresence_CandidateRoundTrip(t *testing.T) {
 					part.ContentBlob = contentBlob(t, &testBlobSource{blobString: blobString(raw)})
 					part.Content = nil
 				}
-				source := aipapi.Call{Messages: []aipapi.Message{
+				messages := []aipapi.Message{
 					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", Content: []byte("{}")}}},
 					{Role: aipapi.RoleTool, Parts: []aipapi.Part{part}},
-				}}
-				ordered, err := aipapi.AdaptCallForCandidate(source, orderedTarget)
+				}
+				source := envelopeCall(t, nil, messages)
+				ordered, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(source), orderedTarget)
 				require.NoError(t, err)
 				sibling := aipapi.CloneCall(ordered)
 				inline, err := aipapi.MaterializeBlobs(ordered)
 				require.NoError(t, err)
 				require.Equal(t, raw, inline.Items[1].ToolResult.Output, "raw bytes must not be decoded to text")
-				restored, err := aipapi.AdaptCallForCandidate(inline, legacyTarget)
+				view, err := aipapi.ProjectItemsToLegacyView(inline, legacyTarget)
 				require.NoError(t, err)
-				result := restored.Messages[1].Parts[0]
+				result := view.Messages[1].Parts[0]
 				require.NotNil(t, result.Content, "zero-byte raw content remains present")
 				require.True(t, bytes.Equal([]byte(raw), result.Content))
 				require.Empty(t, result.Text)
-				restored.Messages[1].Parts[0].Content = append(restored.Messages[1].Parts[0].Content, 'x')
-				again, err := aipapi.AdaptCallForCandidate(sibling, legacyTarget)
+				view.Messages[1].Parts[0].Content = append(view.Messages[1].Parts[0].Content, 'x')
+				siblingInline, err := aipapi.MaterializeBlobs(sibling)
 				require.NoError(t, err)
-				again, err = aipapi.MaterializeBlobs(again)
-				require.NoError(t, err)
-				require.Equal(t, []byte(raw), []byte(again.Messages[1].Parts[0].Content), "siblings must not alias")
+				require.Equal(t, raw, siblingInline.Items[1].ToolResult.Output, "siblings must not alias")
 				require.Equal(t, int64(len(raw)), sibling.Items[1].ToolResult.OutputLen())
-				if !spilled && len(raw) > 0 {
-					source.Messages[1].Parts[0].Content[0] = 'X'
-					require.Equal(t, raw, inline.Items[1].ToolResult.Output, "projected output must not alias mutable source bytes")
-				}
 
-				text := source
-				text.Messages = append([]aipapi.Message(nil), source.Messages...)
-				text.Messages[1].Parts = []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c", ToolName: "work", Text: raw}}
-				textItems, err := aipapi.AdaptCallForCandidate(text, orderedTarget)
+				text := aipapi.Call{Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "work", Arguments: "{}"}},
+					{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c", Name: "work", Output: raw}},
+				}}
+				textItems, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(text), orderedTarget)
 				require.NoError(t, err)
 				require.NotEqual(t, inline.Items[1].ToolResult, textItems.Items[1].ToolResult, "raw and equal-looking text must be distinct even when empty")
-				textView, err := aipapi.AdaptCallForCandidate(textItems, legacyTarget)
+				textView, err := aipapi.ProjectItemsToLegacyView(textItems, legacyTarget)
 				require.NoError(t, err)
 				require.Nil(t, textView.Messages[1].Parts[0].Content)
 				require.Equal(t, raw, textView.Messages[1].Parts[0].Text)
