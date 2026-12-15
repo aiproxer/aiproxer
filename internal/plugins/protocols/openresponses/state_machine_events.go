@@ -175,14 +175,13 @@ func (sm *StateMachine) processSteadyTextDelta(dst []StreamEvent, ev aipapi.Even
 		return dst[:0], true, err
 	}
 	builder.WriteString(ev.Delta)
-	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 	events = append(dst[:0], StreamEvent{
 		Type:           "response.output_text.delta",
 		SequenceNumber: sm.nextSeq(),
 		ItemID:         sm.activeItem.ID,
-		OutputIndex:    outputIndex,
-		ContentIndex:   contentIndex,
-		Delta:          ev.Delta,
+		OutputIndex:    sm.activeItemIdx, OutputIndexSet: true,
+		ContentIndex: sm.activeContentIdx, ContentIndexSet: true,
+		Delta: ev.Delta,
 	})
 	return events, true, nil
 }

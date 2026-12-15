@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
+	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/ssestream"
@@ -119,6 +121,11 @@ type Client struct {
 	Signer     RequestSigner
 	HTTPClient *http.Client
 }
+
+const (
+	maxModelsResponseBytes = 4 << 20
+	maxUnaryResponseBytes  = 8 << 20
+)
 
 // streamingHTTPClient returns a shallow copy of client with Timeout cleared
 // for long-lived SSE exchanges: http.Client.Timeout bounds the whole
@@ -256,7 +263,10 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 	}
 
 	defer func() { _ = resp.Body.Close() }()
-	rawResp, err := io.ReadAll(resp.Body)
+	rawResp, err := boundedbody.Read(resp.Body, maxUnaryResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return nil, fmt.Errorf("oci-generative-ai: chat response exceeds %d bytes", maxUnaryResponseBytes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("oci-generative-ai: read response: %w", err)
 	}
@@ -304,7 +314,10 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("oci-generative-ai: list models status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := boundedbody.Read(resp.Body, maxModelsResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("oci-generative-ai: list models response exceeds %d bytes", maxModelsResponseBytes)
+	}
 	if err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("oci-generative-ai: read list models body: %w", err)
 	}

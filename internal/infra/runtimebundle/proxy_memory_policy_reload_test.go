@@ -288,6 +288,19 @@ func proxyMemoryJ5Script(exec *runtime.Executor, backend *proxyMemoryPhaseBacken
 	exec.BillingExposureAdmission = proxyMemoryBillingSeams{}
 }
 
+// proxyMemoryGenerationSerial serializes tests that compile candidate
+// generations: their cleanups assert on the process-global live-loop count,
+// which parallel siblings' loops would pollute deterministically on slow
+// runners. Holders keep the lock until test cleanup (LIFO: after the
+// dispose/loop-check cleanups registered later in the fixture).
+var proxyMemoryGenerationSerial sync.Mutex
+
+func lockProxyMemoryGeneration(t *testing.T) {
+	t.Helper()
+	proxyMemoryGenerationSerial.Lock()
+	t.Cleanup(proxyMemoryGenerationSerial.Unlock)
+}
+
 // proxyMemoryJ5LiveLoops counts the proxy-memory background loops that are
 // still running. It is the direct evidence that the candidate generations
 // left no loop behind: the worker's and the capture's Stop return only after
@@ -358,6 +371,7 @@ func (proxyMemoryBillingSeams) Admit(_ context.Context, in runtime.BillingExposu
 // are compiled and activated, and the first one is retained, not retired.
 func TestProxyMemoryTargetCompilerReachesTheFeatureAcrossGenerations(t *testing.T) {
 	t.Parallel()
+	lockProxyMemoryGeneration(t)
 	ctx := context.Background()
 	memoryPath := filepath.Join(t.TempDir(), "memory.db")
 

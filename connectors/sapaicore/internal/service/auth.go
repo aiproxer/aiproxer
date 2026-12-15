@@ -2,8 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
+	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
@@ -98,18 +99,24 @@ func (p *OAuthTokenProvider) exchange(ctx context.Context) (string, time.Time, e
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+	body, err := boundedbody.Read(resp.Body, maxAuthResponseBytes)
+	tooLarge := errors.Is(err, boundedbody.ErrTooLarge)
+	if err != nil && !tooLarge {
 		return "", time.Time{}, fmt.Errorf("sapaicore: read oauth token response: %w", err)
 	}
 
-	bodyStr := string(body)
-	if p.clientSecret != "" {
-		bodyStr = strings.ReplaceAll(bodyStr, p.clientSecret, "[REDACTED]")
-	}
-
 	if resp.StatusCode != http.StatusOK {
+		if tooLarge {
+			return "", time.Time{}, fmt.Errorf("sapaicore: oauth token exchange failed (status %d): response exceeds %d bytes", resp.StatusCode, maxAuthResponseBytes)
+		}
+		bodyStr := string(body)
+		if p.clientSecret != "" {
+			bodyStr = strings.ReplaceAll(bodyStr, p.clientSecret, "[REDACTED]")
+		}
 		return "", time.Time{}, fmt.Errorf("sapaicore: oauth token exchange failed (status %d): %s", resp.StatusCode, bodyStr)
+	}
+	if tooLarge {
+		return "", time.Time{}, fmt.Errorf("sapaicore: oauth token response exceeds %d bytes", maxAuthResponseBytes)
 	}
 
 	var tr oauthTokenResponse

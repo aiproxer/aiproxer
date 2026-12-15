@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
 	"github.com/stretchr/testify/require"
@@ -90,14 +92,51 @@ func (h *fastRailHook) HandleEvent(_ context.Context, ev *aipapi.Event, _ sdkhoo
 	return nil
 }
 
-// fastRailReactor is a pass-through tool reactor used only to prove its
-// presence gates the rail at attempt open.
+// fastRailReactor is a pass-through tool reactor used to prove its
+// presence does not gate the rail (reactors run only for tool events).
 type fastRailReactor struct{}
 
 func (fastRailReactor) ID() string { return "fastrail-reactor" }
 func (fastRailReactor) Order() int { return 0 }
 func (fastRailReactor) HandleToolEvent(_ context.Context, te aipapi.ToolEvent, _ sdkhooks.ToolMeta) (sdkhooks.ToolDecision, aipapi.ToolEvent, error) {
 	return sdkhooks.ToolPass, te, nil
+}
+
+// fastRailCountingReactor records every tool event it sees, so a differential
+// can prove a wired reactor still observes the tool lifecycle while plain
+// text deltas take the rail.
+type fastRailCountingReactor struct{ calls int }
+
+func (r *fastRailCountingReactor) ID() string { return "fastrail-counting-reactor" }
+func (r *fastRailCountingReactor) Order() int { return 0 }
+func (r *fastRailCountingReactor) HandleToolEvent(_ context.Context, te aipapi.ToolEvent, _ sdkhooks.ToolMeta) (sdkhooks.ToolDecision, aipapi.ToolEvent, error) {
+	r.calls++
+	return sdkhooks.ToolPass, te, nil
+}
+
+// fastRailRepairFin records every completed call it finalizes and rewrites
+// its arguments to a fixed repaired payload, so differential runs can prove
+// identical finalizer outcomes (invocation count, observed raw args, and
+// the delivered rewritten lifecycle) with and without the rail.
+type fastRailRepairFin struct {
+	calls int
+	names []string
+	args  []string
+}
+
+func (f *fastRailRepairFin) ID() string { return "fastrail-repair" }
+func (f *fastRailRepairFin) Order() int { return 10 }
+
+func (f *fastRailRepairFin) Finalize(_ context.Context, call toolcall.CompletedCall, _ aipapi.ToolDef, _ []aipapi.ToolDef, _ toolcall.Meta) (toolcall.Result, error) {
+	f.calls++
+	f.names = append(f.names, call.ToolName)
+	f.args = append(f.args, string(call.ArgsJSON))
+	return toolcall.Result{
+		Action:     toolcall.ActionRewrite,
+		ToolName:   call.ToolName,
+		ArgsJSON:   []byte(`{"q":"x","repaired":true}`),
+		ReasonCode: toolcall.ReasonValidPassThrough,
+	}, nil
 }
 
 // fastRailObserverFactory opens a no-op final-stream observer.
@@ -264,6 +303,580 @@ func TestFastRail_ToolEventAfterCommitLatchesOff(t *testing.T) {
 	require.True(t, fast.disabled)
 	require.Equal(t, uint64(0), fast.hits)
 	require.Equal(t, uint64(0), slow.hits)
+}
+
+// TestFastRail_AssemblerEnabledInterleavedDifferential proves the assembler
+// relaxation (#3048): with a finalizer-enabled assembler on the attempt,
+// post-commitment plain text deltas take the rail while the interleaved tool
+// lifecycle (partial fragments, malformed accumulated args repaired by the
+// finalizer, certified drain delivery) still runs on the slow path,
+// producing a client-visible sequence and finalizer outcome identical to
+// the rail-forced-off run.
+func TestFastRail_AssemblerEnabledInterleavedDifferential(t *testing.T) {
+	t.Parallel()
+	events := []aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "pre "},
+		{Kind: aipapi.EventTextDelta, Delta: "tool:"},
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "c1", ToolName: steerToolName, Delta: `{"q":`},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "c1", ToolName: steerToolName, Delta: `"x"`},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventTextDelta, Delta: " after"},
+		{Kind: aipapi.EventResponseFinished},
+	}
+	inner := func() aipapi.ManagedEventStream {
+		return aipapi.NewFixedEventStream(events)
+	}
+	var fin *fastRailRepairFin
+	configure := func(s *retryRecvStream) {
+		fin = &fastRailRepairFin{}
+		s.attempt.require().toolFinal = newToolCallAssembler([]toolcall.Finalizer{fin}, 64*1024, steerCatalog())
+	}
+	fast := runFastRailScenario(t, inner, configure)
+	fastFin := *fin
+	slow := runFastRailScenario(t, inner, func(s *retryRecvStream) {
+		configure(s)
+		disableFastRailOnAttempt(s)
+	})
+	slowFin := *fin
+
+	requireFastRailParity(t, fast, slow)
+	require.Equal(t, "pre tool: after", fast.text)
+	// Only the pre-tool post-commitment delta takes the rail; the committed
+	// tool lifecycle latches it off for the trailing delta in both runs.
+	require.Equal(t, uint64(1), fast.hits)
+	require.Equal(t, uint64(0), slow.hits)
+	require.Equal(t, 1, fastFin.calls)
+	require.Equal(t, fastFin, slowFin, "finalizer outcomes diverged")
+	require.Equal(t, []string{steerToolName}, fastFin.names)
+	require.Equal(t, []string{`{"q":"x"`}, fastFin.args, "finalizer must observe the malformed accumulated args")
+	// The repaired args, not the malformed fragments, reach the client.
+	require.Contains(t, fast.toolArgs, "repaired")
+}
+
+// TestFastRail_AssemblerPendingStateBlocksPerEvent pins the per-event
+// rechecks that make skipping assembler ingest for a plain text delta
+// sequence-equivalent: the rail fires with an enabled assembler whose drain
+// is empty, and refuses while certified drain work (drain events or a
+// standing drain error), a failed enrollment (initErr, which fails every
+// event before the kind switch), an armed correction hold, or withholding
+// owns the attempt.
+func TestFastRail_AssemblerPendingStateBlocksPerEvent(t *testing.T) {
+	t.Parallel()
+	events := []aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "a"},
+		{Kind: aipapi.EventTextDelta, Delta: "b"},
+		{Kind: aipapi.EventResponseFinished},
+	}
+	s := newCharacterizationStream(t, aipapi.NewFixedEventStream(events))
+	t.Cleanup(func() { _ = s.Close() })
+	s.responsePipeline.now = func() time.Time { return fastRailFixedTime }
+	attempt := s.attempt.require()
+	asm := newToolCallAssembler([]toolcall.Finalizer{twSteerFin()}, 64*1024, steerCatalog())
+	require.True(t, asm.enabled())
+	attempt.toolFinal = asm
+
+	fastRailRecvNext(t, s)
+	fastRailRecvNext(t, s)
+	require.Equal(t, "a", fastRailRecvNext(t, s).Delta) // commits the turn
+
+	ctx := context.Background()
+	facts := receiveRequestFacts(s)
+	rail := func(delta string) bool {
+		t.Helper()
+		return tryFastRailTextDelta(ctx, facts, attempt, s.terminal, s.recovery, s.responsePipeline, &s.attempt, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: delta})
+	}
+
+	require.True(t, rail("b"), "enabled assembler with empty drain must not gate the rail")
+	require.Equal(t, uint64(1), s.responsePipeline.fastRailHits.Load())
+
+	asm.enqueue(aipapi.Event{Kind: aipapi.EventToolCallFinished, ToolCallID: "c1", ToolName: steerToolName})
+	require.False(t, rail("c"), "pending certified drain must block the rail")
+	_, _ = asm.popDrain()
+
+	asm.drainErr = errors.New("finalizer failed")
+	require.False(t, rail("d"), "standing drain error must block the rail")
+	asm.drainErr = nil
+
+	asm.drainReceipts = []*toolReleaseFragment{nil}
+	require.False(t, rail("d2"), "owed release receipts must block the rail")
+	asm.drainReceipts = nil
+
+	attempt.toolFinal = &toolCallAssembler{initErr: errors.New("enrollment failed")}
+	require.False(t, rail("e"), "init-error assembler must block the rail")
+	attempt.toolFinal = asm
+
+	attempt.withholdMu.Lock()
+	attempt.correctionHold = correctionHold{state: correctionHoldArmed}
+	attempt.withholdMu.Unlock()
+	require.False(t, rail("f"), "armed correction hold must block the rail")
+	attempt.withholdMu.Lock()
+	attempt.correctionHold = correctionHold{}
+	attempt.withholdMu.Unlock()
+
+	attempt.withholding.Store(true)
+	require.False(t, rail("g"), "withholding attempt must block the rail")
+	attempt.withholding.Store(false)
+
+	require.True(t, rail("h"), "rail must fire again once pending assembler state clears")
+	require.Equal(t, uint64(2), s.responsePipeline.fastRailHits.Load())
+}
+
+// TestFastRail_InitErrAssemblerEndToEnd pins the failed-enrollment gate
+// through the real Recv loop, complementing the direct rail calls above:
+// an initErr assembler computes a fully eligible mask at attempt open (the
+// assembler is no longer an open bit), yet the rail never delivers a delta
+// for it — the per-event blocksTextDeltaFastRail recheck refuses and the
+// slow path's ingest surfaces the enrollment failure instead. The second
+// subtest swaps the failed assembler in only after commitment, the one
+// shape where the per-event recheck (not first-event ingest failure) is
+// what stands between delivery and the rail.
+func TestFastRail_InitErrAssemblerEndToEnd(t *testing.T) {
+	t.Parallel()
+	errInit := errors.New("enrollment failed")
+	initErrAssembler := func() *toolCallAssembler { return &toolCallAssembler{initErr: errInit} }
+	installAssembler := func(attempt *attemptSession, asm *toolCallAssembler) {
+		attempt.sidebandMu.Lock()
+		attempt.toolFinal = asm
+		attempt.sidebandMu.Unlock()
+	}
+
+	t.Run("initErr assembler at open computes an eligible mask but Recv fails closed", func(t *testing.T) {
+		t.Parallel()
+		events := []aipapi.Event{
+			{Kind: aipapi.EventResponseStarted},
+			{Kind: aipapi.EventMessageStarted},
+			{Kind: aipapi.EventTextDelta, Delta: "a"},
+			{Kind: aipapi.EventResponseFinished},
+		}
+		s := newCharacterizationStream(t, aipapi.NewFixedEventStream(events))
+		t.Cleanup(func() { _ = s.Close() })
+		attempt := s.attempt.require()
+		installAssembler(attempt, initErrAssembler())
+
+		require.True(t, attempt.fastRailEligibleMask(s.responsePipeline, receiveRequestFacts(s)),
+			"failed enrollment is not an attempt-open bit; eligibility alone must not deliver")
+		_, err := s.Recv(context.Background())
+		require.ErrorIs(t, err, errInit)
+		require.Equal(t, uint64(0), s.responsePipeline.fastRailHits.Load())
+	})
+
+	t.Run("initErr assembler after commitment blocks the rail through Recv", func(t *testing.T) {
+		t.Parallel()
+		events := []aipapi.Event{
+			{Kind: aipapi.EventResponseStarted},
+			{Kind: aipapi.EventMessageStarted},
+			{Kind: aipapi.EventTextDelta, Delta: "a"},
+			{Kind: aipapi.EventTextDelta, Delta: "b"},
+			{Kind: aipapi.EventResponseFinished},
+		}
+		s := newCharacterizationStream(t, aipapi.NewFixedEventStream(events))
+		t.Cleanup(func() { _ = s.Close() })
+		attempt := s.attempt.require()
+		installAssembler(attempt, newToolCallAssembler([]toolcall.Finalizer{twSteerFin()}, 64*1024, steerCatalog()))
+
+		fastRailRecvNext(t, s)
+		fastRailRecvNext(t, s)
+		require.Equal(t, "a", fastRailRecvNext(t, s).Delta) // commits the turn
+
+		installAssembler(attempt, initErrAssembler())
+		_, err := s.Recv(context.Background())
+		require.ErrorIs(t, err, errInit, "the rail must refuse so the slow path surfaces the enrollment failure")
+		require.Equal(t, uint64(0), s.responsePipeline.fastRailHits.Load())
+	})
+}
+
+// requireAttemptPristineForRewire fails loudly when old carries any state
+// that newAttemptSession does not accept through attemptSessionInput (or
+// re-derives), because installValidatedAssemblerAttempt replaces the whole
+// session: calling it after the first Recv would silently drop that state.
+// Every install site runs in fixture setup before the first Recv, where the
+// old attempt is constructor-fresh apart from the Input fields the helper
+// copies. Caller must hold old.recvMu (see installValidatedAssemblerAttempt).
+func requireAttemptPristineForRewire(t *testing.T, old *attemptSession) {
+	t.Helper()
+	const premise = "installValidatedAssemblerAttempt must run before the first Recv on a pristine attempt"
+
+	old.usageMu.Lock()
+	require.Empty(t, old.internalUsageKeys, premise)
+	require.Empty(t, old.accumulatedUsage, premise)
+	require.Empty(t, old.usageEvidence, premise)
+	require.Empty(t, old.usageEvidenceOrder, premise)
+	require.Empty(t, old.usageConflicts, premise)
+	old.usageMu.Unlock()
+
+	old.economicMu.Lock()
+	require.Empty(t, old.economicObservations, premise)
+	require.Empty(t, old.economicIdentities, premise)
+	require.Empty(t, old.economicConflicts, premise)
+	require.Empty(t, old.economicRetentionConflicts, premise)
+	require.False(t, old.evidenceCaptureLoss.present, premise)
+	old.economicMu.Unlock()
+
+	old.checkpointMu.Lock()
+	require.Empty(t, old.checkpointPending, premise)
+	require.Empty(t, old.checkpointOrder, premise)
+	require.Empty(t, old.checkpointDeferred, premise)
+	require.Empty(t, old.checkpointDeferredOrder, premise)
+	require.NoError(t, old.checkpointErr, premise)
+	require.False(t, old.checkpointCapacityDiagnosticPending, premise)
+	require.False(t, old.checkpointCapacityDiagnosticEmitted, premise)
+	require.Zero(t, old.checkpointCapacityDiagnosticSemantics, premise)
+	require.Zero(t, old.checkpointCapacityDiagnosticRevision, premise)
+	old.checkpointMu.Unlock()
+
+	old.checkpointLocalMu.Lock()
+	require.Empty(t, old.localCheckpointHeads, premise)
+	require.Empty(t, old.localCheckpointHashes, premise)
+	require.True(t, old.checkpointLastFlush.IsZero(), premise)
+	old.checkpointLocalMu.Unlock()
+
+	old.billingMu.Lock()
+	require.False(t, old.billingLegRecorded, premise)
+	require.False(t, old.boundaryDrained, premise)
+	old.billingMu.Unlock()
+
+	// The capture is re-derived from controlTool by the constructor, so a
+	// pristine old attempt must not yet carry capture observations.
+	old.controlMu.Lock()
+	require.Nil(t, old.controlCapture, premise)
+	require.Nil(t, old.controlOutcome, premise)
+	require.False(t, old.controlHandled, premise)
+	require.False(t, old.controlReleased, premise)
+	old.controlMu.Unlock()
+
+	old.withholdMu.Lock()
+	require.False(t, old.withheld.required, premise)
+	require.Empty(t, old.withheld.events, premise)
+	require.Equal(t, correctionHoldUnarmed, old.correctionHold.state, premise)
+	require.Empty(t, old.correctionHold.events, premise)
+	require.False(t, old.hasDeferredError, premise)
+	require.Equal(t, deferredTerminalNone, old.deferredKind, premise)
+	require.NoError(t, old.deferredRecvErr, premise)
+	old.withholdMu.Unlock()
+
+	require.Nil(t, old.pendingCancelCause.Load(), premise)
+	require.False(t, old.terminalizing.Load(), premise)
+	require.False(t, old.withholding.Load(), premise)
+	require.False(t, old.innerSlot.Load().hasEnded(), premise)
+	select {
+	case <-old.forceClose:
+		require.FailNow(t, premise, "old attempt forceClose is already closed")
+	default:
+	}
+	if old.terminal != nil {
+		require.False(t, old.terminal.Owner().State().IsTerminal(), premise)
+	}
+	require.Zero(t, old.cancelResult, premise)
+	require.NoError(t, old.callerGoneDrainErr, premise)
+	require.Zero(t, old.switchIdentity, premise)
+	require.Zero(t, old.switchDigestKey, premise)
+	require.Nil(t, old.launchPermit.Load(), premise)
+	require.Nil(t, old.financial, premise)
+	require.Nil(t, old.transport, premise)
+	require.Nil(t, old.recordCancellationFn, premise)
+	require.Nil(t, old.appendBillingLegStrict, premise)
+	require.Zero(t, old.terminalFlushBudget, premise)
+	require.False(t, old.producedVisible, premise)
+	require.False(t, old.producedReasoning, premise)
+	require.Empty(t, old.toolOutputCallIDs, premise)
+	require.Zero(t, old.fastRailMask, premise)
+	require.False(t, old.fastRailComputed, premise)
+	require.False(t, old.fastRailDisabled, premise)
+}
+
+// installValidatedAssemblerAttempt rewires s onto a production-constructed
+// attempt carrying a binding (validation-enrolled) assembler. Building the
+// session through newAttemptSession mirrors executor/open-attempt wiring:
+// the constructor derives attempt.toolValidation from toolFinal.validation
+// (attempt_session.go), so the attempt is validated exactly when production
+// co-wires an assembler. Directly poking toolFinal onto a bare attempt
+// (as the older assembler tests do) leaves toolValidation nil and cannot
+// prove the rail fires on a real agentic attempt.
+//
+// The rewire replaces the whole session, so it is only sound before the
+// first Recv: it snapshots the mutable accounting tracker under
+// accountingMu while holding recvMu (proving no receive is in flight) and
+// requires every other piece of session state newAttemptSession would drop
+// to still be zero (requireAttemptPristineForRewire).
+func installValidatedAssemblerAttempt(t *testing.T, s *retryRecvStream, finalizers []toolcall.Finalizer) *toolCallAssembler {
+	t.Helper()
+	turn := policydecision.NewTurn(policydecision.TurnFacts{})
+	s.facts.recvViews.PolicyTurn = turn
+	asm := newTurnToolCallAssembler(policydecision.WithTurn(context.Background(), turn), finalizers, 64*1024, steerCatalog())
+	require.NotNil(t, asm)
+	require.NotNil(t, asm.validation, "fixture premise: a binding assembler carries validation state")
+	old := s.attempt.require()
+	require.True(t, old.recvMu.TryLock(), "installValidatedAssemblerAttempt must be called before the first Recv (a receive is in flight)")
+	defer old.recvMu.Unlock()
+	requireAttemptPristineForRewire(t, old)
+	old.accountingMu.Lock()
+	accounting := old.accounting
+	old.accountingMu.Unlock()
+	sess := newAttemptSession(attemptSessionInput{
+		inner: old.loadInner(), streamDisposed: old.streamDisposed,
+		bleg: old.bleg, cand: old.cand, authority: old.authority, aScope: old.aScope,
+		traceID: old.traceID, requestID: old.requestID, structuralCause: old.structuralCause,
+		promptCache: old.promptCache, boundaryScope: old.boundaryScope,
+		billingCallID: old.billingCallID, submissionID: old.submissionID,
+		billingStoreID: old.billingStoreID, billingCallState: old.billingCallState,
+		accounting: accounting, boundary: old.boundary, controlTool: old.controlTool,
+		toolFinal:             asm,
+		promptCacheSource:     old.promptCacheSource,
+		promptCacheController: old.promptCacheController,
+		finalStreamObs:        old.finalStreamObs,
+		recordAttemptLoggedFn: old.recordAttemptLoggedFn,
+		emitBackendEgressFn:   old.emitBackendEgressFn,
+		appendBillingLegFn:    old.appendBillingLegFn,
+		now:                   old.now,
+		billingEnabled:        old.billingEnabled,
+		operatorRateRef:       old.operatorRateRef,
+		billingWorkload:       old.billingWorkload,
+		observeBillingLeg:     old.observeBillingLeg,
+		appendBillingLeg:      old.appendBillingLeg,
+		finalizeBilling:       old.finalizeBilling,
+		finalizeBillingV2:     old.finalizeBillingV2,
+		observationSink:       old.observationSink,
+	})
+	require.NotNil(t, sess.toolValidation, "production constructor must derive toolValidation from toolFinal")
+	testInstallSlot(&s.attempt, sess)
+	return asm
+}
+
+// TestFastRail_ValidatedAssemblerFiresOnTextDeltas is the regression test for
+// the production-wiring gap: an assembler-enabled attempt built the way the
+// executor builds it always carries toolValidation (derived from the binding
+// assembler), so a rail gated on toolValidation == nil never fires on real
+// agentic traffic even though the synthetic bare-attempt tests pass. Plain
+// text deltas must take the rail with full parity against the slow path.
+func TestFastRail_ValidatedAssemblerFiresOnTextDeltas(t *testing.T) {
+	t.Parallel()
+	events := []aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "a"},
+		{Kind: aipapi.EventTextDelta, Delta: "b"},
+		{Kind: aipapi.EventTextDelta, Delta: "c"},
+		{Kind: aipapi.EventResponseFinished},
+	}
+	inner := func() aipapi.ManagedEventStream { return aipapi.NewFixedEventStream(events) }
+	startedAt := time.Unix(1699, 0)
+	configure := func(s *retryRecvStream) {
+		s.attempt.require().accounting = newAttemptAccountingTracker(startedAt)
+		installValidatedAssemblerAttempt(t, s, []toolcall.Finalizer{bindingContractFinalizer{enrolled: true}})
+	}
+	fast := runFastRailScenario(t, inner, configure)
+	slow := runFastRailScenario(t, inner, func(s *retryRecvStream) {
+		configure(s)
+		disableFastRailOnAttempt(s)
+	})
+
+	requireFastRailParity(t, fast, slow)
+	require.Equal(t, startedAt, fast.accounting.RequestStartedAt, "validated fixture must preserve the attempt accounting tracker")
+	require.Equal(t, "abc", fast.text)
+	require.Equal(t, uint64(2), fast.hits, "post-commitment deltas on a validated assembler attempt must take the rail")
+	require.Equal(t, uint64(0), slow.hits)
+}
+
+// TestFastRail_ValidatedAssemblerObservesClientEventAtCallBoundary pins the
+// attempt's slow-path accounting order on the rail's committed path. With
+// validation wired (the production agentic shape) the slow path defers
+// observeAccountingClientEvent to observeClientFacing and stamps affinity
+// with the clock value taken at that call boundary; without validation the
+// dispatch pre-step observes the client event first. An injected clock makes
+// the two positions distinguishable, so dropping or reordering the validation
+// branch turns the matching subtest red.
+func TestFastRail_ValidatedAssemblerObservesClientEventAtCallBoundary(t *testing.T) {
+	t.Parallel()
+	startedAt := time.Unix(1699, 0)
+	base := time.Unix(1800, 0)
+	for _, tc := range []struct {
+		name      string
+		validated bool
+		wantCall  int
+	}{
+		{"validated attempt uses the observeClientFacing clock boundary", true, 2},
+		{"bare attempt uses the dispatch pre-step clock boundary", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			events := []aipapi.Event{
+				{Kind: aipapi.EventResponseStarted},
+				{Kind: aipapi.EventMessageStarted},
+				{Kind: aipapi.EventTextDelta, Delta: "a"},
+				{Kind: aipapi.EventResponseFinished},
+			}
+			s := newCharacterizationStream(t, aipapi.NewFixedEventStream(events))
+			t.Cleanup(func() { _ = s.Close() })
+			if tc.validated {
+				installValidatedAssemblerAttempt(t, s, []toolcall.Finalizer{bindingContractFinalizer{enrolled: true}})
+			} else {
+				s.attempt.require().toolFinal = newToolCallAssembler([]toolcall.Finalizer{twSteerFin()}, 64*1024, steerCatalog())
+			}
+			fastRailRecvNext(t, s)
+			fastRailRecvNext(t, s)
+			require.Equal(t, "a", fastRailRecvNext(t, s).Delta)
+			attempt := s.attempt.require()
+			attempt.accountingMu.Lock()
+			attempt.accounting = newAttemptAccountingTracker(startedAt)
+			attempt.accountingMu.Unlock()
+			var calls []time.Time
+			s.responsePipeline.now = func() time.Time {
+				now := base.Add(time.Duration(len(calls)) * time.Second)
+				calls = append(calls, now)
+				return now
+			}
+			ok := tryFastRailTextDelta(context.Background(), receiveRequestFacts(s), attempt, s.terminal, s.recovery, s.responsePipeline, &s.attempt, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "b"})
+			require.True(t, ok)
+			require.GreaterOrEqual(t, len(calls), tc.wantCall+1)
+			require.Equal(t, calls[tc.wantCall], attempt.accountingSnapshot().FirstMeaningfulTokenAt, "accounting client observation must use the slow path's clock boundary")
+		})
+	}
+}
+
+// TestFastRail_ValidatedAssemblerInterleavedDifferential extends the
+// assembler relaxation (#3048) to the production-validated shape: binding
+// assembler (finalizer repair + validation enrollment) with a plain text
+// delta before the tool lifecycle taking the rail, and the full tool
+// lifecycle (fragments, repair rewrite, certified drain) on the slow path
+// with outcomes identical to the rail-forced-off run.
+func TestFastRail_ValidatedAssemblerInterleavedDifferential(t *testing.T) {
+	t.Parallel()
+	events := []aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "pre "},
+		{Kind: aipapi.EventTextDelta, Delta: "tool:"},
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "c1", ToolName: steerToolName, Delta: `{"q":`},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "c1", ToolName: steerToolName, Delta: `"x"`},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventTextDelta, Delta: " after"},
+		{Kind: aipapi.EventResponseFinished},
+	}
+	inner := func() aipapi.ManagedEventStream { return aipapi.NewFixedEventStream(events) }
+	var fin *fastRailRepairFin
+	configure := func(s *retryRecvStream) {
+		fin = &fastRailRepairFin{}
+		installValidatedAssemblerAttempt(t, s, []toolcall.Finalizer{fin, bindingContractFinalizer{enrolled: true}})
+	}
+	fast := runFastRailScenario(t, inner, configure)
+	fastFin := *fin
+	slow := runFastRailScenario(t, inner, func(s *retryRecvStream) {
+		configure(s)
+		disableFastRailOnAttempt(s)
+	})
+	slowFin := *fin
+
+	requireFastRailParity(t, fast, slow)
+	require.Equal(t, "pre tool: after", fast.text)
+	require.Equal(t, uint64(1), fast.hits, "only the pre-tool post-commitment delta takes the rail")
+	require.Equal(t, uint64(0), slow.hits)
+	require.Equal(t, 1, fastFin.calls)
+	require.Equal(t, fastFin, slowFin, "finalizer outcomes diverged")
+	require.Equal(t, []string{`{"q":"x"`}, fastFin.args, "finalizer must observe the malformed accumulated args")
+	require.Contains(t, fast.toolArgs, "repaired")
+}
+
+// TestFastRail_AssemblerActiveCallInterleavedDifferential pins the
+// pre-commitment assembler shape the interleaved test cannot reach: a tool
+// call that starts (and is held in the assembler's active map) before the
+// turn commits. The first text delta commits on the slow path; the next
+// takes the rail while the call is still active, because assembler ingest
+// for a plain text delta is state-free regardless of map contents; the
+// first committed tool event latches the rail off and the held args still
+// reach the finalizer intact.
+func TestFastRail_AssemblerActiveCallInterleavedDifferential(t *testing.T) {
+	t.Parallel()
+	events := []aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventTextDelta, Delta: "a "},
+		{Kind: aipapi.EventTextDelta, Delta: "b"},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "c1", ToolName: steerToolName, Delta: `{"q":"x"}`},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventTextDelta, Delta: " after"},
+		{Kind: aipapi.EventResponseFinished},
+	}
+	for _, tc := range []struct {
+		name    string
+		install func(t *testing.T, s *retryRecvStream, fin *fastRailRepairFin)
+	}{
+		{"bare assembler", func(_ *testing.T, s *retryRecvStream, fin *fastRailRepairFin) {
+			s.attempt.require().toolFinal = newToolCallAssembler([]toolcall.Finalizer{fin}, 64*1024, steerCatalog())
+		}},
+		{"validated assembler", func(t *testing.T, s *retryRecvStream, fin *fastRailRepairFin) {
+			installValidatedAssemblerAttempt(t, s, []toolcall.Finalizer{fin, bindingContractFinalizer{enrolled: true}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			inner := func() aipapi.ManagedEventStream { return aipapi.NewFixedEventStream(events) }
+			var fin *fastRailRepairFin
+			configure := func(s *retryRecvStream) {
+				fin = &fastRailRepairFin{}
+				tc.install(t, s, fin)
+			}
+			fast := runFastRailScenario(t, inner, configure)
+			fastFin := *fin
+			slow := runFastRailScenario(t, inner, func(s *retryRecvStream) {
+				configure(s)
+				disableFastRailOnAttempt(s)
+			})
+			slowFin := *fin
+
+			requireFastRailParity(t, fast, slow)
+			require.Equal(t, "a b after", fast.text)
+			require.Equal(t, uint64(1), fast.hits, "the delta after commitment must take the rail even with a call held active")
+			require.Equal(t, uint64(0), slow.hits)
+			require.Equal(t, 1, fastFin.calls)
+			require.Equal(t, fastFin, slowFin, "finalizer outcomes diverged")
+			require.Equal(t, []string{`{"q":"x"}`}, fastFin.args)
+		})
+	}
+}
+
+// TestFastRail_ToolReactorPresentStillFiresOnText proves a wired tool
+// reactor does not gate the rail: reactors only run in the transform tool
+// branch (ToolEventFromEvent is false for a plain text delta), so text
+// deltas take the rail while the reactor still observes tool events in the
+// interleaved lifecycle.
+func TestFastRail_ToolReactorPresentStillFiresOnText(t *testing.T) {
+	t.Parallel()
+	events := []aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "a"},
+		{Kind: aipapi.EventTextDelta, Delta: "b"},
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "c1", ToolName: steerToolName, Delta: `{}`},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "c1", ToolName: steerToolName},
+		{Kind: aipapi.EventTextDelta, Delta: "c"},
+		{Kind: aipapi.EventResponseFinished},
+	}
+	inner := func() aipapi.ManagedEventStream { return aipapi.NewFixedEventStream(events) }
+	var reactor *fastRailCountingReactor
+	configure := func(s *retryRecvStream) {
+		reactor = &fastRailCountingReactor{}
+		s.responsePipeline.bus = hooks.New(hooks.Config{ToolReactors: []sdkhooks.ToolReactor{reactor}})
+	}
+	fast := runFastRailScenario(t, inner, configure)
+	fastReactorCalls := reactor.calls
+	slow := runFastRailScenario(t, inner, func(s *retryRecvStream) {
+		configure(s)
+		disableFastRailOnAttempt(s)
+	})
+
+	requireFastRailParity(t, fast, slow)
+	require.Equal(t, uint64(1), fast.hits, "the post-commitment text delta before the tool lifecycle must take the rail")
+	require.Equal(t, uint64(0), slow.hits)
+	require.Equal(t, fastReactorCalls, reactor.calls, "reactor invocations diverged")
+	require.Equal(t, 3, reactor.calls, "reactor must still observe started/args/finished")
 }
 
 func TestFastRail_EOFAfterCommitDifferential(t *testing.T) {
@@ -560,10 +1173,10 @@ func TestFastRailEligibilityTruthTable(t *testing.T) {
 		require.Equal(t, uint32(fastRailAllBits&^fastRailNoResponsePartHooks), classify(t, p, &attemptSession{}, facts))
 	})
 
-	t.Run("tool reactor clears only the reactor bit", func(t *testing.T) {
+	t.Run("tool reactor keeps every bit", func(t *testing.T) {
 		p := newResponsePipeline()
 		p.bus = hooks.New(hooks.Config{ToolReactors: []sdkhooks.ToolReactor{fastRailReactor{}}})
-		require.Equal(t, uint32(fastRailAllBits&^fastRailNoToolReactors), classify(t, p, &attemptSession{}, facts))
+		require.Equal(t, uint32(fastRailAllBits), classify(t, p, &attemptSession{}, facts))
 	})
 
 	t.Run("compaction detector clears only the compaction bit", func(t *testing.T) {
@@ -577,16 +1190,9 @@ func TestFastRailEligibilityTruthTable(t *testing.T) {
 		require.Equal(t, uint32(fastRailAllBits&^fastRailNoControlCapture), classify(t, newResponsePipeline(), attempt, facts))
 	})
 
-	t.Run("enabled tool assembler clears the assembler bit", func(t *testing.T) {
-		attempt := &attemptSession{}
-		attempt.toolFinal = newToolCallAssembler([]toolcall.Finalizer{twSteerFin()}, 64*1024, steerCatalog())
-		mask := classify(t, newResponsePipeline(), attempt, facts)
-		require.Zero(t, mask&fastRailNoToolAssembler)
-	})
-
-	t.Run("tool validation clears only the validation bit", func(t *testing.T) {
+	t.Run("tool validation keeps every bit", func(t *testing.T) {
 		attempt := &attemptSession{toolValidation: &toolValidationState{}}
-		require.Equal(t, uint32(fastRailAllBits&^fastRailNoToolValidation), classify(t, newResponsePipeline(), attempt, facts))
+		require.Equal(t, uint32(fastRailAllBits), classify(t, newResponsePipeline(), attempt, facts))
 	})
 
 	t.Run("opened final-stream observer clears only the final-obs bit", func(t *testing.T) {

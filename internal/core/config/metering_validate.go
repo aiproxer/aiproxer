@@ -9,6 +9,9 @@ func validateMetering(cfg *Config) error {
 	if cfg == nil || !cfg.Metering.Enabled {
 		return nil
 	}
+	if cfg.Metering.Journal.MaxRetainedFacts < 0 {
+		return fmt.Errorf("config: metering.journal.max_retained_facts must be >= 0")
+	}
 	store := strings.ToLower(strings.TrimSpace(cfg.Metering.Journal.Store))
 	switch store {
 	case "", "memory":

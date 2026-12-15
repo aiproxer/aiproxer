@@ -102,10 +102,7 @@ func (m *HTTPMetrics) Middleware(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		method := r.Method
-		if method == "" {
-			method = "UNKNOWN"
-		}
+		method := corehttp.CoarseMethod(r.Method)
 		rg := corehttp.CoarsePathGroup(r.URL.Path)
 		corehttp.ObserveResponse(w, r, next, func(code int, aborted bool) {
 			sc := StatusClass(code)

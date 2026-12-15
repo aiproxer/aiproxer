@@ -524,7 +524,7 @@ func turnError(status int, code, message, param string) *wsTurnError {
 // issues control frames, which the WebSocket library allows concurrently.
 func (r *SessionRunner) writeStreamEvents(s *WSSession, events []proto.StreamEvent) error {
 	for i := range events {
-		b, err := jsoncodec.Marshal(events[i])
+		b, err := proto.MarshalStreamEvent(events[i])
 		if err != nil {
 			return err
 		}

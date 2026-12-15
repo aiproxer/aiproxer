@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
+	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
 
@@ -103,16 +105,21 @@ func (p *IAMTokenProvider) exchange(ctx context.Context) (string, time.Time, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("watsonx: read iam token response: %w", err)
-	}
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return "", time.Time{}, &IAMError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
 			Message:    fmt.Sprintf("watsonx: iam token exchange failed (status %d)", resp.StatusCode),
 		}
+	}
+
+	body, err := boundedbody.Read(resp.Body, maxAuthResponseBytes)
+	if errors.Is(err, boundedbody.ErrTooLarge) {
+		return "", time.Time{}, fmt.Errorf("watsonx: iam token response exceeds %d bytes", maxAuthResponseBytes)
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("watsonx: read iam token response: %w", err)
 	}
 
 	var tr iamTokenResponse

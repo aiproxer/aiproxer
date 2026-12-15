@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -241,5 +242,83 @@ func TestCommandCodeAnthropicStreamBridgeCarriesCacheExclusions(t *testing.T) {
 	}
 	if got[0].InputTokens == nil || *got[0].InputTokens != 300 || got[0].CacheReadTokens == nil || *got[0].CacheReadTokens != 600 {
 		t.Fatalf("cumulative V1 usage=%+v", got[0])
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// fillerReader generates count copies of byte b without materializing them.
+type fillerReader struct {
+	remaining int64
+	b         byte
+}
+
+func (r *fillerReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	for i := range p {
+		p[i] = r.b
+	}
+	r.remaining -= int64(len(p))
+	return len(p), nil
+}
+
+// countingReadCloser counts bytes actually consumed by the client.
+type countingReadCloser struct {
+	io.Reader
+	consumed atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.consumed.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error { return nil }
+
+// oversizeClient returns a client whose transport offers cap + 1 MiB of
+// filler body, so tests can prove the client stops reading at the cap
+// instead of consuming the whole offered body.
+func oversizeClient(capBytes int64) (*Client, *countingReadCloser) {
+	body := &countingReadCloser{Reader: &fillerReader{remaining: capBytes + (1 << 20), b: 'x'}}
+	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body, Request: req}, nil
+	})}
+	return NewClient("http://commandcode.test", "test-key", hc), body
+}
+
+func TestListModels_OversizeResponseFailsClosed(t *testing.T) {
+	t.Parallel()
+	cl, body := oversizeClient(maxListModelsResponseBytes)
+	_, err := cl.ListModels(context.Background(), 0)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize list models response err = %v, want exceeds error", err)
+	}
+	if got := body.consumed.Load(); got > maxListModelsResponseBytes+1 {
+		t.Fatalf("list models body bytes consumed = %d, want <= %d (bounded read)", got, maxListModelsResponseBytes+1)
+	}
+}
+
+func TestOpenUnary_OversizeResponseFailsClosed(t *testing.T) {
+	t.Parallel()
+	cl, body := oversizeClient(maxUnaryResponseBytes)
+	call := aipapi.Call{Invocation: aipapi.Invocation{
+		Operation:     aipapi.Operation("anthropic.messages"),
+		DeliveryMode:  aipapi.DeliveryModeNonStreaming,
+		TransportMode: aipapi.TransportModeNonStreaming,
+	}}
+	_, err := cl.Open(context.Background(), call, "claude-3-5-sonnet-20241022")
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversize unary response err = %v, want exceeds error", err)
+	}
+	if got := body.consumed.Load(); got > maxUnaryResponseBytes+1 {
+		t.Fatalf("unary body bytes consumed = %d, want <= %d (bounded read)", got, maxUnaryResponseBytes+1)
 	}
 }

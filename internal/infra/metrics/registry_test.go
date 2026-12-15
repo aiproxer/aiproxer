@@ -83,3 +83,41 @@ func TestHTTPMetricsMiddleware_boundedLabels(t *testing.T) {
 		t.Fatalf("status=%d", resp.StatusCode)
 	}
 }
+
+func TestHTTPMetricsMiddleware_unknownMethodsAndPathsCollapseToBoundedSeries(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	m := RegisterHTTPMetrics(reg, false)
+	h := m.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, req := range []*http.Request{
+		httptest.NewRequest("BREW", "/random-a", nil),
+		httptest.NewRequest("FETCH", "/random-b/nested", nil),
+	} {
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != "aip_http_requests_total" {
+			continue
+		}
+		if got := len(mf.GetMetric()); got != 1 {
+			t.Fatalf("metrics series = %d want 1:\n%s", got, mf.String())
+		}
+		labels := make(map[string]string)
+		for _, lp := range mf.GetMetric()[0].GetLabel() {
+			labels[lp.GetName()] = lp.GetValue()
+		}
+		if labels["method"] != "other" || labels["route_group"] != "/other" || labels["status_class"] != "2xx" {
+			t.Fatalf("labels = %v want method=other route_group=/other status_class=2xx", labels)
+		}
+		return
+	}
+	t.Fatal("aip_http_requests_total not found")
+}

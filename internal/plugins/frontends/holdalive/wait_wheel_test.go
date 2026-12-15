@@ -25,8 +25,10 @@ func TestWaitWheel_emits102WhilePending(t *testing.T) {
 		if err := w.awaitKeepalive(); err != nil {
 			return "", err
 		}
-		// Stay pending across several more wheel intervals.
-		<-time.After(90 * time.Millisecond)
+		// Stay pending across several more wheel intervals. 300ms (not 90ms)
+		// keeps >=3 emissions even when the 5ms wheel tick quantizes to
+		// the ~15.6ms Windows timer tick (effective cadence ~45ms).
+		<-time.After(300 * time.Millisecond)
 		return "done", nil
 	}
 	got, err := holdalive.Wait(ctx, w, holdalive.Config{Enabled: true, Interval: 20 * time.Millisecond}, fn, nil)

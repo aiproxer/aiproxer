@@ -10,14 +10,6 @@ import (
 
 type BackgroundAuxScheduler = auxreq.BackgroundScheduler
 
-func releaseProcessInputOwnership(in *ProcessServicesInput, release func()) {
-	release()
-	if in.BackgroundAux != nil {
-		_ = in.BackgroundAux.Close()
-		in.BackgroundAux = nil
-	}
-}
-
 func adoptBackgroundAuxAndDetector(ctx context.Context, in *ProcessServicesInput, ps *ProcessServices, register func(func() error)) {
 	if in.BackgroundAux == nil {
 		bounds := featurehost.CompactionSchedulerBounds(in.Cfg)

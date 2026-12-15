@@ -3,6 +3,7 @@ package keepwarm
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,10 +25,14 @@ type releaseTrackingController struct {
 	unblockFirst   chan struct{}
 }
 
-func (c *releaseTrackingController) Release(context.Context, promptcache.ReleaseRequest) error {
+func (c *releaseTrackingController) Release(ctx context.Context, _ promptcache.ReleaseRequest) error {
 	if c.releases.Add(1) == 1 {
 		close(c.releaseStarted)
-		<-c.unblockFirst
+		select {
+		case <-c.unblockFirst:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	return nil
 }
@@ -302,5 +307,200 @@ func TestManagerControlErrorIsRetiredWithoutRetry(t *testing.T) {
 	m.renewWG.Wait()
 	if ctl.calls.Load() != 1 || m.ActiveEpochCount() != 0 {
 		t.Fatalf("calls=%d epochs=%d", ctl.calls.Load(), m.ActiveEpochCount())
+	}
+}
+
+// gatedReleaseController blocks Release for handles present in gates until
+// the gate channel is closed, so a test can hold a release in flight.
+type gatedReleaseController struct {
+	releases atomic.Int64
+	started  chan string
+	gates    map[string]chan struct{}
+}
+
+func (c *gatedReleaseController) Renew(context.Context, promptcache.RenewRequest) (promptcache.RenewResponse, error) {
+	return promptcache.RenewResponse{}, nil
+}
+
+func (c *gatedReleaseController) Release(ctx context.Context, req promptcache.ReleaseRequest) error {
+	c.releases.Add(1)
+	c.started <- string(req.Handle)
+	if gate, ok := c.gates[string(req.Handle)]; ok {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func waitReleaseStarted(t *testing.T, ctl *gatedReleaseController, want string) {
+	t.Helper()
+	select {
+	case got := <-ctl.started:
+		if got != want {
+			t.Fatalf("release started for handle %q, want %q", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("release for handle %q did not start", want)
+	}
+}
+
+func TestManagerQuiesceWaitsForLateReleaseDeliveredWhileQuiescing(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	clock := &testClock{now: now}
+	firstGate := make(chan struct{})
+	lateGate := make(chan struct{})
+	openFirst := sync.OnceFunc(func() { close(firstGate) })
+	openLate := sync.OnceFunc(func() { close(lateGate) })
+	t.Cleanup(openFirst)
+	t.Cleanup(openLate)
+	ctl := &gatedReleaseController{
+		started: make(chan string, 4),
+		gates: map[string]chan struct{}{
+			"opaque":           firstGate,
+			"late-observation": lateGate,
+		},
+	}
+	m, err := NewManager(DefaultConfig(), clock, Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := armTestTarget(t, m, ctl, testObservation(now, promptcache.LifecycleSlidingExpiry, time.Minute)); !got.Armed {
+		t.Fatal(got)
+	}
+	quiesceDone := make(chan error, 1)
+	go func() { quiesceDone <- m.Quiesce(context.Background()) }()
+	waitReleaseStarted(t, ctl, "opaque")
+
+	// The first release is still blocked inside the serialized release
+	// loop, so the late delivery queues behind it and finishQuiesce
+	// cannot publish quiesce completion before the late release runs.
+	late := testObservation(now, promptcache.LifecycleSlidingExpiry, time.Minute)
+	late.Handle = promptcache.Handle("late-observation")
+	if got := armTestTarget(t, m, ctl, late); got.Armed || got.Reason != "generation_quiescing" {
+		t.Fatalf("late arm=%+v", got)
+	}
+
+	openFirst()
+	waitReleaseStarted(t, ctl, "late-observation")
+	select {
+	case err := <-quiesceDone:
+		t.Fatalf("Quiesce returned (%v) while the late release was still blocked", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	openLate()
+	select {
+	case err := <-quiesceDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Quiesce did not return after the late release finished")
+	}
+	if got := ctl.releases.Load(); got != 2 {
+		t.Fatalf("releases=%d, want queued and late releases", got)
+	}
+}
+
+func TestManagerQuiesceWaitsForLateReleaseDeliveredAfterQuiesce(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	clock := &testClock{now: now}
+	lateGate := make(chan struct{})
+	openLate := sync.OnceFunc(func() { close(lateGate) })
+	t.Cleanup(openLate)
+	ctl := &gatedReleaseController{
+		started: make(chan string, 4),
+		gates:   map[string]chan struct{}{"late-observation": lateGate},
+	}
+	m, err := NewManager(DefaultConfig(), clock, Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Quiesce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	late := testObservation(now, promptcache.LifecycleSlidingExpiry, time.Minute)
+	late.Handle = promptcache.Handle("late-observation")
+	if got := armTestTarget(t, m, ctl, late); got.Armed || got.Reason != "generation_quiescing" {
+		t.Fatalf("late arm=%+v", got)
+	}
+	waitReleaseStarted(t, ctl, "late-observation")
+
+	quiesceDone := make(chan error, 1)
+	go func() { quiesceDone <- m.Quiesce(context.Background()) }()
+	select {
+	case err := <-quiesceDone:
+		t.Fatalf("Quiesce returned (%v) while the late release was still blocked", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	openLate()
+	select {
+	case err := <-quiesceDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Quiesce did not return after the late release finished")
+	}
+	if got := ctl.releases.Load(); got != 1 {
+		t.Fatalf("releases=%d, want the late release", got)
+	}
+}
+
+// Late releases delivered after quiesce must run through the same
+// serialized, in-flight-deduped release path as queued releases: a
+// duplicate delivery of the handle currently releasing and a distinct
+// delivery both wait behind the blocked release instead of each
+// spawning a concurrent goroutine.
+func TestManagerQuiesceSerializesLateReleasesAfterQuiesce(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	clock := &testClock{now: now}
+	lateGate := make(chan struct{})
+	openLate := sync.OnceFunc(func() { close(lateGate) })
+	t.Cleanup(openLate)
+	ctl := &gatedReleaseController{
+		started: make(chan string, 8),
+		gates:   map[string]chan struct{}{"late-a": lateGate},
+	}
+	m, err := NewManager(DefaultConfig(), clock, Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Quiesce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lateA := testObservation(now, promptcache.LifecycleSlidingExpiry, time.Minute)
+	lateA.Handle = promptcache.Handle("late-a")
+	if got := armTestTarget(t, m, ctl, lateA); got.Armed || got.Reason != "generation_quiescing" {
+		t.Fatalf("late arm=%+v", got)
+	}
+	waitReleaseStarted(t, ctl, "late-a")
+
+	if got := armTestTarget(t, m, ctl, lateA); got.Armed || got.Reason != "generation_quiescing" {
+		t.Fatalf("duplicate late arm=%+v", got)
+	}
+	lateB := testObservation(now, promptcache.LifecycleSlidingExpiry, time.Minute)
+	lateB.Handle = promptcache.Handle("late-b")
+	if got := armTestTarget(t, m, ctl, lateB); got.Armed || got.Reason != "generation_quiescing" {
+		t.Fatalf("late-b arm=%+v", got)
+	}
+	select {
+	case got := <-ctl.started:
+		t.Fatalf("release for %q started while the late-a release was blocked; late releases must serialize and dedupe the in-flight handle", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	openLate()
+	waitReleaseStarted(t, ctl, "late-b")
+	if err := m.Quiesce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := ctl.releases.Load(); got != 2 {
+		t.Fatalf("releases=%d, want late-a once (duplicate deduped) and late-b once", got)
 	}
 }

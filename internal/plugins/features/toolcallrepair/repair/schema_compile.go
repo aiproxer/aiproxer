@@ -77,8 +77,9 @@ func (s *CompiledSchema) validateWithMaxArgs(ctx context.Context, argsJSON []byt
 }
 
 // validateInstance validates a materialized args value. Callers must hand it a
-// value produced by decodeArgsJSONPreflighted (or an equivalent bounded walk)
-// under the same effective policy.
+// plain tree produced by decodeArgsJSONPreflighted, or by repairedToPlain over
+// a repaired tree (which preserves the decode's scalars and empty-container
+// non-nil semantics), under the same effective policy.
 func (s *CompiledSchema) validateInstance(ctx context.Context, inst any) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

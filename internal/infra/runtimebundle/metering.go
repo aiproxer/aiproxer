@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ type meteringRuntime struct {
 }
 
 //nolint:revive // owner is the resource owner parameter
-func buildMeteringRuntime(owner *processResourceOwner, parent context.Context, cfg *config.Config, now func() time.Time, registry *db.PoolRegistry, migrator *dualPlaneMigrator, logicalStoreID ...string) (*meteringRuntime, error) {
+func buildMeteringRuntime(owner *processResourceOwner, parent context.Context, cfg *config.Config, log *slog.Logger, now func() time.Time, registry *db.PoolRegistry, migrator *dualPlaneMigrator, logicalStoreID ...string) (*meteringRuntime, error) {
 	if cfg == nil || !cfg.Metering.Enabled {
 		return nil, nil
 	}
@@ -44,7 +45,17 @@ func buildMeteringRuntime(owner *processResourceOwner, parent context.Context, c
 	storeName := strings.ToLower(strings.TrimSpace(cfg.Metering.Journal.Store))
 	switch storeName {
 	case "", "memory":
-		store, err := journalstore.NewMemoryStore(journalstore.MemoryConfig{StoreID: "metering-memory", Now: now})
+		memCfg := journalstore.MemoryConfig{
+			StoreID:          "metering-memory",
+			MaxRetainedFacts: cfg.Metering.Journal.MaxRetainedFacts,
+			Now:              now,
+		}
+		if log != nil {
+			memCfg.OnEvict = func(evicted int) {
+				log.Warn("metering memory journal evicted oldest facts", "store_id", memCfg.StoreID, "evicted", evicted)
+			}
+		}
+		store, err := journalstore.NewMemoryStore(memCfg)
 		if err != nil {
 			return nil, fmt.Errorf("runtimebundle: metering memory: %w", err)
 		}

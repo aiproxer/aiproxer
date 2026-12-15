@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
@@ -31,7 +32,15 @@ func assignInputItemID(item aipapi.Item, emitted int) aipapi.Item {
 	if item.Kind == aipapi.ItemKindMessage {
 		prefix = "msg"
 	}
-	item.ID = fmt.Sprintf("%s-%d", prefix, emitted)
+	var idBuf [48]byte
+	id := append(idBuf[:0], prefix...)
+	id = append(id, '-')
+	id = strconv.AppendInt(id, int64(emitted), 10)
+	if len(id) > len(idBuf) {
+		item.ID = fmt.Sprintf("%s-%d", prefix, emitted)
+	} else {
+		item.ID = string(id)
+	}
 	return item
 }
 

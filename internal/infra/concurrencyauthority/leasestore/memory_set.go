@@ -69,6 +69,7 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		}
 		member := cmd.Members[idx]
 		s.reclaimLocked(member.RuleID, dimKeys[idx], cmd.Now)
+		s.evictExcessTerminalLocked(cmd.Now)
 		live := countLiveExcludingLocked(s, member.RuleID, dimKeys[idx], cmd.Now, selfIDs)
 		if live >= member.Limit {
 			if member.Mode == domain.RuleModeAdvisory {
@@ -90,6 +91,7 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		member := cmd.Members[idx]
 		lease := member.Lease
 		if lease.LeaseID == "" {
+			s.evictExcessTerminalLocked(cmd.Now)
 			return app.AcquireSetResult{}, fmt.Errorf("leasestore: empty member lease id")
 		}
 		lease.IdentityVersion = domain.IdentityVersionLeaseSet
@@ -112,6 +114,7 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		s.replaceLeaseLockedWithKey(s.key(lease.LeaseID), cloneLeaseLabels(lease), dimKey)
 		members = append(members, lease)
 	}
+	s.evictExcessTerminalLocked(cmd.Now)
 
 	minRemain := -1
 	for i, m := range cmd.Members {
@@ -191,6 +194,7 @@ func (s *MemoryStore) ReleaseSet(ctx context.Context, cmd app.ReleaseSetCommand)
 	}
 	if set.State == domain.LeaseSetStateReleased {
 		detachSetLabels(set)
+		s.evictExcessTerminalLocked(cmd.Now)
 		return app.ReleaseSetResult{Applied: false, Set: *set}, nil
 	}
 	for i := range set.Members {
@@ -203,7 +207,9 @@ func (s *MemoryStore) ReleaseSet(ctx context.Context, cmd app.ReleaseSetCommand)
 	set.State = domain.LeaseSetStateReleased
 	set.ReleasedAt = cmd.Now
 	detachSetLabels(set)
-	return app.ReleaseSetResult{Applied: true, Set: *set}, nil
+	result := app.ReleaseSetResult{Applied: true, Set: *set}
+	s.evictExcessTerminalLocked(cmd.Now)
+	return result, nil
 }
 
 // QuerySets returns a bounded page of lease sets.

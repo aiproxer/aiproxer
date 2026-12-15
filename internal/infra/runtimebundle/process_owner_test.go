@@ -259,7 +259,7 @@ func TestMigratedOwnershipTakingBuilders_RejectNilOwner(t *testing.T) {
 			name: "buildMeteringRuntime",
 			call: func() error {
 				cfg := &config.Config{Metering: config.MeteringConfig{Enabled: true, Journal: config.MeteringJournalConfig{Store: "memory"}}}
-				_, err := buildMeteringRuntime(nil, context.Background(), cfg, time.Now, nil, nil)
+				_, err := buildMeteringRuntime(nil, context.Background(), cfg, nil, time.Now, nil, nil)
 				return err
 			},
 		},

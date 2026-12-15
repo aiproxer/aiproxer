@@ -3,6 +3,7 @@ package journalstore
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -12,7 +13,9 @@ import (
 
 // BenchmarkMemoryAppendAndCorrectionReplay measures append + correction replay (16.6).
 func BenchmarkMemoryAppendAndCorrectionReplay(b *testing.B) {
-	store, err := NewMemoryStore(MemoryConfig{StoreID: "bench-journal"})
+	// Unbounded retention: this benchmark measures append + correction
+	// replay against a growing journal; eviction is covered by unit tests.
+	store, err := NewMemoryStore(MemoryConfig{StoreID: "bench-journal", MaxRetainedFacts: math.MaxInt})
 	if err != nil {
 		b.Fatal(err)
 	}

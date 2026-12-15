@@ -3,6 +3,7 @@ package journalstore
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -47,11 +48,17 @@ func benchAtRestFact(i int) metering.Fact {
 
 // seededAtRestJournal preloads size facts so the timed loop starts from a
 // journal that already holds history. Call it with the timer stopped.
+// MaxRetainedFacts is unbounded because these benchmarks measure append
+// cost against a journal holding exactly size facts; retention eviction is
+// covered by the memory_retention_test.go unit tests, and periodic
+// compaction rebuilds here would contaminate the timings (and evict
+// seeded facts such as fact-0 that correction benchmarks supersede).
 func seededAtRestJournal(b *testing.B, size int) *MemoryStore {
 	b.Helper()
 	store, err := NewMemoryStore(MemoryConfig{
-		StoreID: "bench-at-rest",
-		Now:     func() time.Time { return time.Unix(benchAtRestNow, 0).UTC() },
+		StoreID:          "bench-at-rest",
+		MaxRetainedFacts: math.MaxInt,
+		Now:              func() time.Time { return time.Unix(benchAtRestNow, 0).UTC() },
 	})
 	if err != nil {
 		b.Fatalf("new store: %v", err)
@@ -60,6 +67,9 @@ func seededAtRestJournal(b *testing.B, size int) *MemoryStore {
 		if err := store.SeedSourceKeyForTest(fmt.Sprintf("seed-%d", i), benchAtRestFact(i)); err != nil {
 			b.Fatalf("seed %d: %v", i, err)
 		}
+	}
+	if len(store.facts) != size {
+		b.Fatalf("seeded journal holds %d facts, want %d (retention cap truncated the preload)", len(store.facts), size)
 	}
 	return store
 }

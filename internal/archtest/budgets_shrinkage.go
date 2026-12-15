@@ -46,7 +46,14 @@ const RuntimeConvergenceShrinkageBaselineSHA = "efe4624909cea318c7211d5cb3734059
 // runtimebundle convergence-surface lines (recorder mode selection in
 // secure-session composition and the executor threading) that no overlay
 // credits, so the floor is re-pinned at the measured reality (-300).
-const RuntimeConvergenceMinNetLineReduction = 300
+//
+// The PR #3182 review fixup wires memory-retention observability into
+// buildMeteringRuntime (the slog import and the OnEvict observer
+// construction that logs each eviction compaction, +11 runtimebundle
+// convergence-surface lines) that no overlay credits. Measured on the
+// branch updated with origin/main, the convergence delta stands at
+// -297, so the floor is re-pinned at the measured reality (-297).
+const RuntimeConvergenceMinNetLineReduction = 297
 
 // ConnectorArchitectureOverlayMax is the exact-measured ADR 0008 connector
 // architecture overlay ratchet (non-test lines in structurally selected files).

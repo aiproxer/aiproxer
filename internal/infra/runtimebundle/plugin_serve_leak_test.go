@@ -2,6 +2,7 @@ package runtimebundle
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -135,6 +136,52 @@ func TestProcessServices_DiscoveredStagingReleasedOnSetupFailure(t *testing.T) {
 	}
 }
 
+// TestProcessServices_DiscoveredStagingReleasedOnGeoIPFailure proves the
+// post-construction fail() path (GeoIP local DB missing while a country
+// lookup is required) releases adopted discovered-plugin ownership that
+// has not been registered into ps.closers yet: staging root removed and
+// artifact handles closed, exactly like the early reject() path.
+func TestProcessServices_DiscoveredStagingReleasedOnGeoIPFailure(t *testing.T) {
+	t.Parallel()
+	cfg, reg, disc := mustDiscoveredInstall(t)
+	staging := disc.StagingDir
+	cfg.Access.GeoIP = config.GeoIPConfig{
+		Enabled: true,
+		Order:   "deny_allow",
+		Deny:    config.GeoIPRuleConfig{Countries: []string{"US"}},
+		Database: config.GeoIPDBConfig{
+			Source:    config.GeoIPDatabaseSourceLocal,
+			LocalPath: filepath.Join(t.TempDir(), "missing.mmdb"),
+		},
+	}
+	ps, err := NewProcessServices(context.Background(), ProcessServicesInput{
+		Cfg:  cfg,
+		Log:  testkit.DiscardLogger(),
+		Opts: &BuildOptions{PluginRegistry: reg},
+		Tracing: ProcessTracing{
+			Shutdown: func(context.Context) error { return nil },
+		},
+		PluginHost:       disc.Host,
+		PluginArtifacts:  disc.Artifacts,
+		PluginStagingDir: staging,
+	})
+	if ps != nil {
+		_ = ps.Close()
+		t.Fatal("expected NewProcessServices failure with missing GeoIP database")
+	}
+	if err == nil {
+		t.Fatal("expected error from missing GeoIP database")
+	}
+	if _, err := os.Stat(staging); !os.IsNotExist(err) {
+		t.Fatalf("staging %q must be released on GeoIP setup failure: %v", staging, err)
+	}
+	for i, a := range disc.Artifacts {
+		if a.OpenFile() != nil {
+			t.Fatalf("artifact %d handle still open after GeoIP setup failure", i)
+		}
+	}
+}
+
 // TestInstallDiscoveredBackendExports_ReleaseRemovesStaging proves the
 // discoveredBackendInstall.release ownership closer (used by
 // ValidateDistribution's logger-failure path) closes artifacts before removing
@@ -218,4 +265,83 @@ func assertNoNewDirs(t *testing.T, before []string, prefix string) {
 			t.Errorf("leaked temp dir %q (prefix %q)", d, prefix)
 		}
 	}
+}
+
+var errPluginDisposeForTest = errors.New("plugin dispose sentinel")
+
+// failingPluginPoolForTest returns a real backendResourcePool whose single
+// owned entry fails physical cleanup with errPluginDisposeForTest, so
+// Pool.Close reports that sentinel.
+func failingPluginPoolForTest() *backendResourcePool {
+	pool := newBackendResourcePool()
+	entry := &backendResourceEntry{cleanup: func() error { return errPluginDisposeForTest }}
+	pool.owned[entry] = struct{}{}
+	return pool
+}
+
+// Claim: on the pre-registration failure windows (reject before ps exists,
+// and the GeoIP fail window before plugin ownership reaches ps.closers),
+// adopted plugin-ownership disposal failures are joined onto the returned
+// error, exactly as post-registration failures already are via
+// withDisposedClosers. (Source: NewProcessServices doc -- partial failures
+// dispose acquired resources in reverse order. Mutant: releasePluginOwnership
+// discards Pool.Close's error with `_ =`, and reject returns the primary
+// error unjoined, so the sentinel never reaches the caller.)
+func TestProcessServices_PluginDisposeFailureJoinedOnEarlyFailure(t *testing.T) {
+	t.Parallel()
+
+	geoIPInput := func(t *testing.T) ProcessServicesInput {
+		cfg, reg, disc := mustDiscoveredInstall(t)
+		cfg.Access.GeoIP = config.GeoIPConfig{
+			Enabled:  true,
+			Order:    "deny_allow",
+			Deny:     config.GeoIPRuleConfig{Countries: []string{"US"}},
+			Database: config.GeoIPDBConfig{Source: config.GeoIPDatabaseSourceLocal, LocalPath: filepath.Join(t.TempDir(), "missing.mmdb")},
+		}
+		return ProcessServicesInput{
+			Cfg:                cfg,
+			Log:                testkit.DiscardLogger(),
+			Opts:               &BuildOptions{PluginRegistry: reg},
+			Tracing:            ProcessTracing{Shutdown: func(context.Context) error { return nil }},
+			PluginResourcePool: failingPluginPoolForTest(),
+			PluginHost:         disc.Host,
+			PluginArtifacts:    disc.Artifacts,
+			PluginStagingDir:   disc.StagingDir,
+		}
+	}
+
+	t.Run("GeoIPFail", func(t *testing.T) {
+		t.Parallel()
+		ps, err := NewProcessServices(context.Background(), geoIPInput(t))
+		if ps != nil {
+			_ = ps.Close()
+			t.Fatal("expected NewProcessServices failure with missing GeoIP database")
+		}
+		if err == nil {
+			t.Fatal("expected GeoIP failure")
+		}
+		if !strings.Contains(strings.ToLower(err.Error()), "geoip") {
+			t.Fatalf("primary GeoIP error lost from %v", err)
+		}
+		if !errors.Is(err, errPluginDisposeForTest) {
+			t.Fatalf("plugin disposal failure dropped on GeoIP fail path: err = %v", err)
+		}
+	})
+
+	t.Run("RejectNilLogger", func(t *testing.T) {
+		t.Parallel()
+		in := geoIPInput(t)
+		in.Log = nil
+		ps, err := NewProcessServices(context.Background(), in)
+		if ps != nil {
+			_ = ps.Close()
+			t.Fatal("expected NewProcessServices rejection with nil logger")
+		}
+		if !strings.Contains(strings.ToLower(err.Error()), "nil logger") {
+			t.Fatalf("primary nil-logger error lost from %v", err)
+		}
+		if !errors.Is(err, errPluginDisposeForTest) {
+			t.Fatalf("plugin disposal failure dropped on reject path: err = %v", err)
+		}
+	})
 }
