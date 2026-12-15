@@ -2,7 +2,6 @@ package backendplugin
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -40,7 +39,7 @@ func (inv Invocation) validateDTO(pending invocationBlobIndex) error {
 	if len(inv.ProxyOwnedSessionID) > aipapi.MaxAuthoritativeSessionIDBytes || inv.ProxyOwnedSessionID != strings.TrimSpace(inv.ProxyOwnedSessionID) {
 		return fmt.Errorf("%w: proxy-owned session id is invalid", ErrInvalidInvocation)
 	}
-	if len(inv.Messages) == 0 && (!inv.ItemAuthority || len(inv.Items) <= 0) {
+	if len(inv.Items) == 0 {
 		return ErrInvalidInvocation
 	}
 	maxBytes := DefaultMaxRawJSONBytes
@@ -58,7 +57,7 @@ func (inv Invocation) validateDTO(pending invocationBlobIndex) error {
 			return err
 		}
 	}
-	for _, m := range slices.Concat(inv.Instructions, inv.Messages) {
+	for _, m := range inv.Instructions {
 		if m.Role == RoleUnspecified {
 			return ErrUnknownEnum
 		}

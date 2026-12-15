@@ -39,6 +39,7 @@ func TestSpecBundle_standardBundleIDInventory(t *testing.T) {
 		"custom-openresponses-compatible",
 		"custom-systemone-compatible",
 		"gemini",
+		"meta-ai",
 		"openai-legacy",
 		"openai-responses",
 	}

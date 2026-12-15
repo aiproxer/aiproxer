@@ -543,7 +543,7 @@ func TestPendingReal_actualResponsesHandlerConsumers(t *testing.T) {
 				verify()
 				assert.Equal(t, aipapi.OperationOpenAIResponses, decoded.Invocation.Operation)
 
-				require.Nil(t, decoded.Messages)
+				require.True(t, decoded.HasItemAuthority())
 				require.Len(t, decoded.Items, 1)
 				require.Equal(t, aipapi.ItemKindMessage, decoded.Items[0].Kind)
 				require.Equal(t, aipapi.RoleUser, decoded.Items[0].Role)

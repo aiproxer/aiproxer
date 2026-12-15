@@ -32,10 +32,7 @@ func TestRawResultPresence_ChatRecordedTextPolicy(t *testing.T) {
 			}}))
 			t.Cleanup(srv.Close)
 			be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
-			call := aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", Content: []byte("{}")}}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c", Content: []byte(tc.raw)}}},
-			}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "work", Arguments: string([]byte("{}"))}}, {Kind: aipapi.ItemKindToolResult, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "c", Output: string([]byte(tc.raw)), RawOutput: true}}}}
 			var inputs []aipapi.Call
 			inputs = append(inputs, call)
 			for _, spilled := range []bool{false, true} {
@@ -43,7 +40,7 @@ func TestRawResultPresence_ChatRecordedTextPolicy(t *testing.T) {
 				if spilled {
 					blob, err := aipapi.NewContentBlob(spilledText(tc.raw))
 					require.NoError(t, err)
-					source.Messages[1].Parts[0].Content, source.Messages[1].Parts[0].ContentBlob = nil, blob
+					source.Items[1].ToolResult.Output, source.Items[1].ToolResult.OutputBlob, source.Items[1].ToolResult.RawOutput = "", blob, true
 				}
 				ordered, err := aipapi.AdaptCallForCandidate(source, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
 				require.NoError(t, err)
@@ -52,8 +49,7 @@ func TestRawResultPresence_ChatRecordedTextPolicy(t *testing.T) {
 				inputs = append(inputs, restored)
 			}
 			explicit := aipapi.CloneCall(call)
-			explicit.Messages[1].Parts[0].Content = nil
-			explicit.Messages[1].Parts[0].Text = tc.text
+			explicit.Items[1].ToolResult.Output, explicit.Items[1].ToolResult.RawOutput = tc.text, false
 			inputs = append(inputs, explicit)
 			for _, input := range inputs {
 				before := aipapi.CloneCall(input)

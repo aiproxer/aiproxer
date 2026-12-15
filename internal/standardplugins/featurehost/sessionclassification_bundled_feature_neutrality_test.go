@@ -391,12 +391,12 @@ func bundledToolNames(call aipapi.Call) []string {
 
 func bundledUserText(call aipapi.Call) []string {
 	var out []string
-	for _, message := range call.Messages {
-		if message.Role != aipapi.RoleUser {
+	for _, item := range aipapi.NormalizedItems(call) {
+		if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser {
 			continue
 		}
-		for _, part := range message.Parts {
-			if part.Kind == aipapi.PartText {
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartText {
 				out = append(out, part.Text)
 			}
 		}
@@ -465,10 +465,7 @@ func serveBundledTurn(t *testing.T, rig *bundledRig, clientSessionID string) bun
 			ClientSessionID: clientSessionID,
 			ResumeToken:     resumeToken,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(bundledNeutralityPrompt)},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: bundledNeutralityPrompt}}}},
 		Invocation: aipapi.Invocation{
 			Operation:       aipapi.OperationOpenAIResponses,
 			ClientUserAgent: certificationPositiveUserAgent,

@@ -280,13 +280,28 @@ func sentinelCallCarries(call aipapi.Call, needle string) bool {
 // sentinelInstructionOverlay finds the system memory message after candidate
 // projection to this sentinel's legacy backend.
 func sentinelInstructionOverlay(call aipapi.Call, needle string) (aipapi.Message, bool) {
-	messages := append(append([]aipapi.Message{}, call.Instructions...), call.Messages...)
-	for _, message := range messages {
+	for _, message := range call.Instructions {
 		if message.Role != aipapi.RoleSystem {
 			continue
 		}
 		for _, part := range message.Parts {
 			if part.Kind == aipapi.PartText && strings.Contains(part.Text, needle) {
+				return message, true
+			}
+		}
+	}
+	for _, item := range aipapi.NormalizedItems(call) {
+		if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleSystem {
+			continue
+		}
+		message := aipapi.Message{Role: item.Role}
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartText {
+				message.Parts = append(message.Parts, aipapi.TextPart(part.Text))
+			}
+		}
+		for _, part := range message.Parts {
+			if strings.Contains(part.Text, needle) {
 				return message, true
 			}
 		}

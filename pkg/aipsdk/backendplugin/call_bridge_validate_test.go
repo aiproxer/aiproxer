@@ -19,10 +19,7 @@ func TestInvocationValidate_UsesCallFromInvocationMapper(t *testing.T) {
 			Presence: backendplugin.SemanticExtensionValue,
 			Data:     backendplugin.RawJSONFromBytes([]byte(`"carrier"`)),
 		}},
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}},
-		}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
 
 	validateErr := inv.Validate()
@@ -50,10 +47,7 @@ func TestInvocationValidate_MatchesCallFromInvocationSuccess(t *testing.T) {
 		RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m",
 		ProxyOwnedSessionID: "sess-1",
 		PromptCacheKey:      "cache-1",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}},
-		}},
+		Items:               []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
 	if err := inv.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
@@ -70,16 +64,11 @@ func TestInvocationValidate_MatchesCallFromInvocationSuccess(t *testing.T) {
 	}
 }
 
-func TestCallFromInvocation_ItemAuthorityClearsLegacyMessages(t *testing.T) {
+func TestCallFromInvocation_ItemAuthorityPreservesInstructionsAndItems(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("legacy")}},
-		}},
-		Instructions:  []backendplugin.Message{{Role: backendplugin.RoleSystem, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("  active directive\n")}}}},
-		ItemAuthority: true,
+		Instructions: []backendplugin.Message{{Role: backendplugin.RoleSystem, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("  active directive\n")}}}},
 		Items: []backendplugin.InvocationItem{{
 			Kind:   string(aipapi.ItemKindMessage),
 			ID:     "m1",
@@ -95,8 +84,8 @@ func TestCallFromInvocation_ItemAuthorityClearsLegacyMessages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CallFromInvocation: %v", err)
 	}
-	if len(call.Messages) != 0 {
-		t.Fatalf("legacy messages leaked onto item-authority call: %#v", call.Messages)
+	if !call.HasItemAuthority() {
+		t.Fatalf("item authority missing on item-authority call: %#v", call)
 	}
 	if len(call.Instructions) != 1 || call.Instructions[0].Role != aipapi.RoleSystem || call.Instructions[0].Parts[0].Text != "  active directive\n" {
 		t.Fatalf("instruction envelope dropped: %#v", call.Instructions)

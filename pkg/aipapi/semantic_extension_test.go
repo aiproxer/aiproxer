@@ -12,7 +12,7 @@ func TestSemanticExtension_PreservesPresenceAndCloneOwnership(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{
 			{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage(`"cache-1"`)},
 			{Namespace: "aip", Type: "nullable_hint", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionNull},
@@ -34,7 +34,7 @@ func TestSemanticExtension_PreservesPresenceAndCloneOwnership(t *testing.T) {
 func TestSemanticExtension_ExactRequirementsAndAdmission(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}},
+		Items:              []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage(`"cache-1"`)}},
 	}
 	required := aipapi.DeriveProtocolRequirements(call)
@@ -45,7 +45,7 @@ func TestSemanticExtension_ExactRequirementsAndAdmission(t *testing.T) {
 		t.Fatal("expected unsupported semantic carrier identity to fail admission")
 	}
 	if result := aipapi.MatchRequirements(required, aipapi.ProtocolRequirements{
-		Capabilities:   []aipapi.Capability{aipapi.CapabilityOpaqueExtensions},
+		Capabilities:   []aipapi.Capability{aipapi.CapabilityOpaqueExtensions, aipapi.CapabilityOrderedItems},
 		ExtensionTypes: required.ExtensionTypes,
 	}, aipapi.ReasoningReplaySupport{}); result.Kind != aipapi.NegotiationLossless {
 		t.Fatalf("expected exact identity admission to remain lossless: %+v", result)
@@ -54,7 +54,7 @@ func TestSemanticExtension_ExactRequirementsAndAdmission(t *testing.T) {
 
 func TestSemanticExtension_RejectsOversizeAndInvalidPresence(t *testing.T) {
 	t.Parallel()
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}}}
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	for name, ext := range map[string]aipapi.SemanticExtension{
 		"missing identity": {Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage(`true`)},
 		"invalid json":     {Namespace: "aip", Type: "x", Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage("{")},
@@ -73,7 +73,7 @@ func TestSemanticExtension_RejectsOversizeAndInvalidPresence(t *testing.T) {
 
 func TestSemanticExtension_RejectsUnboundedIdentityDuplicateAndEnvelope(t *testing.T) {
 	t.Parallel()
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}}}
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	for name, ext := range map[string]aipapi.SemanticExtension{
 		"closed direction": {Namespace: "aip", Type: "x", Implementor: "proxy", Direction: "other", Presence: aipapi.SemanticExtensionNull},
 		"envelope":         {Namespace: "aip", Type: "x", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage(`{"request":{"messages":[]}}`)},

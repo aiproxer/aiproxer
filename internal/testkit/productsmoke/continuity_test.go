@@ -121,7 +121,7 @@ func testToolRoundTrip(t *testing.T) {
 		DefaultRoute: smokeModel,
 	})
 
-	turnOneWire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, continuityTurnOneBody())
+	turnOneWire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, continuityTurnOneBody())
 	turnOneFailures := failureContext{sut: h, provider: provider, wire: turnOneWire}
 	if err := checkOpenAIStream(turnOneWire, turnOneScript, h.evidence.redact); err != nil {
 		failf(t, turnOneFailures, "tool_round_trip turn 1: the client did not observe the scripted tool call: %v", err)
@@ -138,7 +138,7 @@ func testToolRoundTrip(t *testing.T) {
 	// client sends is the witness under test.
 	provider.SetScript(toolRoundTripContinuationScript())
 	turnTwoScript := toolRoundTripContinuationScript()
-	turnTwoWire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, continuityTurnTwoBody())
+	turnTwoWire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, continuityTurnTwoBody())
 	turnTwoFailures := failureContext{sut: h, provider: provider, wire: turnTwoWire}
 	if err := checkOpenAIStream(turnTwoWire, turnTwoScript, h.evidence.redact); err != nil {
 		failf(t, turnTwoFailures, "tool_round_trip turn 2: %v", err)

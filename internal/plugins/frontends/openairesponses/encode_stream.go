@@ -168,21 +168,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 			}
 			return err
 		}
-		id, err := reasoningIDFromCanon(canon)
+		id, summaries, addedItem, doneObj, err := parseExactReasoningCanon(canon)
 		if err != nil {
 			return err
-		}
-		summaries, err := summaryTextsFromCanon(canon)
-		if err != nil {
-			return err
-		}
-		addedItem, err := exactReasoningAddedShell(canon)
-		if err != nil {
-			return err
-		}
-		var doneObj map[string]any
-		if err := jsoncodec.Unmarshal(canon, &doneObj); err != nil {
-			return fmt.Errorf("openairesponses: invalid reasoning item")
 		}
 		idx := nextOutIdx
 		nextOutIdx++

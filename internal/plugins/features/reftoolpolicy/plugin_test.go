@@ -20,9 +20,10 @@ func TestToolCatalogFilter_dropsBlocked(t *testing.T) {
 		BlockPrefixes: nil,
 	})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "x"}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
 		}},
 		Tools: []aipapi.ToolDef{
 			{Name: "ok"},

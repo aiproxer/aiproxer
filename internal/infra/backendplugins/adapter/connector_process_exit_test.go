@@ -67,7 +67,7 @@ func TestManagedStream_ExternalConnectorCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = conn.Close() })
-			neg := backendplugin.Negotiation{EnabledFeatures: []string{backendplugin.FeatureAccountingEvidence}}
+			neg := backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureAccountingEvidence, backendplugin.FeatureOrderedItems}}
 			sess := host.NewSessionForTesting(backendpluginv1.NewBackendPluginClient(conn), conn, "instance", neg)
 			var invalidations atomic.Int32
 			stream := openPanicTestStream(ctx, t, sess, Options{

@@ -17,7 +17,7 @@ import (
 func TestWriteNonStreamJSON_textFromStream(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	call.Extensions = map[string]json.RawMessage{
 		"gemini.model": json.RawMessage(`"gemini-2.0-flash"`),
@@ -58,7 +58,7 @@ func TestWriteNonStreamJSON_textFromStream(t *testing.T) {
 func TestWriteNonStreamJSON_usageFromCollect(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	call.Extensions = map[string]json.RawMessage{
 		"gemini.model": json.RawMessage(`"gemini-2.0-flash"`),
@@ -96,7 +96,7 @@ func TestWriteNonStreamJSON_usageFromCollect(t *testing.T) {
 func TestWriteNonStreamJSONUsesClientVisibleScopedUsage(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	call.Extensions = map[string]json.RawMessage{
 		"gemini.model": json.RawMessage(`"gemini-2.0-flash"`),
@@ -136,7 +136,7 @@ func TestWriteNonStreamJSONUsesClientVisibleScopedUsage(t *testing.T) {
 func TestWriteStreamSSE_dataLine(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -163,7 +163,7 @@ func TestWriteStreamSSE_dataLine(t *testing.T) {
 func TestWriteStreamSSE_incrementalTextDeltas(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -226,7 +226,7 @@ func TestWriteStreamSSE_incrementalTextDeltas(t *testing.T) {
 func TestWriteStreamSSEUsesClientVisibleScopedUsage(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -255,7 +255,7 @@ func TestWriteStreamSSEUsesClientVisibleScopedUsage(t *testing.T) {
 func TestWriteStreamSSE_functionCallChunk(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -313,7 +313,7 @@ func TestWriteStreamSSE_functionCallChunk(t *testing.T) {
 func TestWriteNonStreamJSON_functionCallOutput(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	call.Extensions = map[string]json.RawMessage{
 		"gemini.model": json.RawMessage(`"gemini-2.0-flash"`),
@@ -361,7 +361,7 @@ func TestWriteNonStreamJSON_functionCallOutput(t *testing.T) {
 func TestWriteStreamSSE_thoughtPart(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -416,7 +416,7 @@ func TestWriteStreamSSE_thoughtPart(t *testing.T) {
 func TestWriteStreamSSE_reasoningSignatureDeltaNoOp(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -442,7 +442,7 @@ func TestWriteStreamSSE_reasoningSignatureDeltaNoOp(t *testing.T) {
 func TestWriteStreamSSE_usageDetails_defaultOmitsAipExtensions(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -487,7 +487,7 @@ func TestWriteStreamSSE_usageDetails_defaultOmitsAipExtensions(t *testing.T) {
 func TestWriteStreamSSE_usageDetails_exposesAipExtensionsWhenConfigured(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -531,7 +531,7 @@ func TestWriteStreamSSE_usageDetails_exposesAipExtensionsWhenConfigured(t *testi
 func TestWriteNonStreamJSON_usageDetails_defaultOmitsAipExtensions(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	call.Extensions = map[string]json.RawMessage{
 		"gemini.model": json.RawMessage(`"gemini-2.0-flash"`),
@@ -567,7 +567,7 @@ func TestWriteNonStreamJSON_usageDetails_defaultOmitsAipExtensions(t *testing.T)
 func TestWriteNonStreamJSON_usageDetails_exposesAipExtensionsWhenConfigured(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	call.Extensions = map[string]json.RawMessage{
 		"gemini.model": json.RawMessage(`"gemini-2.0-flash"`),

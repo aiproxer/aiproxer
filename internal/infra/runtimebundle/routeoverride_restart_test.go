@@ -14,6 +14,9 @@ import (
 )
 
 func TestProcessServices_sqliteReopenRetainsActiveAndClearedOverride(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "cont-ov-restart.db")
 	cfg := routeOverrideBaseConfig()

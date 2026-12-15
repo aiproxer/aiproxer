@@ -1,0 +1,21 @@
+{
+  "id": "openai-chat-error-envelope",
+  "doc": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create \u2014 error responses carry error.message, error.type and error.code; https://platform.openai.com/docs/guides/error-codes \u2014 429 rate_limit_exceeded",
+  "frontend": "openai-legacy",
+  "backend_kind": "custom-openai-legacy-compatible",
+  "backend_base_suffix": "/v1",
+  "client_path": "/v1/chat/completions",
+  "client_body": {
+    "model": "__ROUTE__",
+    "stream": false,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hello in a few words."
+      }
+    ]
+  },
+  "upstream_status": 429,
+  "upstream_content_type": "application/json",
+  "upstream_body": "{\"error\":{\"message\":\"Rate limit reached\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\",\"param\":null}}"
+}

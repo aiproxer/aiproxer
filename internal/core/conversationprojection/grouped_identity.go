@@ -43,7 +43,7 @@ func originalMessageGroupAtEnd(items []aipapi.Item, end int) ([]aipapi.Item, boo
 		return nil, false
 	}
 	group := items[end+1-envelope.Count : end+1]
-	if len(aipapi.AuthorityOccurrences(aipapi.Call{Items: group})) != len(group) {
+	if !aipapi.AuthorityOccurrencesValid(group) {
 		return nil, false
 	}
 	return group, true

@@ -294,6 +294,9 @@ func (r *prefixReuseRequest) route(ctx context.Context) (routing.Primary, modelv
 	if hasID && (id.RegistryGeneration != reg.Generation() || id.CatalogGeneration != cat.Generation()) {
 		return routing.Primary{}, id, "", "", false
 	}
+	if _, err := routing.DefaultRouteFallback(ctx); err != nil {
+		return routing.Primary{}, id, "", "", false
+	}
 	var resolver routing.NativeModelResolver
 	if rr, ok := routing.NativeModelResolverFromContext(ctx); ok {
 		// Only the immutable existing registry view is understood here. Unknown

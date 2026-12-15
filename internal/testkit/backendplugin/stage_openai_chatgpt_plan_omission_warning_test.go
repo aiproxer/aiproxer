@@ -84,6 +84,9 @@ func decodePlanOmissionRequest(t *testing.T) *openairesponses.DecodedCreate {
 //     warning with no client cache id, declaration text or extension detail;
 //   - stream completion and usage survive unchanged.
 func TestHostIntegration_OpenAIChatGPTPlanOmissionWarningIsOperatorVisibleOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	logs := withOperatorLogger(t)
 	reference := newPlanHostReference(t)
 	backend := buildPlanHostBackend(t, reference, stagePlanHostStore(t), "plan-omission-warning", nil)
@@ -155,6 +158,9 @@ func TestHostIntegration_OpenAIChatGPTPlanOmissionWarningIsOperatorVisibleOnce(t
 // proves the negative side of the paired contract: no served request means no
 // operator warning. It covers a strict refusal and a request with no omission.
 func TestHostIntegration_OpenAIChatGPTPlanNoOmissionOrStrictEmitsNoOperatorWarning(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Run("strict refusal", func(t *testing.T) {
 		logs := withOperatorLogger(t)
 		reference := newPlanHostReference(t)
@@ -202,7 +208,7 @@ func TestHostIntegration_OpenAIChatGPTPlanNoOmissionOrStrictEmitsNoOperatorWarni
 				Operation:    aipapi.OperationOpenAIResponses,
 				DeliveryMode: aipapi.DeliveryModeNonStreaming,
 			},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello plan")}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello plan"}}}},
 		}
 		stream, err := openPlanConnector(ctx, t, backend, call, planPromptCacheCandidate("plan-omission-none"))
 		if err != nil {

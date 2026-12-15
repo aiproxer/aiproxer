@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/secretguard/engine"
@@ -60,6 +61,13 @@ func (out *scanOutcome) mergeFindingsAt(findings []sdk.Finding, location string)
 
 type exactOccurrenceMatcher = sdk.PositionalMatcher
 
+// fusedExactTextMatcher is the engine adapter's single-pass string scan;
+// generic positional matchers fall back to the two-pass ScanString +
+// positional collection below, keeping the Matcher contract authoritative.
+type fusedExactTextMatcher interface {
+	ScanOccurrencesAndFindings(input string) ([]engine.Occurrence, []sdk.Finding)
+}
+
 // collectExactPrivateFindings retains exact spans only inside the feature
 // boundary. The matcher receives the admitted fragment bytes and returns safe
 // reference metadata; it has no catalog retrieval surface.
@@ -109,6 +117,79 @@ func collectExactPrivateFindingsForRedact(m sdk.Matcher, fragment LogicalFragmen
 	return exactPrivateFindingsAt(fragment, findings, private)
 }
 
+// scanEngineTextFragment merges findings from the engine's fused string
+// scan of one text fragment into out and collects their private occurrences.
+func scanEngineTextFragment(m fusedExactTextMatcher, fragment LogicalFragment, out *scanOutcome) {
+	text := fragment.textValue()
+	occurrences, findings := m.ScanOccurrencesAndFindings(text)
+	if len(findings) == 0 {
+		return
+	}
+	for i := range findings {
+		findings[i].Location = fragment.Location
+	}
+	out.mergeFindingsAt(findings, fragment.Location)
+	builder := exactStringSpanBuilder{text: text, singleLine: strings.IndexByte(text, '\n') < 0}
+	privateAll := make([]betterLeaksOccurrence, 0, len(occurrences))
+	for _, occurrence := range occurrences {
+		if private, ok := builder.privateOccurrence(occurrence.Start, occurrence.End, occurrence.SecretRefName, fragment.privateID); ok {
+			privateAll = append(privateAll, private)
+		}
+	}
+	if len(findings) == 1 {
+		finding := findings[0]
+		out.exactPrivateFindings = append(out.exactPrivateFindings, exactPrivateFinding{
+			finding:          finding,
+			occurrences:      privateAll,
+			occurrencesOwned: true,
+			uncoveredCount:   max(finding.OccurrenceCount-len(privateAll), 0),
+		})
+		return
+	}
+	out.exactPrivateFindings = append(out.exactPrivateFindings, exactPrivateFindingsAt(fragment, findings, privateAll)...)
+}
+
+type exactStringSpanBuilder struct {
+	text       string
+	singleLine bool
+	raw        []byte
+	index      *betterLeaksLocationIndex
+}
+
+func (b *exactStringSpanBuilder) privateOccurrence(start, end int, ref, fieldID string) (betterLeaksOccurrence, bool) {
+	if start < 0 || end <= start || end > len(b.text) {
+		return betterLeaksOccurrence{}, false
+	}
+	var span betterLeaksSpan
+	if b.singleLine {
+		span = betterLeaksSpan{StartLine: 1, EndLine: 1, StartColumn: start + 1, EndColumn: end}
+	} else {
+		if b.raw == nil {
+			b.raw = []byte(b.text)
+		}
+		if b.index == nil {
+			b.index = newBetterLeaksLocationIndex(b.raw)
+		}
+		var err error
+		span, err = spanForByteRangeWithLocationIndex(b.raw, b.index, start, end)
+		if err != nil {
+			return betterLeaksOccurrence{}, false
+		}
+	}
+	return betterLeaksOccurrence{
+		value:          append([]byte(nil), b.text[start:end]...),
+		valueOwned:     true,
+		span:           span,
+		start:          start,
+		end:            end,
+		offsetsValid:   true,
+		fieldID:        fieldID,
+		ruleID:         ref,
+		role:           betterLeaksOccurrencePrimary,
+		representation: betterLeaksOccurrenceLiteral,
+	}, true
+}
+
 func exactPrivateFindingsAt(fragment LogicalFragment, findings []sdk.Finding, private []betterLeaksOccurrence) []exactPrivateFinding {
 	result := make([]exactPrivateFinding, 0, len(findings))
 	for _, finding := range findings {
@@ -123,7 +204,7 @@ func exactPrivateFindingsAt(fragment LogicalFragment, findings []sdk.Finding, pr
 			}
 		}
 		uncovered := max(finding.OccurrenceCount-len(matched), 0)
-		result = append(result, exactPrivateFinding{finding: finding, occurrences: matched, uncoveredCount: uncovered})
+		result = append(result, exactPrivateFinding{finding: finding, occurrences: matched, occurrencesOwned: true, uncoveredCount: uncovered})
 	}
 	return result
 }
@@ -142,6 +223,7 @@ func collectExactRawOccurrences(m exactOccurrenceMatcher, raw []byte, fieldID st
 		}
 		private = append(private, betterLeaksOccurrence{
 			value:          bytes.Clone(raw[occurrence.Start:occurrence.End]),
+			valueOwned:     true,
 			span:           span,
 			start:          occurrence.Start,
 			end:            occurrence.End,
@@ -198,7 +280,10 @@ func scanCall(ctx context.Context, call *aipapi.Call, m sdk.Matcher, mode scanMo
 	out.ScanLimitHit = budget.limitHit
 	var detectorErr error
 	if generation != nil && generation.betterLeaksEnabled {
-		discovery, err := scanDiscoveredBlobs(ctx, generation, fragments)
+		// Only the proxy-issued authoritative session id may key the fragment
+		// memo; client hints never scope shared detector state.
+		scope := strings.TrimSpace(call.Session.AuthoritativeSessionID)
+		discovery, err := generation.scanFragments(ctx, scope, fragments)
 		out.discoveryFindings = discovery.Findings
 		out.discoveryFacts = generation.DetectorFacts()
 		if err != nil {
@@ -274,49 +359,6 @@ func hasDiscoveryAt(findings []betterLeaksFinding, location string) bool {
 		}
 	}
 	return false
-}
-
-func scanDiscoveredBlobs(ctx context.Context, generation *GenerationServices, fragments []LogicalFragment) (betterLeaksScanResult, error) {
-	spilled := false
-	for _, fragment := range fragments {
-		spilled = spilled || fragment.blob != nil
-	}
-	if !spilled {
-		return generation.scanFragments(ctx, fragments)
-	}
-	scanner := generation.betterLeaks
-	if scanner == nil {
-		return betterLeaksScanResult{}, nil
-	}
-	var result betterLeaksScanResult
-	for _, fragment := range fragments {
-		if err := ctx.Err(); err != nil {
-			return result, newBetterLeaksScanError(err)
-		}
-		if fragment.blob == nil {
-			source := betterLeaksLogicalFragmentSource{text: fragment.Text, raw: fragment.Raw}
-			if err := scanner.scanSourceWithFieldID(ctx, source, fragment.Location, fragment.privateID, &result); err != nil {
-				return result, err
-			}
-			continue
-		}
-		err := blobread.WithText(fragment.blob, MaxScanMaxBytes, func(text string, raw []byte) error {
-			if fragment.mirror != nil {
-				if err := validateJSONMirror(raw, fragment.mirror); err != nil {
-					return err
-				}
-			}
-			source := betterLeaksLogicalFragmentSource{text: text, raw: raw}
-			// Scan joins all scanner workers even when cancellation or a finding cap
-			// ends iteration, so no worker can outlive the mapped input.
-			return scanner.scanSourceWithFieldID(ctx, source, fragment.Location, fragment.privateID, &result)
-		})
-		if err != nil {
-			return result, err
-		}
-	}
-	sortBetterLeaksFindings(result.Findings)
-	return result, nil
 }
 
 // validateBetterLeaksRedactionEligibility is the fail-closed gate before any
@@ -406,17 +448,30 @@ func scanLogicalFragment(ctx context.Context, fragment LogicalFragment, m sdk.Ma
 			findings []sdk.Finding
 			err      error
 		)
-		if fragment.Kind == FragmentJSON {
-			findings, err = scanJSONPayload(ctx, activeMatcher, fragment.rawBytes())
-		} else {
-			findings, err = activeMatcher.ScanString(ctx, fragment.textValue())
+		fused := false
+		if hybrid && fragment.Kind != FragmentJSON {
+			// Only the engine matcher may fuse: its fused scan replicates
+			// ScanString from the same hits, so no Matcher contract (error
+			// or uncovered finding) is bypassed. Generic positional
+			// matchers fall through to ScanString + collection below.
+			if fusedMatcher, ok := activeMatcher.(fusedExactTextMatcher); ok {
+				scanEngineTextFragment(fusedMatcher, fragment, out)
+				fused = true
+			}
 		}
-		if err != nil {
-			return err
-		}
-		out.mergeFindingsAt(findings, fragment.Location)
-		if hybrid {
-			out.exactPrivateFindings = append(out.exactPrivateFindings, collectExactPrivateFindings(m, fragment, findings)...)
+		if !fused {
+			if fragment.Kind == FragmentJSON {
+				findings, err = scanJSONPayload(ctx, activeMatcher, fragment.rawBytes())
+			} else {
+				findings, err = activeMatcher.ScanString(ctx, fragment.textValue())
+			}
+			if err != nil {
+				return err
+			}
+			out.mergeFindingsAt(findings, fragment.Location)
+			if hybrid {
+				out.exactPrivateFindings = append(out.exactPrivateFindings, collectExactPrivateFindings(m, fragment, findings)...)
+			}
 		}
 	case modeRedact:
 		var (

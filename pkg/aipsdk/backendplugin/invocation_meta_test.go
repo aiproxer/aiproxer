@@ -2,7 +2,6 @@ package backendplugin_test
 
 import (
 	"encoding/json"
-	"errors"
 	"net/url"
 	"testing"
 
@@ -26,9 +25,7 @@ func TestApplyRestoreCallWireMetadata_roundTrip(t *testing.T) {
 	}
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
 	if err := backendplugin.ApplyCallWireMetadata(&inv, call, map[string]string{"provider": "sambanova"}); err != nil {
 		t.Fatal(err)
@@ -44,9 +41,7 @@ func TestApplyRestoreCallWireMetadata_roundTrip(t *testing.T) {
 	}
 	out, err := backendplugin.CallFromInvocation(backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg",
-		CanonicalModelID: "m", Messages: []backendplugin.Message{{
-			Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: new("hi")}},
-		}},
+		CanonicalModelID: "m", Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("hi")}}}},
 		SafeMetadata:        inv.SafeMetadata,
 		ProxyOwnedSessionID: "",
 	})
@@ -76,9 +71,7 @@ func TestCallFromInvocation_IgnoresClientSafeMetadataSessionSpoof(t *testing.T) 
 	t.Parallel()
 	call, err := backendplugin.CallFromInvocation(backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
+		Items:        []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 		SafeMetadata: map[string]string{"aip.authoritative_session_id": "client-spoof"},
 	})
 	if err != nil {
@@ -95,9 +88,7 @@ func TestInvocationProtoRoundTrip_PreservesTypedProxySessionOnly(t *testing.T) {
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
 		ProxyOwnedSessionID: "proxy-session",
 		SafeMetadata:        map[string]string{"aip.authoritative_session_id": "client-spoof"},
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
+		Items:               []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
 	wire, err := backendplugin.InvocationToProto(inv)
 	if err != nil {
@@ -128,9 +119,7 @@ func TestCallFromInvocation_TypedProxySessionWinsOverMetadataConflict(t *testing
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
 		ProxyOwnedSessionID: "proxy-session",
 		SafeMetadata:        map[string]string{"aip.authoritative_session_id": "client-conflict"},
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
+		Items:               []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -140,35 +129,12 @@ func TestCallFromInvocation_TypedProxySessionWinsOverMetadataConflict(t *testing
 	}
 }
 
-func TestApplyCallWireMetadata_OldNegotiationOmitsTypedSessionWithoutDroppingCall(t *testing.T) {
-	t.Parallel()
-	call := aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "proxy-session"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
-	}
-	inv := backendplugin.Invocation{
-		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
-	}
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorExactOpenResponsesFields}
-	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, neg); !errors.Is(err, backendplugin.ErrProxyOwnedSessionUnsupported) {
-		t.Fatalf("old negotiation err=%v, want proxy-owned session rejection", err)
-	}
-	if inv.SafeMetadata != nil && inv.SafeMetadata["aip.authoritative_session_id"] != "" {
-		t.Fatal("session authority fell back to spoofable metadata")
-	}
-}
-
 func TestApplyCallWireMetadata_NewNegotiationCarriesTypedSession(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "proxy-session"}}
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
 	neg := backendplugin.Negotiation{
 		Compatible:      true,
@@ -190,34 +156,19 @@ func TestApplyCallWireMetadata_NewNegotiationCarriesTypedSession(t *testing.T) {
 	}
 }
 
-func TestApplyCallWireMetadata_NonAuthoritativeCallRemainsBackwardCompatible(t *testing.T) {
-	t.Parallel()
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
-	inv := backendplugin.Invocation{}
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorExactOpenResponsesFields}
-	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, neg); err != nil {
-		t.Fatal(err)
-	}
-	if inv.ProxyOwnedSessionID != "" {
-		t.Fatalf("unexpected session authority=%q", inv.ProxyOwnedSessionID)
-	}
-}
-
 func TestContinuityMarkerSurvivesInvocationExtensionRoundTrip(t *testing.T) {
 	t.Parallel()
 	const markerKey = "aip.internal.openai_codex.reasoning_continuity.v1"
 	const markerValue = `{"eligible":true,"dialect":"openai.responses.reasoning_item.v1"}`
 	call := aipapi.Call{
 		Extensions: map[string]json.RawMessage{markerKey: json.RawMessage(markerValue)},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorProxyOwnedSessionID, EnabledFeatures: []string{backendplugin.FeatureProxyOwnedSessionID}}
+	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorProxyOwnedSessionID, EnabledFeatures: []string{backendplugin.FeatureProxyOwnedSessionID, backendplugin.FeatureOrderedItems}}
 	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, neg); err != nil {
 		t.Fatal(err)
 	}

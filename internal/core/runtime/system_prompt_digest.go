@@ -80,10 +80,10 @@ func (l orderedInstructionLeaves) leaf(key SeamDigestKey, index int) ([32]byte, 
 // user-role thinker memo). They are excluded from placement accounting exactly
 // as the same-turn comparison excludes them, so an unrelated conversational
 // insertion is not mistaken for an instruction move. Positions must describe
-// this final call: an authority adaptation can change the trajectory shape, so
-// the producer resolves them with [conversationprojection.AdaptedInjectedPositions]
-// in the same pass as the adaptation verifier, never by reusing pre-adaptation
-// indexes. Exclusion is positional, never by semantic identity, so a client
+// this final call, so the producer resolves them with
+// [conversationprojection.VerifyOrderedProjectionWithPositions] on the ordered
+// call in the same pass as projection verification, never by reusing
+// pre-verification indexes. Exclusion is positional, never by semantic identity, so a client
 // message that happens to share an overlay's text keeps its place. Client-authored
 // and system/developer content still occupies a position, so a genuine
 // instruction relocation between anchors changes the identity, while appending
@@ -341,18 +341,6 @@ func volatileEmissionIndices(positions []conversationprojection.InjectedPosition
 		return nil, false
 	}
 	return out, true
-}
-
-// adaptedVolatileEmissionIndices resolves volatile emission positions from
-// projection evidence. Production uses the positions returned by
-// VerifyAdaptationPreservesProjectionWithPositions in the same pass; this
-// wrapper exists for focused tests and callers without verification evidence.
-func adaptedVolatileEmissionIndices(final, projected aipapi.Call, snapshot conversationprojection.Snapshot, provenance []conversationprojection.OverlayProvenance) (map[int]struct{}, bool) {
-	positions, err := conversationprojection.AdaptedInjectedPositions(projected, final, provenance)
-	if err != nil {
-		return nil, false
-	}
-	return volatileEmissionIndices(positions, snapshot)
 }
 
 // systemPromptLaunchSeqKey stamps the process-owned request launch ordinal on

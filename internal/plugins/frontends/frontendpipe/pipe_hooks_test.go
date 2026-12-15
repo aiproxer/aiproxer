@@ -106,9 +106,10 @@ type wrapStream struct {
 
 func validCall() *aipapi.Call {
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 }
@@ -150,7 +151,7 @@ func TestServeHTTP_AssignsUniqueFallbackCallIDAfterDecode(t *testing.T) {
 			spec := testSpec(exec, &hookWire{})
 			call := validCall()
 			call.ID = explicit
-			call.Messages[0].Parts[0].Text = "changed by after-decode"
+			call.Items[0].Content[0].Text = "changed by after-decode"
 			spec.AfterDecode = func(_ context.Context, decoded *frontendpipe.Decoded) error {
 				decoded.Call = call
 				return nil

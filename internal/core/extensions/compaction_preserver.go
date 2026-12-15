@@ -261,9 +261,6 @@ func cloneCanonicalCall(in aipapi.Call) aipapi.Call {
 	if in.Instructions != nil && out.Instructions == nil {
 		out.Instructions = make([]aipapi.Message, 0)
 	}
-	if in.Messages != nil && out.Messages == nil {
-		out.Messages = make([]aipapi.Message, 0)
-	}
 	if in.Items != nil && out.Items == nil {
 		out.Items = make([]aipapi.Item, 0)
 	}
@@ -282,11 +279,6 @@ func cloneCanonicalCall(in aipapi.Call) aipapi.Call {
 	for i := range in.Instructions {
 		if i < len(out.Instructions) {
 			preserveMessageShape(in.Instructions[i], &out.Instructions[i])
-		}
-	}
-	for i := range in.Messages {
-		if i < len(out.Messages) {
-			preserveMessageShape(in.Messages[i], &out.Messages[i])
 		}
 	}
 	for i := range in.Items {

@@ -465,10 +465,7 @@ func certificationCallWith(clientSessionID, resumeToken, userAgent, prompt, mode
 			ClientSessionID: clientSessionID,
 			ResumeToken:     resumeToken,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(prompt)},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: prompt}}}},
 		Invocation: aipapi.Invocation{
 			Operation:       aipapi.OperationOpenAIResponses,
 			ClientUserAgent: userAgent,

@@ -784,7 +784,7 @@ func TestPlaneParity_HookBus_ThreeHookFamiliesGeneratedEndToEnd(t *testing.T) {
 
 		ctx := context.Background()
 		call := &aipapi.Call{
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		}
 
 		// Submit hooks: sorted by Order asc, ID asc, regIdx asc
@@ -834,7 +834,7 @@ func TestPlaneParity_HookBus_ThreeHookFamiliesGeneratedEndToEnd(t *testing.T) {
 			SubmitHooks: aipfeature.Get(gen.Frozen, aipfeature.PlaneSubmitHooks),
 		})
 		call := &aipapi.Call{
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("test")}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "test"}}}},
 		}
 		err = bus.RunSubmit(context.Background(), call, &sdkhooks.SubmitMeta{Annotations: map[string]string{}})
 		require.NoError(t, err)

@@ -18,6 +18,9 @@ func UnmarshalValidated(data []byte, v any) error {
 	return stdjson.Unmarshal(data, v)
 }
 
+// Eligible always reports false: the stdlib control backend has no fast path.
+func Eligible(v any) bool { return false }
+
 // Marshal returns the JSON encoding of v.
 func Marshal(v any) ([]byte, error) {
 	return stdjson.Marshal(v)

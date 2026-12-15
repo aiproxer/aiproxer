@@ -23,6 +23,21 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 || d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", d.ProtocolMajor, d.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", d.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
+	}
 	f := d.Factories[0]
 	if f.Kind != service.FactoryKind || f.RoutePrefixes[0] != service.FactoryKind || f.SupportsFinalizeBilling {
 		t.Fatalf("%+v", f)
@@ -68,7 +83,7 @@ func TestParity_AttributionHeadersAndExtraBody(t *testing.T) {
 	cl := service.NewCompatClient(cfg, srv.Client(), "sk")
 	provider, _ := json.Marshal(map[string]any{"order": []string{"a"}, "allow_fallbacks": false})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Extensions: map[string]json.RawMessage{
 			"openrouter.provider":   provider,
 			"openai.extra_body.foo": json.RawMessage(`"bar"`),
@@ -127,7 +142,7 @@ func TestOpenRouterAttribution_defaultProxyOverridesCapturedClient(t *testing.T)
 	}
 	cl := service.NewCompatClient(cfg, srv.Client(), "sk")
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Extensions: map[string]json.RawMessage{
 			"openrouter.http_referer": json.RawMessage(`"https://client.example/should-not-win"`),
 			"openrouter.title":        json.RawMessage(`"ClientShouldNotWin"`),
@@ -173,7 +188,7 @@ func TestParity_ResponsesPathAndUsage(t *testing.T) {
 	}
 	cl := service.NewCompatClient(cfg, srv.Client(), "sk")
 	call := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}
 	es, err := cl.Open(context.Background(), call, "auto", openaicompat.FlavorResponses)
@@ -226,7 +241,7 @@ func TestParity_InventoryAndProviderError(t *testing.T) {
 	cfg, _ := service.ParseConfigYAML([]byte("base_url: " + bad.URL + "/v1\n"))
 	cl := service.NewCompatClient(cfg, bad.Client(), "sk")
 	_, err = cl.Open(context.Background(), aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}, "m", openaicompat.FlavorChat)
 	he, ok := err.(*openaicompat.HTTPError)
@@ -293,7 +308,7 @@ func TestParity_ToolCallStreamFinish(t *testing.T) {
 	}
 	cl := service.NewCompatClient(cfg, srv.Client(), "sk")
 	call := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}
 	es, err := cl.Open(context.Background(), call, "auto", openaicompat.FlavorChat)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
@@ -11,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/infra/tracing"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -27,6 +29,33 @@ type observabilityRuntime struct {
 // ingress self-defense adaptive state is the second process-owned scrape source,
 // exactly like the PostgreSQL pool registry: the entry-count gauge reads it live
 // on every scrape, so no self-defense request path pays for it.
+// newProcessDecodeLimiter builds the process-owned decode limiter exactly
+// once; every generation borrows this instance. Its limits are
+// restart-required, so queue waiters survive reloads instead of stranding
+// on a retired per-generation limiter (#3126). When a metrics bundle
+// exists, the limiter's counters feed the decode-admission series.
+func newProcessDecodeLimiter(cfg *config.Config, logger *slog.Logger, bundle *metrics.Bundle, decodeBytes int64) *decodeqos.Limiter {
+	limiter := decodeqos.New(cfg.Server.EffectiveMaxConcurrentDecodes(), decodeBytes,
+		decodeqos.WithQueue(cfg.Server.EffectiveMaxDecodeWaiters(), cfg.Server.EffectiveMaxDecodeWait()),
+		decodeqos.WithLogger(logger))
+	if limiter != nil && bundle != nil && bundle.DecodeAdmission != nil {
+		bundle.DecodeAdmission.SetStatsSource(func() metrics.DecodeAdmissionStats {
+			s := limiter.Stats()
+			return metrics.DecodeAdmissionStats{
+				Inflight:           s.Inflight,
+				Waiters:            s.Waiters,
+				QueuedAcquires:     s.QueuedAcquires,
+				QueueFullRejects:   s.QueueFullRejects,
+				WaitTimeoutRejects: s.WaitTimeoutRejects,
+				SaturatedRejects:   s.SaturatedRejects,
+				CanceledWaits:      s.CanceledWaits,
+				TotalWaitNanos:     s.TotalWaitNanos,
+			}
+		})
+	}
+	return limiter
+}
+
 func buildProcessMetricsBundle(cfg *config.Config, poolStats func() []sql.DBStats, selfDefense *ingressdefense.State) *metrics.Bundle {
 	if cfg == nil || !cfg.Observability.Metrics.Enabled {
 		return nil

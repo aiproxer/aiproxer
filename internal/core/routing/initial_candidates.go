@@ -123,9 +123,8 @@ func CandidateSetsEqual(a, b []AttemptCandidate) bool {
 
 // PrepareSelector compiles the selector, validates execution composition under the
 // active policy, and binds native model IDs if a resolver is configured.
-// It is the shared pure preparation logic for both canonical route planning
-// (Executor.buildRoutePlan) and wire assessment (ComposeInitialCandidates,
-// InitialRouteAssessmentGate) to eliminate any risk of routing drift (Requirements 7, 8, 19).
+// It is the shared pure preparation logic for canonical route planning
+// (Executor.buildRoutePlan) to eliminate any risk of routing drift (Requirements 7, 8, 19).
 func PrepareSelector(
 	raw string,
 	aliases *AliasResolver,
@@ -147,27 +146,4 @@ func PrepareSelector(
 		}
 	}
 	return sel, nil
-}
-
-// ComposeInitialCandidates runs the full canonical routing composition sequence:
-// 1. Selector compile (trim, alias resolution, parse, model-only defaulting, and unresolved-model-only rejection).
-// 2. Execution composition validation under the active generation policy.
-// 3. Request-bound native model binding (fail-closed on wrong-backend canonical).
-// 4. Initial candidate extraction in exact order and membership.
-//
-// It is pure and side-effect-free: no B-legs, no I/O, no live store mutation.
-func ComposeInitialCandidates(
-	raw string,
-	aliases *AliasResolver,
-	defaultBackend string,
-	classes BackendExecutionResolver,
-	policy config.ExecutionCompositionPolicy,
-	resolver NativeModelResolver,
-) ([]AttemptCandidate, *Selector, error) {
-	sel, err := PrepareSelector(raw, aliases, defaultBackend, classes, policy, resolver)
-	if err != nil {
-		return nil, nil, err
-	}
-	cands := InitialCandidates(sel)
-	return cands, sel, nil
 }

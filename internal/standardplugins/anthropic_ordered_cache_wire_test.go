@@ -449,14 +449,6 @@ func (h orderedWireMessageHook) HandleRequestParts(_ context.Context, call *aipa
 		}
 		return nil
 	}
-	for i, msg := range call.Messages {
-		for _, part := range msg.Parts {
-			if part.Kind == aipapi.PartText && part.Text == h.drop {
-				call.Messages = append(call.Messages[:i], call.Messages[i+1:]...)
-				return nil
-			}
-		}
-	}
 	return nil
 }
 

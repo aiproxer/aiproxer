@@ -106,9 +106,7 @@ func billableSum(c aipapi.Call, memo *BillableLeafMemo) ([32]byte, error) {
 	if err := writeMessages(&w, c.Instructions, leaves); err != nil {
 		return [32]byte{}, err
 	}
-	if err := writeMessages(&w, c.Messages, leaves); err != nil {
-		return [32]byte{}, err
-	}
+	w.writeCount(0)
 	if c.HasItemAuthority() || c.PreviousResponseID != "" {
 		w.writeByte(1)
 		var sum [32]byte
@@ -235,23 +233,12 @@ func hasContentBlob(c aipapi.Call) bool {
 	return found
 }
 
-// validateLegacyBlobs performs only the content-read validation that
-// writeMessages needs for a legacy call: the exact message/instruction blob
-// fields and their reader-bound proofs. The unused comparison digest is not
-// computed, and inline text, tools, and outer framing are never hashed.
-func validateLegacyBlobs(c aipapi.Call) error {
-	if err := validateMessageBlobs(c.Instructions); err != nil {
-		return err
-	}
-	return validateMessageBlobs(c.Messages)
-}
-
 // validateIngressContent performs the shape and read checks FreezeBillable
 // would perform for a call that has no comparison consumer. Ordered content
 // keeps its canonical grammar and blob reads without producing the outer
-// preimage or comparison digest. Inline legacy content needs no read.
+// preimage or comparison digest. Inline instruction content needs no read.
 func validateIngressContent(c aipapi.Call, ordered bool) error {
-	if err := validateLegacyBlobs(c); err != nil {
+	if err := validateMessageBlobs(c.Instructions); err != nil {
 		return err
 	}
 	if !ordered {

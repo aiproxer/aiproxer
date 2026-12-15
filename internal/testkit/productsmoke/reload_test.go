@@ -93,7 +93,7 @@ func startReloadSUT(t *testing.T, canary string, providerA *fakeProvider) *sut {
 // readReloadStatus reads and decodes the management status snapshot. A status
 // read that is not a 200 cannot witness the active generation.
 func readReloadStatus(ctx context.Context, h *sut) (reloadStatusDTO, *clientWire, error) {
-	wire := doRequest(ctx, http.MethodGet, h.ManagementURL()+configStatusPath, nil)
+	wire := h.doRequest(ctx, http.MethodGet, h.ManagementURL()+configStatusPath, nil)
 	if wire.Err != nil {
 		return reloadStatusDTO{}, wire, fmt.Errorf("status exchange failed: %w", wire.Err)
 	}
@@ -161,7 +161,7 @@ func testReloadValid(t *testing.T) {
 
 	// The pre-reload request must be served by provider A, so the post-reload
 	// provider change is an observed difference rather than a first-ever request.
-	preWire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
+	preWire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
 	if err := checkOpenAICollect(preWire, scriptA, h.evidence.redact); err != nil {
 		failf(t, failureContext{sut: h, provider: providerA, wire: preWire},
 			"reload_valid: the request before the reload: %v", err)
@@ -190,7 +190,7 @@ func testReloadValid(t *testing.T) {
 		failf(t, failures, "reload_valid: atomically replace the fixed configuration path: %v", err)
 	}
 
-	reloadWire := doJSON(t.Context(), h.ManagementURL()+configReloadPath, nil)
+	reloadWire := h.doJSON(t.Context(), h.ManagementURL()+configReloadPath, nil)
 	failures = failureContext{sut: h, provider: providerB, wire: reloadWire}
 	h.evidence.write("reload-valid-exchange.txt", reloadWire.render(h.evidence.redact))
 	writeReloadProviderLogs(h, providerA, providerB)
@@ -229,7 +229,7 @@ func testReloadValid(t *testing.T) {
 
 	// A new request must reach provider B and must not reach provider A again.
 	providerABefore := providerA.RequestCount()
-	postWire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
+	postWire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
 	failures = failureContext{sut: h, provider: providerB, wire: postWire}
 	writeReloadProviderLogs(h, providerA, providerB)
 	if err := checkOpenAICollect(postWire, scriptB, h.evidence.redact); err != nil {
@@ -283,7 +283,7 @@ func testReloadInvalid(t *testing.T) {
 
 	// A request before the rejected reload proves the last good configuration
 	// already serves from provider A.
-	preWire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
+	preWire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
 	if err := checkOpenAICollect(preWire, scriptA, h.evidence.redact); err != nil {
 		failf(t, failureContext{sut: h, provider: providerA, wire: preWire},
 			"reload_invalid: the request before the reload: %v", err)
@@ -310,7 +310,7 @@ func testReloadInvalid(t *testing.T) {
 		failf(t, failures, "reload_invalid: atomically replace the fixed configuration path: %v", err)
 	}
 
-	reloadWire := doJSON(t.Context(), h.ManagementURL()+configReloadPath, nil)
+	reloadWire := h.doJSON(t.Context(), h.ManagementURL()+configReloadPath, nil)
 	failures = failureContext{sut: h, provider: providerA, wire: reloadWire}
 	h.evidence.write("reload-invalid-exchange.txt", reloadWire.render(h.evidence.redact))
 	writeReloadProviderLogs(h, providerA, nil)
@@ -348,7 +348,7 @@ func testReloadInvalid(t *testing.T) {
 	}
 
 	// The last good configuration must keep serving from provider A.
-	postWire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
+	postWire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, reloadRequestBody())
 	failures = failureContext{sut: h, provider: providerA, wire: postWire}
 	writeReloadProviderLogs(h, providerA, nil)
 	if err := checkOpenAICollect(postWire, scriptA, h.evidence.redact); err != nil {

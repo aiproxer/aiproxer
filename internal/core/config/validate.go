@@ -216,6 +216,9 @@ func validateSecureSession(cfg *Config) error {
 		return err
 	}
 	audit := ss.AuditDurability
+	if err := normalizeEnum(&ss.StreamRecording, "secure_session.stream_recording", "boundary", "boundary", "per_delta"); err != nil {
+		return err
+	}
 	if audit == "durable" {
 		if store != "sqlite" && store != "postgres" {
 			return fmt.Errorf(
@@ -302,6 +305,9 @@ func validateServer(cfg *Config) error {
 	if s.MaxInflightDecodeBytes < 0 {
 		return fmt.Errorf("server.max_inflight_decode_bytes: must be >= 0")
 	}
+	if s.MaxDecodeWaiters != nil && *s.MaxDecodeWaiters < 0 {
+		return fmt.Errorf("server.max_decode_waiters: must be >= 0")
+	}
 	if s.MaxPendingWireEvents < 0 {
 		return fmt.Errorf("server.max_pending_wire_events: must be >= 0")
 	}
@@ -323,6 +329,7 @@ func validateServer(cfg *Config) error {
 		{"write_timeout", s.WriteTimeout},
 		{"idle_timeout", s.IdleTimeout},
 		{"shutdown_timeout", s.ShutdownTimeout},
+		{"max_decode_wait", s.MaxDecodeWait},
 		{"pre_request_keepalive.interval", s.PreRequestKeepalive.Interval},
 	} {
 		if err := parsePositiveDurationOptional("server."+chk.name, chk.val); err != nil {

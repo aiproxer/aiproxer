@@ -101,7 +101,7 @@ func TestBundledCreateMountsStayInlineUnlessSpillInjected(t *testing.T) {
 				}
 				call := executor.Calls[0]
 				if tc.name == "anthropic" || strings.HasPrefix(tc.name, "openai chat") {
-					if len(call.Messages) != 0 || len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || len(call.Items[0].Content) != 1 {
+					if !call.HasItemAuthority() || len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || len(call.Items[0].Content) != 1 {
 						t.Fatal("expected ordered content without a Messages mirror")
 					}
 				}
@@ -149,7 +149,7 @@ func TestAnthropicCreate_SpillsJoinedToolResultWithinDecodeBudget(t *testing.T) 
 		exec := &CapturingExecutor{}
 		exec.Script.Stream = func(ctx context.Context) aipapi.EventStream {
 			call := exec.Calls[0]
-			if len(call.Messages) != 0 || len(call.Items) != 2 || call.Items[0].Kind != aipapi.ItemKindToolCall || call.Items[1].Kind != aipapi.ItemKindToolResult || call.Items[1].ToolResult == nil {
+			if !call.HasItemAuthority() || len(call.Items) != 2 || call.Items[0].Kind != aipapi.ItemKindToolCall || call.Items[1].Kind != aipapi.ItemKindToolResult || call.Items[1].ToolResult == nil {
 				t.Fatal("expected ordered tool call and result without a Messages mirror")
 			}
 			result := call.Items[1].ToolResult

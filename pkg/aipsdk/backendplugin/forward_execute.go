@@ -132,11 +132,31 @@ func prepareExecuteStart(stream ExecuteStream, frame ClientFrame) (admittedExecu
 			return admittedExecuteStart{}, finishBlobTransfer(stream, err)
 		}
 	}
-	call, err := CallFromInvocation(*frame.Invocation)
+	neg := executeNegotiation(stream)
+	inv := *frame.Invocation
+	if err := checkRawOutputCarrierNegotiated(inv, neg); err != nil {
+		if streamed {
+			return admittedExecuteStart{}, finishBlobTransfer(stream, err)
+		}
+		return admittedExecuteStart{}, err
+	}
+	call, err := CallFromInvocation(inv)
 	if err != nil && streamed {
 		return admittedExecuteStart{}, finishBlobTransfer(stream, err)
 	}
 	return admittedExecuteStart{frame: frame, call: call}, err
+}
+
+// checkRawOutputCarrierNegotiated refuses raw tool-result output on the
+// plugin ingress unless raw_tool_result_v1 negotiated, before any
+// CallFromInvocation mapping or upstream I/O.
+func checkRawOutputCarrierNegotiated(inv Invocation, neg Negotiation) error {
+	for i := range inv.Items {
+		if tr := inv.Items[i].ToolResult; tr != nil && tr.RawOutput && !RawToolResultNegotiated(neg) {
+			return fmt.Errorf("%w: Items[%d].ToolResult: raw output requires negotiated %s carrier", ErrRawOutputCarrierUnsupported, i, FeatureRawToolResult)
+		}
+	}
+	return nil
 }
 
 func finishBlobTransfer(stream ExecuteStream, err error) error {

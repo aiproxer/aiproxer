@@ -133,8 +133,8 @@ func TestCandidateAdmission_ConnectorResolvesOncePerPhase(t *testing.T) {
 				if err == nil || opens.Load() != 0 {
 					t.Fatalf("post-hook tools must be rejected before open: error=%v opens=%d", err, opens.Load())
 				}
-			} else if err != nil || opens.Load() != 1 || openedAsItems.Load() {
-				t.Fatalf("expected one open using approved message authority: error=%v opens=%d itemAuthority=%v", err, opens.Load(), openedAsItems.Load())
+			} else if err != nil || opens.Load() != 1 || !openedAsItems.Load() {
+				t.Fatalf("expected one open using item authority: error=%v opens=%d itemAuthority=%v", err, opens.Load(), openedAsItems.Load())
 			}
 			if phase.Load() != 2 {
 				t.Fatalf("did not reach request hook (phase %d): %v", phase.Load(), err)

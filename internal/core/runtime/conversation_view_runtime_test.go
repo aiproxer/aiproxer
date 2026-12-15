@@ -96,7 +96,7 @@ func recordingCall(selector string, msgs []aipapi.Message) *aipapi.Call {
 	if len(msgs) == 0 {
 		msgs = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}
 	}
-	return &aipapi.Call{Route: aipapi.RouteIntent{Selector: selector}, Messages: msgs}
+	return &aipapi.Call{Route: aipapi.RouteIntent{Selector: selector}, Items: runtimeItemsFromMessages(msgs)}
 }
 
 func execDetachedCtx(ctx context.Context) context.Context {
@@ -303,13 +303,14 @@ func TestConversationView_TaggedContentFilteredDownstream(t *testing.T) {
 	if _, err := cv.TagNeverBackend(ctx, aLegID, []conversationview.TagRequest{{Identity: id, Reason: "test"}}); err != nil {
 		t.Fatal(err)
 	}
+	clientMsgs := []aipapi.Message{
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep-me")}},
+		msg,
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
+	}
 	call := aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep-me")}},
-			msg,
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
-		},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:   runtimeItemsFromMessages(clientMsgs),
 		Session: aipapi.SessionRef{ALegID: aLegID},
 	}
 	snap, _ := cv.Snapshot(ctx, aLegID)
@@ -321,7 +322,7 @@ func TestConversationView_TaggedContentFilteredDownstream(t *testing.T) {
 		t.Fatalf("filtered %d want 1", ev.FilteredCount)
 	}
 	found := false
-	for _, m := range call.Messages {
+	for _, m := range clientMsgs {
 		if mid, _ := conversationview.MessageIdentityOf(m); mid == id {
 			found = true
 		}
@@ -329,8 +330,8 @@ func TestConversationView_TaggedContentFilteredDownstream(t *testing.T) {
 	if !found {
 		t.Fatal("ingress lost tagged")
 	}
-	for _, m := range out.Messages {
-		if mid, _ := conversationview.MessageIdentityOf(m); mid == id {
+	for _, it := range out.Items {
+		if mid, err := conversationprojection.ItemIdentityOf(it); err == nil && mid == id {
 			t.Fatalf("downstream still contains tagged %v", id)
 		}
 	}
@@ -359,9 +360,9 @@ func TestConversationView_SteeringInjectedDownstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user hi")}}},
-		Session:  aipapi.SessionRef{ALegID: aLegID},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "user hi"}}}},
+		Session: aipapi.SessionRef{ALegID: aLegID},
 	}
 	snap, _ := cv.Snapshot(ctx, aLegID)
 	out, ev, err := conversationview.Project(call, snap)
@@ -371,8 +372,8 @@ func TestConversationView_SteeringInjectedDownstream(t *testing.T) {
 	if ev.InjectedCount != 1 {
 		t.Fatalf("injected %d want 1", ev.InjectedCount)
 	}
-	for _, m := range call.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == "hidden-steer" {
+	for _, it := range call.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "hidden-steer" {
 			t.Fatal("ingress contains steering")
 		}
 	}
@@ -382,8 +383,8 @@ func TestConversationView_SteeringInjectedDownstream(t *testing.T) {
 			found++
 		}
 	}
-	for _, m := range out.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == "hidden-steer" {
+	for _, it := range out.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "hidden-steer" {
 			found++
 		}
 	}
@@ -444,13 +445,14 @@ func TestConversationView_TaggedViaPrepareRequest_MemoryStore(t *testing.T) {
 	counting := &countingReader{base: &staticReader{snap: staticSnap}}
 	ex.ConversationViewReader = counting
 	ex.ConversationViewTagger = testCVTagger(cv)
+	clientMsgs2 := []aipapi.Message{
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep-me")}},
+		taggedMsg,
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
+	}
 	call2 := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep-me")}},
-			taggedMsg,
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
-		},
+		Items: runtimeItemsFromMessages(clientMsgs2),
 	}
 	ctx2 := execDetachedCtx(context.Background())
 	pr2, _, cleanup2, err := ex.prepareRequest(ctx2, call2)
@@ -459,7 +461,7 @@ func TestConversationView_TaggedViaPrepareRequest_MemoryStore(t *testing.T) {
 	}
 	defer cleanup2()
 	foundIngress := false
-	for _, m := range pr2.identity.ingressCall.Messages {
+	for _, m := range clientMsgs2 {
 		if mid, _ := conversationview.MessageIdentityOf(m); mid == id {
 			foundIngress = true
 		}
@@ -467,8 +469,8 @@ func TestConversationView_TaggedViaPrepareRequest_MemoryStore(t *testing.T) {
 	if !foundIngress {
 		t.Fatalf("ingress lost tagged content")
 	}
-	for _, m := range pr2.call.Messages {
-		if mid, _ := conversationview.MessageIdentityOf(m); mid == id {
+	for _, it := range pr2.call.Items {
+		if mid, err := conversationprojection.ItemIdentityOf(it); err == nil && mid == id {
 			t.Fatalf("downstream still contains tagged")
 		}
 	}
@@ -483,10 +485,10 @@ func TestConversationView_SteeringViaPrepareRequest_MemoryStore(t *testing.T) {
 	t.Parallel()
 	memStore, _ := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
 	cv := conversationview.NewReferenceStore()
-	var transformSeen []aipapi.Message
+	var transformSeen []aipapi.Item
 	var transformInstr []aipapi.Message
 	transformHook := requestTransformCapture{fn: func(call *aipapi.Call) {
-		transformSeen = append([]aipapi.Message(nil), call.Messages...)
+		transformSeen = append([]aipapi.Item(nil), call.Items...)
 		transformInstr = append([]aipapi.Message(nil), call.Instructions...)
 	}}
 	snapOpts := extensions.SnapshotOptions{
@@ -523,8 +525,8 @@ func TestConversationView_SteeringViaPrepareRequest_MemoryStore(t *testing.T) {
 	ex.ConversationViewReader = counting
 	ex.ConversationViewTagger = testCVTagger(cv)
 	call2 := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "user hi"}}}},
 	}
 	ctx2 := execDetachedCtx(context.Background())
 	pr2, _, cleanup2, err := ex.prepareRequest(ctx2, call2)
@@ -532,8 +534,8 @@ func TestConversationView_SteeringViaPrepareRequest_MemoryStore(t *testing.T) {
 		t.Fatalf("prepare: %v", err)
 	}
 	defer cleanup2()
-	for _, m := range pr2.identity.ingressCall.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == "hidden-steer-prepare" {
+	for _, it := range pr2.identity.ingressCall.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "hidden-steer-prepare" {
 			t.Fatalf("ingress contains hidden steering")
 		}
 	}
@@ -548,8 +550,8 @@ func TestConversationView_SteeringViaPrepareRequest_MemoryStore(t *testing.T) {
 			found++
 		}
 	}
-	for _, m := range pr2.call.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == "hidden-steer-prepare" {
+	for _, it := range pr2.call.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "hidden-steer-prepare" {
 			found++
 		}
 	}
@@ -605,9 +607,9 @@ func TestConversationView_SecureSeamOrder(t *testing.T) {
 	})
 	ex.ConversationViewReader = counting
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ClientSessionID: "secure-seam-client"},
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{ClientSessionID: "secure-seam-client"},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	ctx := withTestPrincipal(context.Background(), "user-secure")
 	_, _, cleanup, _ := ex.prepareRequest(ctx, call)
@@ -814,7 +816,7 @@ func TestConversationView_SummaryBounded(t *testing.T) {
 		t.Fatalf("PutSteering: %v", err)
 	}
 	snap, _ := cv.Snapshot(context.Background(), rec.ALegID)
-	call := aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}}}}
+	call := aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "keep"}}}}}
 	_, ev, _ := conversationview.Project(call, snap)
 	sum := newConversationProjectionSummary(snap, ev)
 	raw, _ := json.Marshal(sum)
@@ -898,7 +900,7 @@ func TestConversationView_ProjectionFailureFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := aipapi.Call{
-		Route: libReRouteIntent(), Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Route: libReRouteIntent(), Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Session: aipapi.SessionRef{ALegID: aLegID},
 	}
 	snap, _ := cv.Snapshot(ctx, aLegID)
@@ -958,7 +960,7 @@ func TestConversationView_BoundedEvidenceAndProvenanceSeparation(t *testing.T) {
 		t.Fatalf("PutSteering: %v", err)
 	}
 	snap, _ := cv.Snapshot(ctx, aLegID)
-	call := aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	_, ev, _ := conversationview.Project(call, snap)
 	raw, _ := json.Marshal(ev)
 	s := string(raw)
@@ -985,8 +987,8 @@ func TestConversationView_EmptyStateAliasSafe(t *testing.T) {
 	ex.Now = func() time.Time { return time.Unix(4000, 0) }
 	ctx := execDetachedCtx(context.Background())
 	call := aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("orig")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "orig"}}}},
 	}
 	pr, _, cleanup, err := ex.prepareRequest(ctx, &call)
 	if err != nil {
@@ -999,8 +1001,8 @@ func TestConversationView_EmptyStateAliasSafe(t *testing.T) {
 	if pr.identity.ingressCall == pr.call {
 		t.Fatal("alias: ingress and working share pointer")
 	}
-	pr.call.Messages[0].Parts[0].Text = "mutated"
-	if pr.identity.ingressCall.Messages[0].Parts[0].Text == "mutated" {
+	pr.call.Items[0].Content[0].Text = "mutated"
+	if pr.identity.ingressCall.Items[0].Content[0].Text == "mutated" {
 		t.Fatal("ingress mutated via alias")
 	}
 }

@@ -81,6 +81,21 @@ func DefaultRoute(selector string) ResolvedRoute {
 
 type routeOriginKey struct{}
 
+// AliasesForRouteOrigin returns the alias resolver a request-route selector
+// compile may apply when the request's route origin is recorded in ctx. A
+// named-model route was already expanded (or bound exactly in the registry)
+// at ingress, so compiling it with the aliases again would apply a second rule
+// and could rewrite it to a route nobody selected: the resolver is withheld.
+// Every other origin still compiles its raw selector once, here. Callers
+// compiling an operator-configured target rather than a request route must
+// pass their alias resolver directly, independent of ctx.
+func AliasesForRouteOrigin(ctx context.Context, aliases *AliasResolver) *AliasResolver {
+	if RouteOriginFromContext(ctx) == RouteOriginNamedModel {
+		return nil
+	}
+	return aliases
+}
+
 // WithRouteOrigin records why the request's route was chosen.
 func WithRouteOrigin(ctx context.Context, origin RouteOrigin) context.Context {
 	if ctx == nil {

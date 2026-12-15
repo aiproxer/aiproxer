@@ -33,7 +33,7 @@ func testCanaryCredential(t *testing.T) {
 			Models:  []modelWiring{{Canonical: smokeCanonical, Native: smokeNative}},
 		}},
 	})
-	wire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, smokeRequestBody(true))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, smokeRequestBody(true))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkOpenAIStream(wire, smokeScript(), h.evidence.redact); err != nil {
 		failf(t, failures, "canary credential: %v", err)
@@ -50,7 +50,10 @@ func testCanaryCredential(t *testing.T) {
 	if got := request.Header.Get("Authorization"); got != "Bearer "+canary {
 		failf(t, failures, "the provider Authorization header did not carry the canary (value withheld)")
 	}
-	if err := wire.canaryAbsenceError(canary); err != nil {
+	// The evidence summary below asserts canary absence in the client body
+	// and headers, so prove it here; the cleanup-time proof over recorded
+	// wires remains the backstop for every journey.
+	if err := h.canaryAbsenceErrors(false); err != nil {
 		failf(t, failures, "canary credential: %v", err)
 	}
 	configBytes, err := os.ReadFile(h.configPath)

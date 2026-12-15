@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
+	"sync/atomic"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -20,6 +23,12 @@ func PumpSSE(ctx context.Context, w http.ResponseWriter, es aipapi.EventStream, 
 // PumpSSEWithFailure reports receive and encoding failures through the wire
 // adapter before returning the original error for operator diagnostics. It never
 // emits a second terminal for a Close failure after successful completion.
+//
+// When ctx carries a composition-owned [stream.TimerWheel], the pump takes
+// the goroutine-free path: it reads es directly on this handler goroutine
+// and a wheel worker writes keepalive comments under the same write mutex
+// that guards handle, so concurrent writes can never interleave bytes.
+// Without a wheel it keeps the legacy Keepalive-wrapped path.
 func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.EventStream, eofWithoutDone error, handle func(aipapi.Event) (done bool, err error), failure func(error) error) (err error) {
 	completed := false
 	terminalStatus := ""
@@ -42,17 +51,28 @@ func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.Ev
 			err = errors.Join(err, failure(err))
 		}
 	}()
-	ka, err := stream.WrapRecoveryKeepaliveInterval(es, stream.KeepaliveIntervalFromContext(ctx))
-	if err != nil {
-		return err
+	if es == nil {
+		return aipapi.ErrNilEventStream
 	}
-	es = ObserveIngressAcceptance(ctx, ka)
-	owned = es
+	wheel := stream.TimerWheelFromContext(ctx)
+	if wheel != nil {
+		owned = &onceCloseStream{EventStream: ObserveIngressAcceptance(ctx, es)}
+	} else {
+		ka, kerr := stream.WrapRecoveryKeepaliveInterval(es, stream.KeepaliveIntervalFromContext(ctx))
+		if kerr != nil {
+			return kerr
+		}
+		owned = ObserveIngressAcceptance(ctx, ka)
+	}
 
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		return fmt.Errorf("stream: ResponseWriter is not a Flusher")
 	}
+	if wheel != nil {
+		return pumpSSEDirect(ctx, w, fl, wheel, owned, eofWithoutDone, handle, &delivered{completed: &completed, terminalStatus: &terminalStatus, terminalSuccess: &terminalSuccess})
+	}
+	es = owned
 
 	for {
 		var ev aipapi.Event
@@ -85,4 +105,126 @@ func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.Ev
 			return err
 		}
 	}
+}
+
+type delivered struct {
+	completed       *bool
+	terminalStatus  *string
+	terminalSuccess *bool
+}
+
+// onceCloseStream makes the underlying Close run exactly once while every
+// caller observes the same result. The direct pump closes the stream from
+// the context-abort watcher and from its deferred cleanup.
+type onceCloseStream struct {
+	aipapi.EventStream
+	once sync.Once
+	err  error
+}
+
+func (s *onceCloseStream) Close() error {
+	s.once.Do(func() { s.err = s.EventStream.Close() })
+	return s.err
+}
+
+// pumpSSEDirect is the goroutine-free pump used when a timer wheel is
+// attached to ctx. This goroutine blocks in Recv; cancellation reaches a
+// ctx-ignoring inner Recv through the single AfterFunc close (Close is the
+// documented unblock for body reads), and the caller's ctx error wins over
+// whatever the aborted read returns. A failed keepalive write closes the
+// owned stream the same way, so a dead peer terminates the pump instead of
+// retrying every tick while Recv stays blocked. Activity is stamped (Touch)
+// under writeMu only after a write completes — after handle or the
+// inner-warning comment — so a slow handle cannot be followed by an
+// immediate keepalive and none can slip between a terminal handle and
+// Release. The wheel slot is released before return and Release waits out
+// any in-flight keepalive write, so nothing writes after the terminal event
+// or after deferred stream Close.
+func pumpSSEDirect(ctx context.Context, w http.ResponseWriter, fl http.Flusher, wheel *stream.TimerWheel, owned aipapi.EventStream, eofWithoutDone error, handle func(aipapi.Event) (done bool, err error), out *delivered) error {
+	if ctx == nil {
+		return aipapi.ErrNilContext
+	}
+	var writeMu sync.Mutex
+	// NewSlot registers the slot with the wheel before returning it, so a
+	// callback dispatched in that window cannot yet see the assignment.
+	// The callback loads the slot through this atomic cell and tolerates nil
+	// (dropped dispatch; the slot stays due and retries next tick).
+	var slotRef atomic.Pointer[stream.WheelSlot]
+	slot := wheel.NewSlot(stream.KeepaliveIntervalFromContext(ctx), func() {
+		s := slotRef.Load()
+		if s == nil || ctx.Err() != nil || !writeMu.TryLock() {
+			return
+		}
+		defer writeMu.Unlock()
+		if !s.Due() {
+			return
+		}
+		if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+			_ = owned.Close()
+			return
+		}
+		fl.Flush()
+		s.Touch()
+	})
+	slotRef.Store(slot)
+	defer slot.Release()
+	stopAbort := context.AfterFunc(ctx, func() { _ = owned.Close() })
+	defer stopAbort()
+
+	for {
+		ev, err := pumpRecv(ctx, owned)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, io.EOF) {
+				if eofWithoutDone != nil {
+					return eofWithoutDone
+				}
+				return fmt.Errorf("stream: ended without terminal event")
+			}
+			return err
+		}
+		if ev.Kind == aipapi.EventWarning && ev.WarningCode == stream.KeepaliveEventCode {
+			writeMu.Lock()
+			_, werr := io.WriteString(w, ": keepalive\n\n")
+			if werr == nil {
+				fl.Flush()
+				slot.Touch()
+			}
+			writeMu.Unlock()
+			if werr != nil {
+				return werr
+			}
+			continue
+		}
+		if ev.Kind == aipapi.EventError {
+			return aipapi.NewStreamError(ev.ErrorCode, ev.ErrorMessage)
+		}
+		writeMu.Lock()
+		done, herr := handle(ev)
+		if herr == nil {
+			slot.Touch()
+		}
+		*out.completed = done && herr == nil
+		*out.terminalSuccess = *out.completed && ev.Kind == aipapi.EventResponseFinished
+		*out.terminalStatus = ev.ResponseStatus
+		writeMu.Unlock()
+		if done || herr != nil {
+			return herr
+		}
+	}
+}
+
+// pumpRecv contains a panic from the inner Recv on this goroutine with the
+// same safety boundary the legacy reader goroutine used, surfacing it as
+// the returned error instead of crashing the handler.
+func pumpRecv(ctx context.Context, s aipapi.EventStream) (ev aipapi.Event, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			ev = aipapi.Event{}
+			err = safety.Capture(safety.BoundaryWorker, "frontendpipe_pump_recv", r)
+		}
+	}()
+	return s.Recv(ctx)
 }

@@ -1,6 +1,7 @@
 package runtimebundle_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,9 +28,10 @@ import (
 // alias rule rewrite the route, sending the request to a backend the operator
 // was never told about.
 //
-// A client model with no route prefix falls back to the default route, so the
-// upstream that serves the request and the model it receives show the route
-// the executor actually ran.
+// A client model with no route prefix and no registry or alias match falls
+// back to the default route, so the upstream that serves the request and the
+// model it receives show the route the executor actually ran, and the
+// fallback is reported exactly once as the explicit degradation it is.
 func TestDefaultRoute_ExecutorRunsTheAdvertisedRoute(t *testing.T) {
 	t.Parallel()
 
@@ -92,8 +94,8 @@ continuity:
   in_memory: true
   store: memory
 logging:
-  level: error
-  format: text
+  level: warn
+  format: json
 diagnostics:
   enabled: false
 plugins:
@@ -121,10 +123,11 @@ plugins:
 		t.Fatalf("WriteFile: %v", err)
 	}
 
+	logs := &syncLogBuffer{}
 	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
 		ConfigPath:      cfgPath,
 		Mandatory:       aipsdk.StandardDistributionRequirements(),
-		LogWriter:       io.Discard,
+		LogWriter:       logs,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 	})
 	if err != nil {
@@ -171,6 +174,13 @@ plugins:
 	if strings.Contains(*body, "model-x") {
 		t.Fatalf("upstream body = %s: the executor ran a route the operator was not told about", *body)
 	}
+
+	// The bare model matched neither the registry nor an alias: serving it on
+	// the default route is the explicit degradation, reported exactly once
+	// with the requested and effective models.
+	if got := countDefaultRouteFallbackReports(logs.String(), "plain-model", "good-b", "wire-backend"); got != 1 {
+		t.Fatalf("fallback reports = %d, want exactly 1; logs:\n%s", got, logs.String())
+	}
 }
 
 // TestDefaultRoute_DiscoveredInventoryIsTheAdvertisedRoute proves a deployment
@@ -179,7 +189,9 @@ plugins:
 // The route the operator read model advertises is the default model the
 // instance published in its runtime inventory, and the executor runs that
 // route for a client that omits a route prefix. The model id stays the one the
-// backend serves: the registry binds the canonical id to the native one.
+// backend serves: the registry binds the canonical id to the native one. The
+// bare client model matches no registry entry or alias, so the fallback is
+// reported exactly once as the explicit degradation it is.
 func TestDefaultRoute_DiscoveredInventoryIsTheAdvertisedRoute(t *testing.T) {
 	t.Parallel()
 
@@ -218,8 +230,8 @@ continuity:
   in_memory: true
   store: memory
 logging:
-  level: error
-  format: text
+  level: warn
+  format: json
 diagnostics:
   enabled: false
 plugins:
@@ -241,10 +253,11 @@ plugins:
 		t.Fatalf("WriteFile: %v", err)
 	}
 
+	logs := &syncLogBuffer{}
 	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
 		ConfigPath:      cfgPath,
 		Mandatory:       aipsdk.StandardDistributionRequirements(),
-		LogWriter:       io.Discard,
+		LogWriter:       logs,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 	})
 	if err != nil {
@@ -291,6 +304,10 @@ plugins:
 	if !strings.Contains(*body, `"model":"good-a"`) {
 		t.Fatalf("upstream body = %s want the discovered model", *body)
 	}
+
+	if got := countDefaultRouteFallbackReports(logs.String(), "plain-model", "good-a", "wire-backend"); got != 1 {
+		t.Fatalf("fallback reports = %d, want exactly 1; logs:\n%s", got, logs.String())
+	}
 }
 
 // TestDefaultRoute_InventoryRefreshKeepsTheDefaultModelBinding proves a
@@ -303,7 +320,8 @@ plugins:
 // the proxy would send the canonical id as the wire model: an id the backend
 // never published. The generation keeps the mapping it was compiled with, so
 // the backend receives the model id it published and reports an unavailable
-// model itself.
+// model itself. The bare client model matches no registry entry or alias, so
+// the fallback is reported exactly once as the explicit degradation it is.
 func TestDefaultRoute_InventoryRefreshKeepsTheDefaultModelBinding(t *testing.T) {
 	t.Parallel()
 
@@ -344,8 +362,8 @@ continuity:
   in_memory: true
   store: memory
 logging:
-  level: error
-  format: text
+  level: warn
+  format: json
 diagnostics:
   enabled: false
 plugins:
@@ -367,10 +385,11 @@ plugins:
 		t.Fatalf("WriteFile: %v", err)
 	}
 
+	logs := &syncLogBuffer{}
 	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
 		ConfigPath:      cfgPath,
 		Mandatory:       aipsdk.StandardDistributionRequirements(),
-		LogWriter:       io.Discard,
+		LogWriter:       logs,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 	})
 	if err != nil {
@@ -408,6 +427,10 @@ plugins:
 	}
 	if strings.Contains(*body, "wire-backend/good-a") {
 		t.Fatalf("upstream body = %s: the canonical id must not be sent as the wire model", *body)
+	}
+
+	if got := countDefaultRouteFallbackReports(logs.String(), "plain-model", "good-a", "wire-backend"); got != 1 {
+		t.Fatalf("fallback reports = %d, want exactly 1; logs:\n%s", got, logs.String())
 	}
 }
 
@@ -529,7 +552,11 @@ plugins:
 //
 // The expansion is operator-authored, so the proxy runs it: each leaf is a
 // model the default route can address, and each keeps the mapping the
-// generation was compiled with.
+// generation was compiled with. This end-to-end test serves the first leaf;
+// the construction of a frozen binding for every known leaf is pinned by
+// TestFrozenDefaultRouteBindings_coversEveryLeaf. The bare client model
+// matches no registry entry or alias, so the fallback is reported exactly
+// once — for the leaf that served it — as the explicit degradation it is.
 func TestDefaultRoute_CompositeAliasKeepsEveryLeafBinding(t *testing.T) {
 	t.Parallel()
 
@@ -573,8 +600,8 @@ continuity:
   in_memory: true
   store: memory
 logging:
-  level: error
-  format: text
+  level: warn
+  format: json
 diagnostics:
   enabled: false
 plugins:
@@ -596,10 +623,11 @@ plugins:
 		t.Fatalf("WriteFile: %v", err)
 	}
 
+	logs := &syncLogBuffer{}
 	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
 		ConfigPath:      cfgPath,
 		Mandatory:       aipsdk.StandardDistributionRequirements(),
-		LogWriter:       io.Discard,
+		LogWriter:       logs,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 	})
 	if err != nil {
@@ -634,4 +662,30 @@ plugins:
 	if !strings.Contains(*body, `"model":"good-a"`) {
 		t.Fatalf("upstream body = %s want the model id the backend published", *body)
 	}
+
+	if got := countDefaultRouteFallbackReports(logs.String(), "plain-model", "good-a", "wire-backend"); got != 1 {
+		t.Fatalf("fallback reports = %d, want exactly 1; logs:\n%s", got, logs.String())
+	}
+}
+
+// countDefaultRouteFallbackReports counts unknown-model degradation reports
+// in JSON log lines. Decoding each record keeps the assertion on the
+// reported fields, not on their emission order or adjacency.
+func countDefaultRouteFallbackReports(logs, requested, effective, backend string) int {
+	count := 0
+	for line := range strings.Lines(logs) {
+		var rec struct {
+			RequestedModel string `json:"requested_model"`
+			EffectiveModel string `json:"effective_model"`
+			Backend        string `json:"backend"`
+			Reason         string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		if rec.RequestedModel == requested && rec.EffectiveModel == effective && rec.Backend == backend && rec.Reason == "unknown" {
+			count++
+		}
+	}
+	return count
 }

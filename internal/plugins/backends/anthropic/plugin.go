@@ -45,6 +45,10 @@ type Config struct {
 	CacheEnrollment CacheEnrollmentMode
 	// CacheTTL is valid only for automatic enrollment and must be 5m or 1h.
 	CacheTTL string
+	// CacheMaxTargets and CacheMaxTotalBytes bound retained renewal targets
+	// in the cache controller; non-positive selects controller defaults.
+	CacheMaxTargets    int
+	CacheMaxTotalBytes int
 }
 
 const (
@@ -87,6 +91,8 @@ func New(cfg Config) execbackend.Backend {
 		SupportsResponsesStoreOptOut:          !cfg.CompatibleModeAuth,
 		CacheEnrollment:                       string(cfg.CacheEnrollment),
 		CacheTTL:                              cfg.CacheTTL,
+		CacheMaxTargets:                       cfg.CacheMaxTargets,
+		CacheMaxTotalBytes:                    cfg.CacheMaxTotalBytes,
 		SupportsClientAutomaticCacheControl:   supportsClientAutomaticCacheControl(cfg),
 		SupportsClientOrderedCacheBreakpoints: supportsClientOrderedCacheBreakpoints(cfg),
 		ModelInventory: modeldiscover.AnthropicModelsProvider{

@@ -32,7 +32,7 @@ func TestAnthropicSpilledOrderedCacheMatchesInline(t *testing.T) {
 			p := c.Instructions[0].Parts[0]
 			return p.Text, p.TextBlob
 		}},
-		{"message", fmt.Sprintf(`{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"text","text":%q,"cache_control":{"type":"ephemeral"}}]}]}`, text), strings.TrimSuffix(text, "\n"), func(c *aipapi.Call) (string, *aipapi.ContentBlob) {
+		{"message", fmt.Sprintf(`{"model":"m","max_tokens":16,"messages":[{"role":"user","content":[{"type":"text","text":%q,"cache_control":{"type":"ephemeral"}}]}]}`, text), text, func(c *aipapi.Call) (string, *aipapi.ContentBlob) {
 			p := c.Items[0].Content[0]
 			return p.Text, p.TextBlob
 		}},
@@ -57,11 +57,11 @@ func TestAnthropicSpilledOrderedCacheMatchesInline(t *testing.T) {
 				exec := &CapturingExecutor{}
 				exec.Script.Stream = func(ctx context.Context) aipapi.EventStream {
 					call := exec.Calls[0]
-					if len(call.Messages) != 0 || len(call.Items) != 1 || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Kind != aipapi.ContentPartText {
+					if !call.HasItemAuthority() || len(call.Items) != 1 || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Kind != aipapi.ContentPartText {
 						t.Fatal("expected ordered user text without a Messages mirror")
 					}
 					inline, blob := tc.field(call)
-					if (blob != nil) != withSpill || (withSpill && inline != "") || (!withSpill && inline != strings.TrimSuffix(text, "\n")) {
+					if (blob != nil) != withSpill || (withSpill && inline != "") || (!withSpill && inline != text) {
 						t.Errorf("unexpected text representation, spill=%v", withSpill)
 					}
 					if err := aipapi.ValidateOrderedCacheBreakpoints(*call); err != nil {

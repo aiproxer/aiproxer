@@ -2,6 +2,8 @@ package openairesponses
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
@@ -9,6 +11,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
+	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
@@ -38,6 +41,22 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 		}
 	}
 	return ""
+}
+
+// responseInclude forwards the frontend-captured client include list
+// (openrouter.include) so the upstream returns requested extras such
+// as reasoning.encrypted_content (#2886). Values pass through verbatim
+// for compatible endpoints; malformed carriers fail closed.
+func responseInclude(ext map[string]jsoncodec.RawMessage) ([]responses.ResponseIncludable, error) {
+	values, err := openrouterwire.IncludeValues(ext)
+	if err != nil {
+		return nil, fmt.Errorf("openairesponses: invalid include")
+	}
+	var out []responses.ResponseIncludable
+	for _, v := range values {
+		out = append(out, responses.ResponseIncludable(v))
+	}
+	return out, nil
 }
 
 func paramsForEndpoint(call *aipapi.Call, cand routing.AttemptCandidate, official bool) (responses.ResponseNewParams, error) {
@@ -95,12 +114,21 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (responses.
 	if pck != "" {
 		p.PromptCacheKey = openai.String(pck)
 	}
+	include, err := responseInclude(call.Extensions)
+	if err != nil {
+		return responses.ResponseNewParams{}, err
+	}
+	p.Include = include
 
-	if inst := aipapi.JoinInstructionText(call.Instructions); inst != "" {
+	view, err := legacyViewForCall(*call, model)
+	if err != nil {
+		return responses.ResponseNewParams{}, err
+	}
+	if inst := aipapi.JoinInstructionText(view.Instructions); inst != "" {
 		p.Instructions = openai.String(inst)
 	}
 
-	items, err := buildInputItems(call)
+	items, err := buildInputItems(view.Messages)
 	if err != nil {
 		return responses.ResponseNewParams{}, fmt.Errorf("openairesponses: build input items: %w", err)
 	}
@@ -142,9 +170,67 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (responses.
 	return p, nil
 }
 
-func buildInputItems(call *aipapi.Call) ([]responses.ResponseInputItemUnionParam, error) {
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// build. The call is normalized to item authority on a local copy, then
+// goes through checked projection with this adapter's model caps and
+// Responses reasoning replay dialect, so unrepresentable items are
+// rejected before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call, model string) (aipapi.LegacyProjectionResult, error) {
+	caps := maps.Clone(openaicaps.ForHostedModel(model))
+	delete(caps, aipapi.CapabilityOrderedItems)
+	// Bridging already ran for the openresponses dialect; keep the projection
+	// target strict so an unbridged part fails projection instead of slipping
+	// through to a later, less explicit failure.
+	replay := aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1}}
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, replay)
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openairesponses: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openairesponses: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	bridged, err := openairesponsesitem.BridgeOpenResponsesReasoningCall(normalized)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("openairesponses: project ordered call: %w", err)
+	}
+	isPromptCacheKeyCarrier := func(ext aipapi.SemanticExtension) bool {
+		return ext.Namespace == "aip" && ext.Type == "prompt_cache_key" && ext.Implementor == "proxy" && ext.Direction == aipapi.SemanticExtensionDirectionRequest
+	}
+	// DeleteFunc writes through the slice backing, which the caller may
+	// share (copy-on-write projection, lazy bridge clone): clone first so
+	// the removal cannot mutate the caller's extensions.
+	if slices.ContainsFunc(bridged.SemanticExtensions, isPromptCacheKeyCarrier) {
+		bridged.SemanticExtensions = slices.DeleteFunc(slices.Clone(bridged.SemanticExtensions), isPromptCacheKeyCarrier)
+	}
+	if len(bridged.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(bridged, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openairesponses: project ordered call: %w", err)
+		}
+		bridged.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(bridged, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("openairesponses: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
+func buildInputItems(messages []aipapi.Message) ([]responses.ResponseInputItemUnionParam, error) {
 	var items []responses.ResponseInputItemUnionParam
-	for _, m := range protocols.SeparateLeadingUserToolResults(call.Messages) {
+	for _, m := range protocols.SeparateLeadingUserToolResults(messages) {
 		if m.Role == aipapi.RoleTool {
 			for _, p := range m.Parts {
 				if p.Kind != aipapi.PartToolResult {

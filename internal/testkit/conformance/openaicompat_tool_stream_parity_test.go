@@ -13,14 +13,17 @@ import (
 //
 // Root go.mod must not require connector-support/ (ADR 0008 / archtest), so this
 // package cannot import both mappers into one in-process comparison. Instead we
-// prove the mirrored goldens stay wired: essential chatStream tests and the
-// connector-support decoder tests both assert EventToolCallFinished for the
-// same finish_reason=="tool_calls" SSE shape (including multi-tool index order).
+// prove the mirrored goldens stay wired: the essential lean chatStream
+// tests (in openailegacy since #2900 replaced the openaicompat SDK stream
+// fork; openaicompat/chat_events.go keeps only the non-streaming mapper)
+// and the connector-support decoder tests both assert
+// EventToolCallFinished for the same finish_reason=="tool_calls" SSE shape
+// (including multi-tool index order).
 func TestParity_OpenAICompat_toolCallStreamFinishContract(t *testing.T) {
 	t.Parallel()
 	root := repoRootFromConformance(t)
 
-	essential := filepath.Join(root, "internal", "plugins", "backends", "openaicompat", "chat_events_test.go")
+	essential := filepath.Join(root, "internal", "plugins", "backends", "openailegacy", "map_events_internal_test.go")
 	connector := filepath.Join(root, "connector-support", "openaicompat", "stream_tool_finish_test.go")
 	for _, path := range []string{essential, connector} {
 		b, err := os.ReadFile(path)

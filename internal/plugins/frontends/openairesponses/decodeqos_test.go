@@ -39,7 +39,9 @@ func TestHandler_canceledContextBeforeTryAdmitReturns503WithoutExecutor(t *testi
 func TestHandler_decodeLimiterSaturationReturns429WithoutExecutor(t *testing.T) {
 	t.Parallel()
 
-	limiter := decodeqos.New(1, math.MaxInt64)
+	// Strict mode pinned (max_waiters=0): active slot held, queue disabled,
+	// so saturation rejects immediately with 429 (#3126).
+	limiter := decodeqos.New(1, math.MaxInt64, decodeqos.WithQueue(0, 0))
 	release, ok, err := limiter.TryAcquire(t.Context(), 0)
 	if err != nil || !ok {
 		t.Fatalf("pre-acquire limiter: ok=%v err=%v", ok, err)

@@ -498,10 +498,8 @@ func (p *responsePipeline) pendingActionNameIndex(facts recvTurnFacts, held []ai
 func collectRequestActionNames(call aipapi.Call) map[string]string {
 	names := make(map[string]string)
 	note := func(id, name string) { noteActionName(names, id, name) }
-	if call.HasItemAuthority() {
-		for i := range call.Items {
-			pendingNoteItemToolName(note, &call.Items[i])
-		}
+	for i := range call.Items {
+		pendingNoteItemToolName(note, &call.Items[i])
 	}
 	return names
 }
@@ -1496,10 +1494,13 @@ func (t *turnTerminal) stagePendingCompletion(
 	// before any PTC, remember, accumulator, usage emission, or queue activation.
 	// A mandatory failure on any event, including the finish, leaves no client
 	// result at all. Partial durable per-event records may already exist, exactly
-	// as for any other multi-event release; nothing falls through.
+	// as for any other multi-event release; nothing falls through. In boundary
+	// mode a batch withdrawn at the fence below can therefore leave a
+	// complete-looking finish row carrying the folded snapshot for a turn the
+	// client never saw (pre-existing preflight class, sharper in boundary mode).
 	committed := t.committed()
-	for _, ev := range batch {
-		recording := p.recordClientFacing(ctx, pub.facts, attempt, ev, committed)
+	for i, ev := range batch {
+		recording := p.recordClientFacingStaged(ctx, pub.facts, attempt, ev, committed, batch[:i])
 		if recording.mandatory() {
 			p.abandonOwnedPendingPublication(ctx, attempt)
 			return recording.err

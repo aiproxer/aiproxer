@@ -83,12 +83,46 @@ func TestResolveCompatibleReplaySupport_chatAndResponsesDialects(t *testing.T) {
 		t.Fatalf("chat dialects=%v", chat.Dialects)
 	}
 	resp := openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorResponses, model, prefixes)
-	if len(resp.Dialects) != 1 || resp.Dialects[0] != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
+	if len(resp.Dialects) != 2 || resp.Dialects[0] != aipapi.ReasoningDialectOpenAIResponsesItemV1 || resp.Dialects[1] != aipapi.ReasoningDialectOpenResponsesItemV1 {
 		t.Fatalf("responses dialects=%v", resp.Dialects)
 	}
 	empty := openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorChat, "gpt-5.6", prefixes)
 	if len(empty.Dialects) != 0 {
 		t.Fatalf("gpt-5.6 must resolve empty support, got %v", empty.Dialects)
+	}
+}
+
+// Claim: CapabilityReasoningReplay is advertised exactly when
+// ResolveCompatibleReplaySupport declares a dialect, for both flavors
+// and for catalog and non-catalog models alike — caps and replay
+// support are one eligibility decision, not two.
+// Source: #2886 flavor-aware replay eligibility in compatible_replay.go.
+// Mutant: gate caps through a separate flavorless catalog check ->
+// responses/non-catalog caps would lack the cap while dialects exist
+// (or vice versa) -> FAIL.
+func TestForHostedModelCompatibleReplay_capsMatchResolveDialects(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		flavor   string
+		model    string
+		prefixes []string
+	}{
+		{openaicaps.FlavorChat, "deepseek-r1", []string{"openrouter"}},
+		{openaicaps.FlavorChat, "gpt-5.6", []string{"openrouter"}},
+		{openaicaps.FlavorChat, "muse-ember-1.1", []string{"meta"}},
+		{openaicaps.FlavorResponses, "deepseek-r1", []string{"openrouter"}},
+		{openaicaps.FlavorResponses, "gpt-5.6", []string{"openrouter"}},
+		{openaicaps.FlavorResponses, "muse-ember-1.1", []string{"meta"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.flavor+"/"+tc.model, func(t *testing.T) {
+			t.Parallel()
+			_, hasCap := openaicaps.ForHostedModelCompatibleReplay(tc.flavor, tc.model, tc.prefixes)[aipapi.CapabilityReasoningReplay]
+			hasDialect := len(openaicaps.ResolveCompatibleReplaySupport(tc.flavor, tc.model, tc.prefixes).Dialects) > 0
+			if hasCap != hasDialect {
+				t.Fatalf("flavor=%q model=%q prefixes=%v: caps reasoning_replay=%v but dialects declared=%v", tc.flavor, tc.model, tc.prefixes, hasCap, hasDialect)
+			}
+		})
 	}
 }
 

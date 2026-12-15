@@ -31,9 +31,6 @@ func TestPreparedInputSummarySpillParity(t *testing.T) {
 		return b
 	}
 	textBlob, rawBlob := blob([]byte(text)), blob(raw)
-	legacy := func(part aipapi.Part) aipapi.Call {
-		return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{part}}}}
-	}
 	ordered := func(part aipapi.ContentPart) aipapi.Call {
 		return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}}}
 	}
@@ -45,9 +42,6 @@ func TestPreparedInputSummarySpillParity(t *testing.T) {
 		call  aipapi.Call
 		media bool
 	}{
-		{"legacy text", legacy(aipapi.Part{Kind: aipapi.PartText, TextBlob: textBlob}), false},
-		{"legacy refusal", legacy(aipapi.Part{Kind: aipapi.PartRefusal, TextBlob: textBlob}), false},
-		{"legacy raw result", legacy(aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "c", ContentBlob: rawBlob}), false},
 		{"ordered text", ordered(aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: textBlob}), false},
 		{"ordered json", ordered(aipapi.ContentPart{Kind: aipapi.ContentPartJSON, TextBlob: rawBlob}), false},
 		{"ordered refusal", ordered(aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, RefusalBlob: textBlob}), false},

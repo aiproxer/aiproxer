@@ -34,14 +34,19 @@ const (
 )
 
 func mutationProbeCall() aipapi.Call {
-	msgs := make([]aipapi.Message, 0, mutationProbeTrajectoryMessages)
+	instructions := []aipapi.Message{{
+		Role:  aipapi.RoleUser,
+		Parts: []aipapi.Part{aipapi.TextPart("hello world message body")},
+	}}
+	items := make([]aipapi.Item, 0, mutationProbeTrajectoryMessages)
 	for range mutationProbeTrajectoryMessages {
-		msgs = append(msgs, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello world message body")},
+		items = append(items, aipapi.Item{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello world message body"}},
 		})
 	}
-	return aipapi.Call{ID: "mutation-probe-call", Instructions: msgs[:1], Messages: msgs}
+	return aipapi.Call{ID: "mutation-probe-call", Instructions: instructions, Items: items}
 }
 
 type mutationProbeTransform struct{ id string }

@@ -69,15 +69,15 @@ func afterMessageToolOverlay(t *testing.T, anchor aipapi.Message) conversationpr
 	}
 }
 
-// clientMessagesWithoutOverlay removes the injected steering copy so a test can
-// assert the client's own message bytes and order survived projection intact.
-func clientMessagesWithoutOverlay(call aipapi.Call) []aipapi.Message {
-	out := make([]aipapi.Message, 0, len(call.Messages))
-	for _, m := range call.Messages {
-		if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText && m.Parts[0].Text == toolAdjacencySteerText {
+// clientItemsWithoutOverlay removes the injected steering copy so a test can
+// assert the client's own items and order survived projection intact.
+func clientItemsWithoutOverlay(call aipapi.Call) []aipapi.Item {
+	out := make([]aipapi.Item, 0, len(call.Items))
+	for _, it := range call.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) == 1 && it.Content[0].Kind == aipapi.ContentPartText && it.Content[0].Text == toolAdjacencySteerText {
 			continue
 		}
-		out = append(out, m)
+		out = append(out, it)
 	}
 	return out
 }
@@ -110,19 +110,19 @@ func TestProject_AfterMessageToolCallAnchor_LandsAfterAnsweringResults(t *testin
 				toolResultMessage("c2"),
 				toolResultMessage("c3"),
 			},
-			wantIndex: 5,
+			wantIndex: 7,
 		},
 		{
 			name:      "all_results_one_message",
 			callIDs:   []string{"c1", "c2"},
 			after:     []aipapi.Message{toolResultMessage("c1", "c2")},
-			wantIndex: 3,
+			wantIndex: 5,
 		},
 		{
 			name:      "incomplete_results_follow_last_present",
 			callIDs:   []string{"c1", "c2", "c3"},
 			after:     []aipapi.Message{toolResultMessage("c1"), toolResultMessage("c3")},
-			wantIndex: 4,
+			wantIndex: 6,
 		},
 		{
 			name:      "foreign_result_does_not_move",
@@ -140,7 +140,7 @@ func TestProject_AfterMessageToolCallAnchor_LandsAfterAnsweringResults(t *testin
 			name:      "plain_message_limits_run_to_contiguous_results",
 			callIDs:   []string{"c1", "c2"},
 			after:     []aipapi.Message{toolResultMessage("c1"), textMessage(aipapi.RoleUser, "note"), toolResultMessage("c2")},
-			wantIndex: 3,
+			wantIndex: 4,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,23 +151,20 @@ func TestProject_AfterMessageToolCallAnchor_LandsAfterAnsweringResults(t *testin
 				anchor,
 			}, tc.after...)
 			messages = append(messages, textMessage(aipapi.RoleUser, "tail"))
-			call := aipapi.Call{
-				Messages: messages,
-				Tools:    []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
-			}
+			normalized := itemsCallFromMessages(nil, messages...)
+			normalized.Tools = []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}}
 			snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{afterMessageToolOverlay(t, anchor)})
-
-			projected, evidence, err := conversationprojection.Project(call, snap)
+			projected, evidence, err := conversationprojection.Project(normalized, snap)
 			require.NoError(t, err)
-			require.Len(t, projected.Messages, len(messages)+1)
+			require.Len(t, projected.Items, len(normalized.Items)+1)
 
-			steer := projected.Messages[tc.wantIndex]
+			steer := projected.Items[tc.wantIndex]
 			require.Equal(t, aipapi.RoleDeveloper, steer.Role)
-			require.Len(t, steer.Parts, 1)
-			require.Equal(t, toolAdjacencySteerText, steer.Parts[0].Text,
+			require.Len(t, steer.Content, 1)
+			require.Equal(t, toolAdjacencySteerText, steer.Content[0].Text,
 				"overlay must land after the answering tool results, never between a call and its result")
-			require.Equal(t, messages, clientMessagesWithoutOverlay(projected),
-				"only the overlay may move; client message bytes and order must be untouched")
+			require.Equal(t, normalized.Items, clientItemsWithoutOverlay(projected),
+				"only the overlay may move; client item bytes and order must be untouched")
 
 			require.Len(t, evidence.Provenance, 1)
 			p := evidence.Provenance[0]
@@ -175,8 +172,7 @@ func TestProject_AfterMessageToolCallAnchor_LandsAfterAnsweringResults(t *testin
 			require.NotNil(t, p.ResolvedAnchor)
 			require.Equal(t, mustIdentityForMsg(t, anchor), p.ResolvedAnchor.Identity,
 				"provenance keeps naming the stored anchor even though the injection point moved")
-			require.NotNil(t, p.InjectedLegacyIndex)
-			require.Equal(t, tc.wantIndex, *p.InjectedLegacyIndex)
+			require.Equal(t, tc.wantIndex, p.InjectedItemIndex)
 			require.Equal(t, tc.wantIndex, p.InjectedTrajectoryIndex)
 		})
 	}
@@ -194,16 +190,16 @@ func TestProject_AfterMessageOrdinaryAnchor_NotMovedByFollowingToolResult(t *tes
 		toolResultMessage("c1"),
 		textMessage(aipapi.RoleUser, "tail"),
 	}
-	call := aipapi.Call{Messages: messages}
+	normalized := itemsCallFromMessages(nil, messages...)
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{afterMessageToolOverlay(t, anchor)})
 
-	projected, evidence, err := conversationprojection.Project(call, snap)
+	projected, evidence, err := conversationprojection.Project(normalized, snap)
 	require.NoError(t, err)
-	require.Len(t, projected.Messages, 5)
-	require.Equal(t, toolAdjacencySteerText, projected.Messages[2].Parts[0].Text,
+	require.Len(t, projected.Items, 5)
+	require.Equal(t, toolAdjacencySteerText, projected.Items[2].Content[0].Text,
 		"an anchor without tool calls keeps its immediate-after placement")
-	require.Equal(t, messages, clientMessagesWithoutOverlay(projected))
-	require.Equal(t, 2, *evidence.Provenance[0].InjectedLegacyIndex)
+	require.Equal(t, normalized.Items, clientItemsWithoutOverlay(projected))
+	require.Equal(t, 2, evidence.Provenance[0].InjectedItemIndex)
 }
 
 // TestProject_AfterMessageToolCallAnchor_ReplayStable pins determinism: the
@@ -212,13 +208,13 @@ func TestProject_AfterMessageOrdinaryAnchor_NotMovedByFollowingToolResult(t *tes
 func TestProject_AfterMessageToolCallAnchor_ReplayStable(t *testing.T) {
 	t.Parallel()
 	anchor := toolCallMessage("c1", "c2")
-	call := aipapi.Call{Messages: []aipapi.Message{
+	call := itemsCallFromMessages(nil,
 		textMessage(aipapi.RoleUser, "u0"),
 		anchor,
 		toolResultMessage("c1"),
 		toolResultMessage("c2"),
 		textMessage(aipapi.RoleUser, "tail"),
-	}}
+	)
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{afterMessageToolOverlay(t, anchor)})
 
 	first, firstEv, err := conversationprojection.Project(call, snap)
@@ -226,11 +222,11 @@ func TestProject_AfterMessageToolCallAnchor_ReplayStable(t *testing.T) {
 	second, secondEv, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 
-	require.Equal(t, first.Messages, second.Messages)
+	require.Equal(t, first.Items, second.Items)
 	require.Equal(t, firstEv.Provenance, secondEv.Provenance)
-	firstBytes, err := json.Marshal(first.Messages)
+	firstBytes, err := json.Marshal(first.Items)
 	require.NoError(t, err)
-	secondBytes, err := json.Marshal(second.Messages)
+	secondBytes, err := json.Marshal(second.Items)
 	require.NoError(t, err)
 	require.Equal(t, string(firstBytes), string(secondBytes),
 		"identical input must produce byte-identical trajectory for prompt-cache stability")

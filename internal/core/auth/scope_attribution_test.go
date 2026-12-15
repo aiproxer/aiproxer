@@ -192,3 +192,55 @@ func TestLocalNoOpAuthenticator_appliesOperatorAttribution(t *testing.T) {
 		t.Errorf("subject kind = %v", d.Scope.SubjectKind)
 	}
 }
+
+func TestApplyLocalAttribution_ExistingClaimsAndLabelsWin(t *testing.T) {
+	t.Parallel()
+	base := scope.PrincipalScopeView{
+		SafeClaims:   map[string]string{"team": "base-team", "keep": "base-keep"},
+		PolicyLabels: map[string]string{"env": "base-env"},
+	}
+	attr := LocalAttribution{
+		SafeClaims:   map[string]string{"team": "attr-team", "tier": "gold"},
+		PolicyLabels: map[string]string{"env": "attr-env", "region": "eu"},
+	}
+	got := applyLocalAttribution(base, attr)
+	if got.SafeClaims["team"] != "base-team" || got.SafeClaims["keep"] != "base-keep" || got.SafeClaims["tier"] != "gold" {
+		t.Fatalf("SafeClaims = %v, want existing entries kept and new entries added", got.SafeClaims)
+	}
+	if got.PolicyLabels["env"] != "base-env" || got.PolicyLabels["region"] != "eu" {
+		t.Fatalf("PolicyLabels = %v, want existing entries kept and new entries added", got.PolicyLabels)
+	}
+	bare := applyLocalAttribution(scope.PrincipalScopeView{}, attr)
+	if bare.SafeClaims["team"] != "attr-team" || bare.PolicyLabels["region"] != "eu" {
+		t.Fatalf("nil-map base must gain attribution claims/labels: %v/%v", bare.SafeClaims, bare.PolicyLabels)
+	}
+}
+
+func TestMergeAPIKeySSOScope_RemoteNilMapsFilledFromLocalAndRemoteWinsCollision(t *testing.T) {
+	t.Parallel()
+	local := scope.PrincipalScopeView{
+		PrincipalID:  scope.Known("local-user"),
+		TenantID:     scope.Known("t-local"),
+		SafeClaims:   map[string]string{"team": "core"},
+		PolicyLabels: map[string]string{"env": "prod"},
+	}
+	remote := scope.PrincipalScopeView{PrincipalID: scope.Known("remote-user")}
+	merged := mergeAPIKeySSOScope(&local, &remote)
+	if merged == nil {
+		t.Fatal("merged scope must not be nil")
+	}
+	if !merged.PrincipalID.Equal(scope.Known("remote-user")) {
+		t.Fatalf("remote principal must stay authoritative: %+v", merged.PrincipalID)
+	}
+	if !merged.TenantID.Equal(scope.Known("t-local")) {
+		t.Fatalf("local tenant must fill the remote unknown: %+v", merged.TenantID)
+	}
+	if merged.SafeClaims["team"] != "core" || merged.PolicyLabels["env"] != "prod" {
+		t.Fatalf("local claims/labels must fill nil remote maps: %v/%v", merged.SafeClaims, merged.PolicyLabels)
+	}
+	remote.SafeClaims = map[string]string{"team": "remote-team"}
+	merged = mergeAPIKeySSOScope(&local, &remote)
+	if merged.SafeClaims["team"] != "remote-team" {
+		t.Fatalf("remote claim must win collision: %v", merged.SafeClaims)
+	}
+}

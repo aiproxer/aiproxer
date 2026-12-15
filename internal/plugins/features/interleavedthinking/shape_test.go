@@ -17,10 +17,11 @@ func baseCall() aipapi.Call {
 				Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 			},
 		},
-		Messages: []aipapi.Message{
+		Items: []aipapi.Item{
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("Hello")},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Hello"}},
 			},
 		},
 		Tools: []aipapi.ToolDef{

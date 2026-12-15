@@ -40,7 +40,7 @@ func chatClockFixedExec() *chatClockExec {
 }
 
 func chatClockCall() *aipapi.Call {
-	return &aipapi.Call{ID: "call-clock-test", Route: aipapi.RouteIntent{Selector: "stub:gpt-4o"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("clock test")}}}}
+	return &aipapi.Call{ID: "call-clock-test", Route: aipapi.RouteIntent{Selector: "stub:gpt-4o"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "clock test"}}}}}
 }
 
 func chatClockWrite(t *testing.T, h *openailegacy.Handler, w http.ResponseWriter, call *aipapi.Call, stream bool) error {

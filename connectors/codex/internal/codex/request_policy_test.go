@@ -114,7 +114,7 @@ func TestPayloadForCall_nativeReasoningRequestPolicy(t *testing.T) {
 			if model == "" {
 				model = "uncataloged-model"
 			}
-			call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+			call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 			call.Options.ReasoningEffort = tc.callEffort
 			if tc.marker {
 				call.Extensions = map[string]json.RawMessage{nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue)}
@@ -152,7 +152,7 @@ func TestPayloadForCall_nativeReasoningRequestPolicy(t *testing.T) {
 func TestPayloadForCall_requestPolicyConsumesMarkerWithoutMutatingCall(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Extensions: map[string]json.RawMessage{
 			nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue),
 		},
@@ -180,7 +180,7 @@ func TestPayloadForCall_requestPolicyConsumesMarkerWithoutMutatingCall(t *testin
 func TestPayloadForCall_defaultReasoningOmitsEmptyEffort(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Extensions: map[string]json.RawMessage{
 			nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue),
 		},
@@ -206,7 +206,7 @@ func TestPayloadForCall_defaultReasoningOmitsEmptyEffort(t *testing.T) {
 func TestPayloadForCall_internalCompactionPolicySeam(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("history")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "history"}}}},
 		Extensions: map[string]json.RawMessage{nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue)},
 	}
 	cfg := Config{NativeContext: &NativeContextConfig{Enabled: true, RequestEncryptedReasoning: true}}
@@ -221,7 +221,7 @@ func TestPayloadForCall_internalCompactionPolicySeam(t *testing.T) {
 
 func TestPayloadForCall_internalCompactionPreservesExplicitReasoningDisable(t *testing.T) {
 	t.Parallel()
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("history")}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "history"}}}}}
 	cfg := Config{NativeContext: &NativeContextConfig{Enabled: true, RequestEncryptedReasoning: false}}
 	payload, err := payloadForCall(call, routingstub.AttemptCandidate{Primary: routingstub.Primary{Model: "model"}}, cfg)
 	if err != nil {

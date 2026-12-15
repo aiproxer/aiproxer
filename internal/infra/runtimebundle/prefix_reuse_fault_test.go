@@ -69,7 +69,7 @@ func TestPrefixReuseHTTP_CancelledOverlapKeepsNewerAcceptedHistory(t *testing.T)
 	}
 	s := &prefixCancelledStream{ManagedEventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}, {Kind: aipapi.EventTextDelta, Delta: "partial"}}), paused: make(chan struct{}), closedCh: make(chan struct{})}
 	f.open = func(_ context.Context, call aipapi.Call) (aipapi.ManagedEventStream, error) {
-		if call.Messages[len(call.Messages)-1].Parts[0].Text == "older" {
+		if msgs := aipapi.NormalizedItems(call); len(msgs) > 0 && msgs[len(msgs)-1].Content[0].Text == "older" {
 			return s, nil
 		}
 		return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventTextDelta, Delta: "answer"}, {Kind: aipapi.EventResponseFinished, ResponseStatus: "completed"}}), nil
@@ -144,21 +144,22 @@ func TestPrefixReuseHTTP_SpilledHistoryResumesFromIndependentHeap(t *testing.T) 
 		tool := fmt.Sprintf("tool%d", turn)
 		observed := false
 		f.open = func(_ context.Context, call aipapi.Call) (aipapi.ManagedEventStream, error) {
-			if len(call.Messages) != 2*turn+1 || call.Options.Temperature == nil || *call.Options.Temperature != temperature || len(call.Tools) != 1 || call.Tools[0].Name != tool {
+			normalized := aipapi.NormalizedItems(call)
+			if len(normalized) != 2*turn+1 || call.Options.Temperature == nil || *call.Options.Temperature != temperature || len(call.Tools) != 1 || call.Tools[0].Name != tool {
 				return nil, fmt.Errorf("turn %d lost current history/options/tools", turn)
 			}
 			if turn == 2 {
 				f.prefix.Store.Close()
 			}
-			for i, message := range call.Messages {
+			for i, message := range normalized {
 				role := aipapi.RoleUser
 				if i%2 == 1 {
 					role = aipapi.RoleAssistant
 				}
-				if message.Role != role || len(message.Parts) != 1 {
+				if message.Role != role || len(message.Content) != 1 {
 					return nil, fmt.Errorf("turn %d message %d changed role/parts", turn, i)
 				}
-				part := message.Parts[0]
+				part := message.Content[0]
 				content := part.Text
 				if i == 0 {
 					if part.TextBlob == nil || part.Text != "" {
@@ -178,10 +179,6 @@ func TestPrefixReuseHTTP_SpilledHistoryResumesFromIndependentHeap(t *testing.T) 
 				if content != want[i] {
 					return nil, fmt.Errorf("turn %d message %d content changed", turn, i)
 				}
-			}
-			if turn == 1 {
-				call.Messages[0].Parts[0] = aipapi.TextPart("caller mutation")
-				call.Messages[2].Parts[0].Text = "caller mutation"
 			}
 			observed = true
 			return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}, {Kind: aipapi.EventTextDelta, Delta: "answer"}, {Kind: aipapi.EventResponseFinished, ResponseStatus: "completed"}}), nil

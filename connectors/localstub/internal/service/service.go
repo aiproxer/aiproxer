@@ -16,11 +16,12 @@ func New() *Service { return &Service{} }
 
 func (s *Service) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
-		ProtocolMinor: 0,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
+		ProtocolMinor: backendplugin.ProtocolMinorRawToolResult,
 		PluginID:      "com.aiproxer.backend.localstub",
 		Version:       "0.1.0",
 		BuildID:       "localdev",
+		Features:      []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureRawToolResult}},
 		Factories: []backendplugin.FactoryDescriptor{{
 			Kind:                     FactoryKind,
 			DisplayName:              "Local Stub",

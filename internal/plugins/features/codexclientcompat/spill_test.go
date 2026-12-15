@@ -47,7 +47,7 @@ func TestCompatSpillMatchesInlineWithoutChangingKeptContent(t *testing.T) {
 		if err := hook.HandleRequestParts(t.Context(), c, sdk.PartMeta{BackendID: targetBackendID}); err != nil {
 			t.Fatal(err)
 		}
-		if len(c.Items) != 3 || c.Items[1].Role != aipapi.RoleUser || !strings.HasSuffix(itemText(c.Items[2]), "\n"+raw) || !strings.Contains(itemText(c.Items[0]), openCodeBridgeMarker) || c.Messages != nil {
+		if len(c.Items) != 3 || c.Items[1].Role != aipapi.RoleUser || !strings.HasSuffix(itemText(c.Items[2]), "\n"+raw) || !strings.Contains(itemText(c.Items[0]), openCodeBridgeMarker) {
 			t.Fatal("bridge lost the tail marker, history shape, or raw orphan result")
 		}
 	}

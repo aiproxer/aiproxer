@@ -26,7 +26,7 @@ func TestWriteStreamSSE_redactedThinkingFromOpaqueDelta(t *testing.T) {
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "x:y"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -54,7 +54,7 @@ func TestWriteStreamSSE_thinkingSignatureEmitted(t *testing.T) {
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "x:y"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -142,7 +142,7 @@ func TestWriteStreamSSE_thinkingSignatureAccumulated(t *testing.T) {
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "x:y"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -189,7 +189,7 @@ func TestWriteStreamSSE_thinkingSignatureAccumulationBounded(t *testing.T) {
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "x:y"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -213,7 +213,7 @@ func TestWriteStreamSSE_thinkingSignatureNoSignatureEvent(t *testing.T) {
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "x:y"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -253,7 +253,7 @@ func TestWriteStreamSSE_thinkingSignatureMultiBlock(t *testing.T) {
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "x:y"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()

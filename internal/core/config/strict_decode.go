@@ -47,7 +47,7 @@ func StrictDecode(raw []byte) (*Config, LoadCategory, error) {
 	dec.KnownFields(true)
 
 	cfg := Config{Server: ServerConfig{PrefixReuse: PrefixReuseConfig{
-		MemoryBudgetBytes: 512 << 20,
+		MemoryBudgetBytes: defaultPrefixReuseMemoryBudgetBytes,
 		MaxEntries:        128,
 		IdleTTL:           "1m",
 	}}}
@@ -70,12 +70,32 @@ func StrictDecode(raw []byte) (*Config, LoadCategory, error) {
 	err := dec.Decode(&extra)
 	switch {
 	case errors.Is(err, io.EOF):
+		if !prefixReuseRetainedExplicit(raw) {
+			cfg.Server.PrefixReuse.RetainedBudgetBytes = defaultRetainedBudgetBytes(cfg.Server.PrefixReuse.MemoryBudgetBytes)
+		}
 		return &cfg, CategoryOK, nil
 	case err != nil:
 		return nil, CategoryTrailingContent, &LoadError{Category: CategoryTrailingContent}
 	default:
 		return nil, CategoryMultipleDocuments, &LoadError{Category: CategoryMultipleDocuments}
 	}
+}
+
+// prefixReuseRetainedExplicit reports whether the document sets
+// retained_budget_bytes, including an explicit zero or negative value
+// (which Validate rejects). Absent or null counts as omitted.
+func prefixReuseRetainedExplicit(raw []byte) bool {
+	var probe struct {
+		Server struct {
+			PrefixReuse *struct {
+				RetainedBudgetBytes *int64 `yaml:"retained_budget_bytes"`
+			} `yaml:"prefix_reuse"`
+		} `yaml:"server"`
+	}
+	if err := yaml.Unmarshal(raw, &probe); err != nil {
+		return true
+	}
+	return probe.Server.PrefixReuse != nil && probe.Server.PrefixReuse.RetainedBudgetBytes != nil
 }
 
 func classifyConfigBytes(raw []byte) LoadCategory {

@@ -23,9 +23,11 @@ import (
 
 // Task 1.2 characterization: freeze the shared frontendpipe oracle order
 // (design section 1):
-// body read -> metadata-only pre-admission resolver/header selector ->
-// shared preflight -> TryAdmit -> guarded body route (custom ResolveBodyRoute
-// or shared RouteFromBodyModel)/Decode -> post-decode/traffic -> execute.
+// metadata-only pre-admission resolver/header selector -> decode admission
+// (concrete-limiter queue wait before the body read, #3126; the fake/limiter-
+// less TryAdmit below stays after the read) -> body read -> shared preflight
+// -> guarded body route (custom ResolveBodyRoute or shared
+// RouteFromBodyModel)/Decode -> post-decode/traffic -> execute.
 // A future large-payload candidate lane must not reorder these stages.
 
 type orderingLog struct {
@@ -174,9 +176,10 @@ func (o *orderingObserver) OnObservation(_ context.Context, ev traffic.Observati
 
 func orderingValidCall() *aipapi.Call {
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 }

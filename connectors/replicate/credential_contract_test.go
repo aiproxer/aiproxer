@@ -249,9 +249,9 @@ func newRPExecuteStream(model string) *rpFakeExecuteStream {
 		inv: backendplugin.Invocation{
 			RequestID: "req-1", AttemptID: "att-1", ALegID: "a-1", BLegID: "b-1",
 			CanonicalModelID: model,
-			Messages: []backendplugin.Message{{
-				Role:  backendplugin.RoleUser,
-				Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+			Items: []backendplugin.InvocationItem{{
+				Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+				Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 			}},
 			Operation:     string(aipapi.OperationOpenAIChatCompletions),
 			DeliveryMode:  string(aipapi.DeliveryModeNonStreaming),

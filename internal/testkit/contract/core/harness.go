@@ -31,7 +31,6 @@ type SemanticInvariantHooks struct {
 	Derive        func(aipapi.Call) aipapi.ProtocolRequirements
 	Match         func(aipapi.ProtocolRequirements, aipapi.ProtocolRequirements) bool
 	ProjectItems  func(aipapi.Call, aipapi.LegacyProjectionTarget) (aipapi.LegacyProjectionResult, error)
-	ProjectLegacy func(aipapi.Call, aipapi.OrderedItemProjectionTarget) ([]aipapi.Item, aipapi.ProtocolRequirements, error)
 	Admit         func(aipapi.CandidateAdmissionInput) aipapi.CandidateAdmissionResult
 	Validate      func([]aipapi.Event) error
 	OutputPolicy  func(committed, retry bool) error
@@ -44,10 +43,9 @@ func DefaultSemanticInvariantHooks() SemanticInvariantHooks {
 		Match: func(req, supported aipapi.ProtocolRequirements) bool {
 			return aipapi.MatchRequirements(req, supported, aipapi.ReasoningReplaySupport{}).Kind != aipapi.NegotiationReject
 		},
-		ProjectItems:  aipapi.ProjectItemsToLegacyView,
-		ProjectLegacy: aipapi.ProjectLegacyToOrderedItems,
-		Admit:         aipapi.AdmitCandidate,
-		Validate:      aipapi.ValidateEventSequence,
+		ProjectItems: aipapi.ProjectItemsToLegacyView,
+		Admit:        aipapi.AdmitCandidate,
+		Validate:     aipapi.ValidateEventSequence,
 		OutputPolicy: func(committed, retry bool) error {
 			if committed && retry {
 				return errors.New("output committed: retry/failover is forbidden")
@@ -64,7 +62,7 @@ func DefaultSemanticInvariantHooks() SemanticInvariantHooks {
 // It intentionally validates presence-bearing projectors, transport admission,
 // frozen failover obligations, output commitment, and terminal sequence rules.
 func RunSemanticInvariantSuite(h SemanticInvariantHooks) error {
-	if h.Derive == nil || h.Match == nil || h.ProjectItems == nil || h.ProjectLegacy == nil || h.Admit == nil || h.Validate == nil || h.OutputPolicy == nil {
+	if h.Derive == nil || h.Match == nil || h.ProjectItems == nil || h.Admit == nil || h.Validate == nil || h.OutputPolicy == nil {
 		return errors.New("core TCK: incomplete semantic invariant hooks")
 	}
 	text := "hello"
@@ -89,9 +87,11 @@ func RunSemanticInvariantSuite(h SemanticInvariantHooks) error {
 	if err != nil || len(legacy.Messages) != 1 || legacy.Messages[0].Parts[0].Text != text {
 		return fmt.Errorf("core TCK: item->legacy projection lost presence/value: %v", err)
 	}
-	ordered, _, err := h.ProjectLegacy(legacyCall(legacy.Messages), aipapi.DefaultOrderedItemProjectionTarget())
-	if err != nil || len(ordered) != 1 || ordered[0].Content[0].Text != text {
-		return fmt.Errorf("core TCK: legacy->item projection lost presence/value: %v", err)
+	// The ordered leg is identity by construction in the ordered-only
+	// suite: the item call that fed the checked projection must still
+	// carry its presence/value items unchanged.
+	if !itemCall.HasItemAuthority() || len(itemCall.Items) != 1 || len(itemCall.Items[0].Content) != 1 || itemCall.Items[0].Content[0].Text != text {
+		return fmt.Errorf("core TCK: ordered items lost presence/value after legacy projection")
 	}
 
 	transport := aipapi.NewBackendTransportCaps(aipapi.OperationTransportSupport{Operation: call.Invocation.Operation, Modes: []aipapi.TransportMode{aipapi.TransportModeStreaming}})
@@ -132,10 +132,6 @@ func RunSemanticInvariantSuite(h SemanticInvariantHooks) error {
 		return errors.New("core TCK: terminal validator accepted delta before message start")
 	}
 	return nil
-}
-
-func legacyCall(messages []aipapi.Message) aipapi.Call {
-	return aipapi.Call{Messages: append([]aipapi.Message(nil), messages...)}
 }
 
 // CertifyCore selects and records scenarios for one canonical-core harness.

@@ -31,7 +31,7 @@ func TestRecorder_providerCorrelationDoesNotMutateSessionAuthority(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := app.NewRecorder(st)
+	rec, err := app.NewRecorder(st, app.WithStreamRecordingMode(app.StreamRecordingPerDelta))
 	if err != nil {
 		t.Fatal(err)
 	}

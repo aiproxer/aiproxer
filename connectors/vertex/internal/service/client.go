@@ -125,6 +125,22 @@ type Client struct {
 	accountingEvidenceV1 bool
 }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared
+// for long-lived SSE exchanges: http.Client.Timeout bounds the whole
+// exchange including body reads, so a streaming response read event by
+// event would die at the timeout even while events keep arriving. The copy
+// shares Transport, Jar, and CheckRedirect with the shared client, which
+// is never mutated, so unary calls on it keep their whole-body timeout.
+// Nil and already-zero-timeout clients pass through unchanged.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 func (c *Client) maxBody() int64 {
 	if c.MaxBodyBytes > 0 {
 		return c.MaxBodyBytes
@@ -137,6 +153,44 @@ func (c *Client) maxSSE() int64 {
 		return c.MaxSSEBytes
 	}
 	return defaultMaxSSEBytes
+}
+
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("vertex: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("vertex: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("vertex: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("vertex: project ordered call: %w", err)
+	}
+	return view, nil
 }
 
 func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipapi.ManagedEventStream, error) {
@@ -152,8 +206,13 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 		return nil, fmt.Errorf("vertex: tools are not supported in this connector")
 	}
 
-	contents := make([]VertexContent, 0, len(call.Messages))
-	for _, m := range call.Messages {
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
+
+	contents := make([]VertexContent, 0, len(view.Messages))
+	for _, m := range view.Messages {
 		var role string
 		switch m.Role {
 		case aipapi.RoleUser:
@@ -198,8 +257,8 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 	}
 
 	var sysInst *VertexContent
-	if len(call.Instructions) > 0 {
-		t := aipapi.JoinInstructionText(call.Instructions)
+	if len(view.Instructions) > 0 {
+		t := aipapi.JoinInstructionText(view.Instructions)
 		if strings.TrimSpace(t) != "" {
 			sysInst = &VertexContent{Parts: []VertexPart{{Text: t}}}
 		}
@@ -245,7 +304,11 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := c.HTTPClient.Do(req)
+	httpClient := c.HTTPClient
+	if stream {
+		httpClient = streamingHTTPClient(httpClient)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("vertex: request failed: %w", err)
 	}

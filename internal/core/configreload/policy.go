@@ -534,6 +534,15 @@ func classifyServer(active, candidate *config.Config, reload, restart noteFn) {
 	if a.MaxInflightDecodeBytes != c.MaxInflightDecodeBytes {
 		restart("server.max_inflight_decode_bytes")
 	}
+	// The decode queue lives in the process-owned limiter built once at
+	// startup (like max_concurrent_decodes), so queue-bound changes are
+	// restart-required and in-flight waiters are never stranded by a reload.
+	if !ptrIntEqual(a.MaxDecodeWaiters, c.MaxDecodeWaiters) {
+		restart("server.max_decode_waiters")
+	}
+	if a.MaxDecodeWait != c.MaxDecodeWait {
+		restart("server.max_decode_wait")
+	}
 	if a.MaxRequestBodyBytes != c.MaxRequestBodyBytes {
 		reload("server.max_request_body_bytes")
 	}
@@ -625,6 +634,9 @@ func classifySecureSession(active, candidate *config.Config, reload, restart not
 	diffStr(restart, "secure_session.postgres_dsn", a.PostgresDSN, c.PostgresDSN)
 	diffStr(restart, "secure_session.token_fingerprint_key", a.TokenFingerprintKey, c.TokenFingerprintKey)
 	diffStr(restart, "secure_session.audit_durability", a.AuditDurability, c.AuditDurability)
+	if config.EffectiveSecureSessionStreamRecording(a) != config.EffectiveSecureSessionStreamRecording(c) {
+		restart("secure_session.stream_recording")
+	}
 	if a.SQLQueryCacheTTL != c.SQLQueryCacheTTL || a.SQLQueryCacheMaxEntries != c.SQLQueryCacheMaxEntries {
 		restart("secure_session.sql_query_cache")
 	}

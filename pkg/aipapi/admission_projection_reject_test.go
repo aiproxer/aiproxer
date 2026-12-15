@@ -12,12 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Flipped (item-authority) calls carrying reasoning a legacy candidate cannot
-// replay must surface exactly like their legacy-authority twins: a capability
-// reject under the reject policy, and the logged log_skip strip downgrade
-// under AttemptLogSkip. Before the restatement they surfaced as raw
-// ProjectionErrors (client 500s) and skipped the downgrade path entirely.
-func TestAdmitCandidate_reasoningReplayProjectionRejectMatchesLegacyTwin(t *testing.T) {
+// Item-authority calls carrying reasoning a legacy candidate cannot
+// replay must surface as a capability reject under the reject policy, and
+// the logged log_skip strip downgrade under AttemptLogSkip, never as raw
+// ProjectionErrors (client 500s).
+func TestAdmitCandidate_reasoningReplayProjectionRejectRestated(t *testing.T) {
 	t.Parallel()
 
 	for _, dialect := range []aipapi.ReasoningDialect{
@@ -37,13 +36,6 @@ func TestAdmitCandidate_reasoningReplayProjectionRejectMatchesLegacyTwin(t *test
 					{Kind: aipapi.ContentPartText, Text: "answer"},
 				},
 			},
-		}}
-		legacyCall := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: reasoning},
-				aipapi.TextPart("answer"),
-			}},
 		}}
 		// The legacy candidate cannot replay this dialect: no replay support,
 		// no reasoning_replay capability, no declared reasoning dialect.
@@ -67,13 +59,6 @@ func TestAdmitCandidate_reasoningReplayProjectionRejectMatchesLegacyTwin(t *test
 		for _, frozen := range []bool{false, true} {
 			for _, policy := range []aipapi.AttemptPolicy{aipapi.AttemptLogSkip, aipapi.AttemptReject, ""} {
 				flipped := admit(itemCall, policy, frozen)
-				legacy := admit(legacyCall, policy, frozen)
-				require.Equal(t, legacy.Kind, flipped.Kind,
-					"dialect %s frozen=%v policy %q: flipped kind must match legacy twin (flipped=%+v legacy=%+v)", dialect, frozen, policy, flipped, legacy)
-				require.Equal(t, legacy.Capability.Missing, flipped.Capability.Missing,
-					"dialect %s frozen=%v policy %q: missing mismatch", dialect, frozen, policy)
-				require.Equal(t, legacy.Capability.Downgraded, flipped.Capability.Downgraded,
-					"dialect %s frozen=%v policy %q: downgraded mismatch", dialect, frozen, policy)
 				require.Nil(t, flipped.ProjectionError,
 					"dialect %s frozen=%v policy %q: projection error must be restated, got %v", dialect, frozen, policy, flipped.ProjectionError)
 				if flipped.Kind == aipapi.NegotiationReject {
@@ -82,7 +67,7 @@ func TestAdmitCandidate_reasoningReplayProjectionRejectMatchesLegacyTwin(t *test
 					require.Contains(t, flipped.Capability.Missing, aipapi.CapabilityReasoningReplay)
 				} else {
 					require.Equal(t, aipapi.NegotiationDowngrade, flipped.Kind,
-						"dialect %s frozen=%v policy %q: legacy twin downgrades, flipped must too", dialect, frozen, policy)
+						"dialect %s frozen=%v policy %q: log_skip must downgrade", dialect, frozen, policy)
 					require.Contains(t, flipped.Capability.Downgraded, aipapi.CapabilityReasoningReplay)
 					require.NoError(t, flipped.Err())
 				}
@@ -103,7 +88,7 @@ func TestAdmitCandidate_reasoningReplayProjectionRejectMatchesLegacyTwin(t *test
 	}
 }
 
-func TestAdmitCandidate_refusalProjectionRejectMatchesLegacyTwin(t *testing.T) {
+func TestAdmitCandidate_refusalProjectionRejectRestated(t *testing.T) {
 	t.Parallel()
 
 	itemCall := aipapi.Call{Items: []aipapi.Item{
@@ -115,10 +100,6 @@ func TestAdmitCandidate_refusalProjectionRejectMatchesLegacyTwin(t *testing.T) {
 			Kind: aipapi.ItemKindMessage, ID: "m-assistant", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant,
 			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartRefusal, Refusal: "no"}},
 		},
-	}}
-	legacyCall := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartRefusal, Text: "no"}}},
 	}}
 	caps := profileCandidateCaps() // no assistant_refusal capability
 	target := aipapi.LegacyProjectionTargetFromCaps(caps, aipapi.ReasoningReplaySupport{})
@@ -139,10 +120,7 @@ func TestAdmitCandidate_refusalProjectionRejectMatchesLegacyTwin(t *testing.T) {
 				return aipapi.AdmitCandidate(in)
 			}
 			flipped := admit(itemCall)
-			legacy := admit(legacyCall)
 			require.Equal(t, aipapi.NegotiationReject, flipped.Kind, "frozen=%v policy %q", frozen, policy)
-			require.Equal(t, legacy.Kind, flipped.Kind, "frozen=%v policy %q: kind must match legacy twin", frozen, policy)
-			require.Equal(t, legacy.Capability.Missing, flipped.Capability.Missing, "frozen=%v policy %q", frozen, policy)
 			require.Contains(t, flipped.Capability.Missing, aipapi.CapabilityAssistantRefusal)
 			require.Nil(t, flipped.ProjectionError, "frozen=%v policy %q: got %v", frozen, policy, flipped.ProjectionError)
 			require.ErrorIs(t, flipped.Err(), aipapi.ErrCapabilityReject, "frozen=%v policy %q: got %v", frozen, policy, flipped.Err())
@@ -153,35 +131,25 @@ func TestAdmitCandidate_refusalProjectionRejectMatchesLegacyTwin(t *testing.T) {
 }
 
 // Mixed incapability (refusal plus reasoning replay, in either part
-// order) must restate with the full negotiation Missing set the legacy
-// twin computes, not just the capability behind the first projection
-// failure.
-func TestAdmitCandidate_mixedRefusalAndReasoningRejectMatchesLegacyTwin(t *testing.T) {
+// order) must restate with the full negotiation Missing set, not just
+// the capability behind the first projection failure.
+func TestAdmitCandidate_mixedRefusalAndReasoningRejectRestated(t *testing.T) {
 	t.Parallel()
 
 	reasoning := &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "thought"}
 	orders := map[string]struct {
-		itemParts   []aipapi.ContentPart
-		legacyParts []aipapi.Part
+		itemParts []aipapi.ContentPart
 	}{
 		"reasoning_first": {
 			itemParts: []aipapi.ContentPart{
 				{Kind: aipapi.ContentPartReasoning, Reasoning: reasoning},
 				{Kind: aipapi.ContentPartRefusal, Refusal: "no"},
 			},
-			legacyParts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: reasoning},
-				{Kind: aipapi.PartRefusal, Text: "no"},
-			},
 		},
 		"refusal_first": {
 			itemParts: []aipapi.ContentPart{
 				{Kind: aipapi.ContentPartRefusal, Refusal: "no"},
 				{Kind: aipapi.ContentPartReasoning, Reasoning: reasoning},
-			},
-			legacyParts: []aipapi.Part{
-				{Kind: aipapi.PartRefusal, Text: "no"},
-				{Kind: aipapi.PartReasoning, Reasoning: reasoning},
 			},
 		},
 	}
@@ -199,10 +167,6 @@ func TestAdmitCandidate_mixedRefusalAndReasoningRejectMatchesLegacyTwin(t *testi
 				Content: order.itemParts,
 			},
 		}}
-		legacyCall := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: order.legacyParts},
-		}}
 		for _, frozen := range []bool{false, true} {
 			for _, policy := range []aipapi.AttemptPolicy{aipapi.AttemptLogSkip, aipapi.AttemptReject, ""} {
 				admit := func(call aipapi.Call) aipapi.CandidateAdmissionResult {
@@ -219,10 +183,6 @@ func TestAdmitCandidate_mixedRefusalAndReasoningRejectMatchesLegacyTwin(t *testi
 					return aipapi.AdmitCandidate(in)
 				}
 				flipped := admit(itemCall)
-				legacy := admit(legacyCall)
-				require.Equal(t, legacy.Kind, flipped.Kind, "%s frozen=%v policy %q: kind mismatch (flipped=%+v legacy=%+v)", name, frozen, policy, flipped, legacy)
-				require.Equal(t, legacy.Capability.Missing, flipped.Capability.Missing, "%s frozen=%v policy %q: missing mismatch", name, frozen, policy)
-				require.Equal(t, legacy.Capability.Downgraded, flipped.Capability.Downgraded, "%s frozen=%v policy %q: downgraded mismatch", name, frozen, policy)
 				require.Nil(t, flipped.ProjectionError, "%s frozen=%v policy %q: got %v", name, frozen, policy, flipped.ProjectionError)
 				require.Equal(t, aipapi.NegotiationReject, flipped.Kind, "%s frozen=%v policy %q: mixed incapability must reject", name, frozen, policy)
 				require.Contains(t, flipped.Capability.Missing, aipapi.CapabilityAssistantRefusal, "%s frozen=%v policy %q", name, frozen, policy)

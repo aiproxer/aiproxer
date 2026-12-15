@@ -81,8 +81,8 @@ func TestLive_CommandCodeOpenAI(t *testing.T) {
 	}
 	cl := service.NewCompatClient(cfg, hc, key, service.ProviderHooks())
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Respond with the single word PONG"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Respond with the single word PONG"}}},
 		},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationOpenAIChatCompletions,

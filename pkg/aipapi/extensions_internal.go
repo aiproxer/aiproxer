@@ -26,8 +26,20 @@ func isFrontendWireMetadataExtensionKey(key string) bool {
 	return strings.HasPrefix(key, "nvidia.extra_body.") || strings.HasPrefix(key, "openrouter.")
 }
 
-func isNonProtocolExtensionKey(key string) bool {
+// IsInternalExtensionKey reports whether an Extensions key is a
+// proxy-internal carrier rather than a literal wire passthrough field:
+// either a key in the reserved "aip." namespace (set only by proxy code)
+// or a frontend wire-metadata key (model hints, stream options, and the
+// openrouter./nvidia.extra_body. carrier namespaces) that adapters
+// consume. Internal carriers must never surface as literal wire keys on
+// another protocol, so outbound encoders merging passthrough extensions
+// suppress them with this predicate.
+func IsInternalExtensionKey(key string) bool {
 	return isProxyInternalExtensionKey(key) || isFrontendWireMetadataExtensionKey(key)
+}
+
+func isNonProtocolExtensionKey(key string) bool {
+	return IsInternalExtensionKey(key)
 }
 
 func nonInternalExtensionKeys(extensions map[string]jsoncodec.RawMessage) []string {

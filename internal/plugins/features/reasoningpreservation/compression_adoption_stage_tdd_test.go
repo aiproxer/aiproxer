@@ -153,10 +153,13 @@ func TestTDD_Adoption_SuccessAttach_StatsCorrelationShadow(t *testing.T) {
 	// Since shadow always original, call should have original reasoning restored, not surrogate text
 	require.True(t, callHasReasoning(call), "shadow must restore original, not surrogate")
 	// Ensure surrogate text not in call
-	for _, m := range call.Messages {
-		for _, pt := range m.Parts {
-			if pt.Reasoning != nil {
-				require.NotEqual(t, strings.Repeat("b", 10), pt.Reasoning.Text, "shadow must not use surrogate text")
+	for _, item := range call.Items {
+		if item.Reasoning != nil && item.Reasoning.Reasoning != nil {
+			require.NotEqual(t, strings.Repeat("b", 10), item.Reasoning.Reasoning.Text, "shadow must not use surrogate text")
+		}
+		for _, cp := range item.Content {
+			if cp.Reasoning != nil {
+				require.NotEqual(t, strings.Repeat("b", 10), cp.Reasoning.Text, "shadow must not use surrogate text")
 			}
 		}
 	}

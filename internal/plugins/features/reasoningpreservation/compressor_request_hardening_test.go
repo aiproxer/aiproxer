@@ -116,7 +116,7 @@ func TestCompressorRequest_Hardened_PrivateDetachedEnvelope(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, req.Call)
-	require.Nil(t, req.Call.Messages)
+	require.True(t, req.Call.HasItemAuthority())
 	require.Len(t, req.Call.Items, 1)
 	require.Len(t, req.Call.Instructions, 1)
 	assert.Equal(t, aipapi.RoleSystem, req.Call.Instructions[0].Role)

@@ -104,7 +104,7 @@ func TestService_OptionFailureWithdrawsAndResets(t *testing.T) {
 							t.Fatal(err)
 						}
 						consume(t, first)
-						call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("onetwo")}}, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}})
+						call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "onetwo"}}}, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}})
 						if stage == "pooled-reset" {
 							call.Options.ReasoningEffort = ""
 						}
@@ -230,7 +230,7 @@ func TestService_ExecuteCancelTerminalAndCleanup(t *testing.T) {
 	svc, adapter, _, _ := serviceFixture(t, "api_key")
 	adapter.blockPrompt = true
 	inst := configureFixture(t, svc, "api_key")
-	inv := backendplugin.Invocation{RequestID: "cancel", AttemptID: "attempt", ALegID: "a", BLegID: "b", NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3", ProxyOwnedSessionID: "client", Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{wireText("hi")}}}}
+	inv := backendplugin.Invocation{RequestID: "cancel", AttemptID: "attempt", ALegID: "a", BLegID: "b", NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3", ProxyOwnedSessionID: "client", Items: []backendplugin.InvocationItem{wireItem("m1", backendplugin.RoleUser, "hi")}}
 	wire := &executeCapture{ctx: t.Context(), invocation: &inv, negotiated: true, cancelTurn: true}
 	if err := inst.Execute(wire); err != nil {
 		t.Fatal(err)
@@ -266,7 +266,7 @@ func TestService_ExecuteCancelDeadlineQuiescesUnresponsivePeer(t *testing.T) {
 	svc, adapter, _, _ := serviceFixture(t, "api_key")
 	adapter.blockPrompt, adapter.stallCancel = true, true
 	inst := configureFixture(t, svc, "api_key")
-	inv := backendplugin.Invocation{RequestID: "deadline", AttemptID: "attempt", ALegID: "a", BLegID: "b", NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3", Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{wireText("hi")}}}}
+	inv := backendplugin.Invocation{RequestID: "deadline", AttemptID: "attempt", ALegID: "a", BLegID: "b", NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3", Items: []backendplugin.InvocationItem{wireItem("m1", backendplugin.RoleUser, "hi")}}
 	wire := &executeCapture{ctx: t.Context(), invocation: &inv, negotiated: true, cancelTurn: true}
 	start := time.Now()
 	if err := inst.Execute(wire); err != nil {
@@ -304,7 +304,7 @@ func TestService_MalformedAdmissionWithdrawsRootBeforeReuse(t *testing.T) {
 			}
 			consume(t, first)
 			call := turnCall()
-			call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("onetwo")}}, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}})
+			call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "onetwo"}}}, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}})
 			_, err = inst.eng.Open(t.Context(), call)
 			if err == nil || !adapter.processes[0].stopped() || adapter.processes[0].prompts != 1 {
 				t.Fatalf("malformed admission: %v", err)
@@ -351,7 +351,7 @@ func TestService_DivergenceAndIdleReapReplaceOwnedRoot(t *testing.T) {
 				if idle {
 					time.Sleep(2 * time.Second)
 				} else {
-					call.Messages[0].Parts = []aipapi.Part{aipapi.TextPart("edited")}
+					call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "edited"}}
 				}
 				next, err := inst.eng.Open(t.Context(), call)
 				if err != nil {

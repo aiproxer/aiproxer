@@ -25,9 +25,25 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
+// orderedCall converts an ordinary legacy fixture to its ordered
+// item-authority equivalent via the production candidate adaptation, so
+// mapper tests exercise the ordered path at equal assertion strength.
+func orderedCall(t *testing.T, call aipapi.Call) aipapi.Call {
+	t.Helper()
+	target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	ordered, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
+	if err != nil {
+		t.Fatalf("adapt fixture to ordered: %v", err)
+	}
+	if !ordered.HasItemAuthority() {
+		t.Fatal("fixture must carry item authority after adaptation")
+	}
+	return ordered
+}
+
 func TestConverseStreamInputForCall_validateRejectsInvalidCall(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{ID: "bad", Messages: nil}
+	call := aipapi.Call{ID: "bad", Items: nil}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
 	_, err := backend.ConverseStreamInputForCall(&call, cand)
 	if err == nil {
@@ -40,14 +56,12 @@ func TestConverseStreamInputForCall_textOnly(t *testing.T) {
 	call := aipapi.Call{
 		ID:      "t1",
 		Options: aipapi.GenerationOptions{StopSequences: []string{"END", "done"}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "anthropic.claude-3-haiku-20240307-v1:0"},
 	}
+	call = orderedCall(t, call)
 	in, err := backend.ConverseStreamInputForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -67,11 +81,8 @@ func TestConverseStreamInputForCall_modelFromExtensions(t *testing.T) {
 	t.Parallel()
 	rawModel, _ := json.Marshal("us.anthropic.foo")
 	call := aipapi.Call{
-		ID: "t2",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
-		}},
+		ID:         "t2",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		Extensions: map[string]json.RawMessage{"bedrock.modelId": rawModel},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID}}
@@ -92,12 +103,10 @@ func TestConverseStreamInputForCall_systemInstructions(t *testing.T) {
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("Be brief.")},
 		}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
+	call = orderedCall(t, call)
 	in, err := backend.ConverseStreamInputForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -111,13 +120,8 @@ func TestConverseStreamInputForCall_systemInstructions(t *testing.T) {
 // https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html
 func TestConverseStreamInputForCall_preservesInlineSystemHistory(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("leading instruction")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("answer")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next question")}},
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("inline instruction")}},
-	}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "leading instruction"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "answer"}}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "next question"}}}, {Kind: aipapi.ItemKindMessage, ID: "m5", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "inline instruction"}}}}}
+	call = orderedCall(t, call)
 	in, err := backend.ConverseStreamInputForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}})
 	if err != nil {
 		t.Fatal(err)
@@ -146,14 +150,12 @@ func TestConverseStreamInputForCall_maxOutputTokensInt32Bound(t *testing.T) {
 	t.Parallel()
 	maxTok := math.MaxInt32
 	call := aipapi.Call{
-		ID: "mt",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:      "mt",
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxTok},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
+	call = orderedCall(t, call)
 	in, err := backend.ConverseStreamInputForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -174,17 +176,11 @@ func TestConverseStreamInputForCall_multimodalWireJSON(t *testing.T) {
 	pdfB64 := base64.StdEncoding.EncodeToString(pdf)
 
 	call := aipapi.Call{
-		ID: "mm",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("x"),
-				{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64," + pngB64},
-				aipapi.FilePart("data:application/pdf;base64,"+pdfB64, "application/pdf", "f.pdf"),
-			},
-		}},
+		ID:    "mm",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64," + pngB64}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64," + pdfB64, FileMIME: "application/pdf", FileName: "f.pdf"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
+	call = orderedCall(t, call)
 	in, err := backend.ConverseStreamInputForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -211,11 +207,8 @@ func TestConverseStreamInputForCall_toolsAndToolChoice(t *testing.T) {
 		},
 	})
 	call := aipapi.Call{
-		ID: "tools",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("weather?")},
-		}},
+		ID:    "tools",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather?"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "get_weather",
 			Description: "wx",
@@ -224,6 +217,7 @@ func TestConverseStreamInputForCall_toolsAndToolChoice(t *testing.T) {
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired, Name: "get_weather"},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
+	call = orderedCall(t, call)
 	in, err := backend.ConverseStreamInputForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -284,23 +278,11 @@ func TestUpstreamError_returnsResponseError(t *testing.T) {
 func TestConverseStreamInputForCall_toolResultMessage(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "tool-res",
-		Messages: []aipapi.Message{
-			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("call the tool")},
-			},
-			{
-				Role: aipapi.RoleTool,
-				Parts: []aipapi.Part{{
-					Kind:       aipapi.PartToolResult,
-					ToolCallID: "toolu_01",
-					Content:    json.RawMessage(`{"ok":true}`),
-				}},
-			},
-		},
+		ID:    "tool-res",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "call the tool"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "toolu_01", Name: "tool", Arguments: string(json.RawMessage(`{}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "toolu_01", Output: string(json.RawMessage(`{"ok":true}`)), RawOutput: true}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
+	call = orderedCall(t, call)
 	in, err := backend.ConverseStreamInputForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -312,5 +294,47 @@ func TestConverseStreamInputForCall_toolResultMessage(t *testing.T) {
 	s := string(raw)
 	if !strings.Contains(s, "ToolUseId") || !strings.Contains(s, "toolu_01") {
 		t.Fatalf("expected toolResult mapping, got: %s", s)
+	}
+}
+
+func TestConverseStreamInputForCall_envelopeToolCallWirePreserved(t *testing.T) {
+	t.Parallel()
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "m"}}
+	// 2601-06A: canonical tool-call carrier (id/name on the part); the
+	// checked projection no longer accepts envelope-only legacy carriers.
+	envelope := aipapi.Call{
+		ID:    "wire-envelope",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "go"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c9", Name: "w", Arguments: string(json.RawMessage(`{"x":2}`))}}},
+		Tools: []aipapi.ToolDef{{Name: "w", Parameters: json.RawMessage(`{"type":"object"}`)}},
+	}
+	envelopeIn, err := backend.ConverseStreamInputForCall(&envelope, cand)
+	if err != nil {
+		t.Fatalf("envelope legacy: %v", err)
+	}
+	ordered := aipapi.Call{
+		ID: "wire-envelope",
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "go"}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c9", Name: "w", Arguments: `{"x":2}`}},
+		},
+		Tools: []aipapi.ToolDef{{Name: "w", Parameters: json.RawMessage(`{"type":"object"}`)}},
+	}
+	orderedIn, err := backend.ConverseStreamInputForCall(&ordered, cand)
+	if err != nil {
+		t.Fatalf("ordered: %v", err)
+	}
+	envelopeWire, err := json.Marshal(envelopeIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orderedWire, err := json.Marshal(orderedIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(orderedWire), "c9") {
+		t.Fatalf("ordered wire missing tool use id: %s", orderedWire)
+	}
+	if string(envelopeWire) != string(orderedWire) {
+		t.Fatalf("ordered wire differs from envelope legacy wire\nenvelope: %s\nordered: %s", envelopeWire, orderedWire)
 	}
 }

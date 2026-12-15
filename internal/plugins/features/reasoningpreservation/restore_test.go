@@ -1,7 +1,9 @@
 package reasoningpreservation_test
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/reasoningpreservation"
@@ -225,6 +227,144 @@ func TestRestoreMissingReasoning_stateErrorPolicies(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Claim: restoring an artifact whose Responses part carries only the
+// opaque envelope backfills the canonical carriers (identity, status,
+// summary, encrypted_content) on the restored part, so the restored item
+// is encodable on carrier-reading egress instead of failing the
+// OpenResponses request encoder as envelope-only (#2886).
+// Source: restore already reads the envelope identity at
+// restore; the restored clone must carry the same canonical carriers a
+// dual-carrying capture would have stored.
+// Mutant: restore clones the envelope-only part unchanged -> restored
+// part has no SummaryPresent/EncryptedContentPresent -> FAIL; measure
+// RestoredBytes on the stored pre-backfill part -> FAIL.
+func TestRestoreMissingReasoning_BackfillsEnvelopeCarriers2886(t *testing.T) {
+	t.Parallel()
+	visible := []aipapi.Part{aipapi.TextPart("visible answer")}
+	anchor := anchorFor(t, visible...)
+	envelope := json.RawMessage(`{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"plan"}],"encrypted_content":"enc-opaque","status":"incomplete"}`)
+	stored := reasoningPart(aipapi.ReasoningDialectOpenAIResponsesItemV1, "", "", envelope)
+	artifacts := []reasoningpreservation.TurnArtifact{
+		turnArtifact("art-env", anchor, placedReasoning(0, stored)),
+	}
+	call := itemsCallOf(t, assistantMsg(visible...))
+	got := restoreMissing(t, reasoningpreservation.RestoreInput{
+		Action:        reasoningpreservation.ActionRestore,
+		Call:          &call,
+		Artifacts:     artifacts,
+		Eligible:      true,
+		ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1}},
+	})
+	if !got.Mutated || got.RestoredCount != 1 {
+		t.Fatalf("expected one restored turn, got=%+v", got)
+	}
+	if len(call.Items) < 1 || call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[0].Reasoning == nil || call.Items[0].Reasoning.Reasoning == nil {
+		t.Fatalf("restored reasoning item missing, items=%+v", call.Items)
+	}
+	rp := call.Items[0].Reasoning.Reasoning
+	if call.Items[0].ID != "rs_1" || rp.ID != "rs_1" {
+		t.Fatalf("identity carriers = item %q part %q, want rs_1/rs_1", call.Items[0].ID, rp.ID)
+	}
+	if !rp.SummaryPresent || !strings.Contains(string(rp.Summary), "plan") {
+		t.Fatalf("summary carrier = %s present=%v, want plan summary", rp.Summary, rp.SummaryPresent)
+	}
+	if !rp.EncryptedContentPresent || string(rp.EncryptedContent) != `"enc-opaque"` {
+		t.Fatalf("encrypted carrier = %s present=%v, want enc-opaque", rp.EncryptedContent, rp.EncryptedContentPresent)
+	}
+	if rp.Status != aipapi.ItemStatusIncomplete {
+		t.Fatalf("status carrier = %q, want incomplete", rp.Status)
+	}
+	if want := aipapi.ReasoningPayloadBytes(rp); got.RestoredBytes != want {
+		t.Fatalf("restored bytes = %d, want %d (the restored part, not the stored envelope-only part)", got.RestoredBytes, want)
+	}
+}
+
+// Claim: restoring an artifact whose Responses envelope is not
+// canonizable (or whose canonized id cannot be an item reference) leaves
+// the restored part exactly as stored: no carriers are backfilled from
+// lenient parsing, valid stored carriers are not wiped, and the item
+// stays id-less instead of splitting identity between Item.ID and
+// part.ID (#2886 review remediation). Such a part therefore stays
+// envelope-only and the OpenResponses request encoder fails closed on
+// it explicitly, rather than carrier-reading egress emitting the
+// leniently parsed invalid fields under a restored identity.
+// Source: PR #2980 decision 3 — uncanonizable envelopes are deliberately
+// left unchanged; no faithful carrier extraction exists for them.
+// Mutant: backfill via lenient envelope parsing -> missing-summary
+// envelope sets part.ID (bypassing fail-closed), invalid shapes write
+// summary:null/status:bogus onto the part, stored carriers are wiped,
+// and an oversize id splits Item.ID from part.ID -> FAIL.
+func TestRestoreMissingReasoning_UncanonicalizableEnvelopeLeavesPartUnchanged2886(t *testing.T) {
+	t.Parallel()
+	oversizeID := strings.Repeat("r", aipapi.MaxItemReferenceIDBytes+1)
+	for name, tc := range map[string]struct {
+		envelope         string
+		preserveCarriers bool
+	}{
+		"missing summary": {
+			envelope: `{"id":"rs_1"}`,
+		},
+		"invalid carrier shapes": {
+			envelope: `{"id":"rs_1","type":"other","summary":null,"content":null,"encrypted_content":42,"status":"bogus"}`,
+		},
+		"oversize id": {
+			envelope: `{"id":"` + oversizeID + `","summary":[]}`,
+		},
+		"preserves stored carriers": {
+			envelope:         `{"id":"rs_1"}`,
+			preserveCarriers: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			visible := []aipapi.Part{aipapi.TextPart("visible answer")}
+			anchor := anchorFor(t, visible...)
+			envelope := json.RawMessage(tc.envelope)
+			stored := reasoningPart(aipapi.ReasoningDialectOpenAIResponsesItemV1, "", "", envelope)
+			if tc.preserveCarriers {
+				stored.Reasoning.Summary = json.RawMessage(`[{"type":"summary_text","text":"keep"}]`)
+				stored.Reasoning.SummaryPresent = true
+				stored.Reasoning.EncryptedContent = json.RawMessage(`"keep"`)
+				stored.Reasoning.EncryptedContentPresent = true
+			}
+			artifacts := []reasoningpreservation.TurnArtifact{
+				turnArtifact("art-env", anchor, placedReasoning(0, stored)),
+			}
+			call := itemsCallOf(t, assistantMsg(visible...))
+			got := restoreMissing(t, reasoningpreservation.RestoreInput{
+				Action:        reasoningpreservation.ActionRestore,
+				Call:          &call,
+				Artifacts:     artifacts,
+				Eligible:      true,
+				ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1}},
+			})
+			if !got.Mutated || got.RestoredCount != 1 {
+				t.Fatalf("expected one restored turn, got=%+v", got)
+			}
+			if len(call.Items) < 1 || call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[0].Reasoning == nil || call.Items[0].Reasoning.Reasoning == nil {
+				t.Fatalf("restored reasoning item missing, items=%+v", call.Items)
+			}
+			rp := call.Items[0].Reasoning.Reasoning
+			if call.Items[0].ID != "" || rp.ID != "" {
+				t.Fatalf("identity must stay unset, got item %q part %q", call.Items[0].ID, rp.ID)
+			}
+			if string(rp.Opaque) != tc.envelope {
+				t.Fatalf("opaque must pass through verbatim, got %s", rp.Opaque)
+			}
+			if rp.Status != "" {
+				t.Fatalf("status carrier must stay unset, got %q", rp.Status)
+			}
+			if tc.preserveCarriers {
+				if !rp.SummaryPresent || !strings.Contains(string(rp.Summary), "keep") || !rp.EncryptedContentPresent || string(rp.EncryptedContent) != `"keep"` {
+					t.Fatalf("stored carriers must survive, got summary=%s present=%v encrypted=%s present=%v", rp.Summary, rp.SummaryPresent, rp.EncryptedContent, rp.EncryptedContentPresent)
+				}
+			} else if rp.SummaryPresent || rp.ContentPresent || rp.EncryptedContentPresent {
+				t.Fatalf("no carriers may be backfilled, got summary=%s/%v content=%s/%v encrypted=%s/%v", rp.Summary, rp.SummaryPresent, rp.Content, rp.ContentPresent, rp.EncryptedContent, rp.EncryptedContentPresent)
+			}
+		})
+	}
 }
 
 func TestRestoreMissingReasoning_conflictingNeverOverwritten(t *testing.T) {

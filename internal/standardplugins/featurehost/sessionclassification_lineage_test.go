@@ -183,10 +183,7 @@ func lineageCall(clientSessionID, resumeToken, selector, operation, userAgent st
 			ClientSessionID: clientSessionID,
 			ResumeToken:     resumeToken,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("summarize the diff")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "summarize the diff"}}}},
 		Options: aipapi.GenerationOptions{Temperature: &temperature},
 		Invocation: aipapi.Invocation{
 			Operation:       aipapi.Operation(operation),

@@ -25,6 +25,20 @@ type KeepaliveConfig struct {
 	Interval time.Duration
 	// NewKeepalive builds the synthetic event. Nil selects DefaultKeepaliveEvent.
 	NewKeepalive func() aipapi.Event
+	// Wheel, when set, replaces the per-instance idle timer with a slot on
+	// the shared wheel: Recv arms it with one atomic Touch per call and a
+	// worker signals the idle notification. The reader goroutine stays:
+	// event-level consumers race a blocking inner Recv against idleness,
+	// which no API on EventStream can do without a concurrent reader. Nil
+	// keeps the legacy per-instance timer.
+	//
+	// No production caller wires a wheel here: the production wheel consumer
+	// is frontendpipe's direct SSE pump, which writes keepalive comments
+	// itself and never wraps the stream in Keepalive. This field is retained
+	// as the API-compatible, tested wheel backing for event-level consumers.
+	// Interval semantics diverge from the legacy timer for Interval <= 0:
+	// legacy fires immediately, the wheel clamps to one tick.
+	Wheel *TimerWheel
 }
 
 // KeepaliveEventCode is the WarningCode used for canonical keepalive events.
@@ -64,6 +78,11 @@ type Keepalive struct {
 	shutdownErr  error
 	result       chan item
 	done         chan struct{}
+
+	// wheelSlot and idleNotify are the wheel-backed idle signal (see
+	// KeepaliveConfig.Wheel); both nil on the legacy timer path.
+	wheelSlot  *WheelSlot
+	idleNotify chan struct{}
 
 	// idleTimer is the single wait timer reused by every Recv of this stream.
 	// Recv runs once per streamed event, so a timer allocated per call would
@@ -120,15 +139,26 @@ func NewKeepalive(s aipapi.EventStream, cfg KeepaliveConfig) (*Keepalive, error)
 	if kaFn == nil {
 		kaFn = DefaultKeepaliveEvent
 	}
-	return &Keepalive{
+	k := &Keepalive{
 		inner: s,
 		cfg: KeepaliveConfig{
 			Interval:     cfg.Interval,
 			NewKeepalive: kaFn,
+			Wheel:        cfg.Wheel,
 		},
 		result: make(chan item, 2),
 		done:   make(chan struct{}),
-	}, nil
+	}
+	if cfg.Wheel != nil {
+		k.idleNotify = make(chan struct{}, 1)
+		k.wheelSlot = cfg.Wheel.NewSlot(cfg.Interval, func() {
+			select {
+			case k.idleNotify <- struct{}{}:
+			default:
+			}
+		})
+	}
+	return k, nil
 }
 
 func (k *Keepalive) startReader() {
@@ -277,8 +307,26 @@ func (k *Keepalive) Recv(ctx context.Context) (aipapi.Event, error) {
 
 	kaFn := k.cfg.NewKeepalive
 
-	timer := k.armIdleTimer()
-	defer timer.Stop()
+	// Idle signal: the wheel slot (armed by one atomic Touch) or the legacy
+	// per-instance timer. The untaken channel stays nil and blocks.
+	var idleC <-chan time.Time
+	var wheelC <-chan struct{}
+	if k.wheelSlot != nil {
+		k.wheelSlot.Touch()
+		// Drop a notification buffered during a prior Recv that returned a
+		// real event instead: it describes an idle period that already ended,
+		// and the legacy timer path has no equivalent stale signal because
+		// armIdleTimer rearms a fresh interval per Recv.
+		select {
+		case <-k.idleNotify:
+		default:
+		}
+		wheelC = k.idleNotify
+	} else {
+		timer := k.armIdleTimer()
+		defer timer.Stop()
+		idleC = timer.C
+	}
 
 	select {
 	case <-ctx.Done():
@@ -296,7 +344,16 @@ func (k *Keepalive) Recv(ctx context.Context) (aipapi.Event, error) {
 			return aipapi.Event{}, context.Canceled
 		}
 		return it.ev, it.err
-	case <-timer.C:
+	case <-wheelC:
+		// Wheel fired: same preference for caller cancellation and buffered
+		// real events as the timer branch below.
+		select {
+		case <-ctx.Done():
+			return aipapi.Event{}, ctx.Err()
+		default:
+		}
+		return preferBufferedItemOrKeepalive(k.result, kaFn)
+	case <-idleC:
 		// If ctx was canceled in the same window as the timer, prefer cancellation
 		// over emitting a keepalive.
 		select {
@@ -342,6 +399,9 @@ func (k *Keepalive) Close() error {
 		close(k.done)
 		k.abortCurrentRead()
 		k.stopAbortWatch()
+		if k.wheelSlot != nil {
+			k.wheelSlot.Release()
+		}
 		k.shutdownErr = k.inner.Close()
 		k.readerWG.Wait()
 	})

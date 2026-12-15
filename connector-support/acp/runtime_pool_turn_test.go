@@ -206,7 +206,10 @@ func TestClaimForTurn_LegacyInUseMarkerIsNotWaited(t *testing.T) {
 // least recently active idle runtime is the one that is retired.
 func TestRuntimePool_MaxRuntimesRetiresTheOldestIdleRuntime(t *testing.T) {
 	t.Parallel()
-	pool := NewRuntimePool(RuntimePoolConfig{MaxRuntimes: 2, ClaimWait: 5 * time.Second})
+	// Generous ClaimWait: reserveCapacity below joins the eviction
+	// retirement via the capacity signal, and the retirement goroutine
+	// may not be scheduled promptly on a loaded windows-latest runner.
+	pool := NewRuntimePool(RuntimePoolConfig{MaxRuntimes: 2, ClaimWait: 30 * time.Second})
 	t.Cleanup(func() { _ = pool.Close() })
 
 	oldest := RuntimeKey{Workspace: "/tmp/p", Model: "agent", ClientSession: "oldest"}
@@ -216,7 +219,13 @@ func TestRuntimePool_MaxRuntimesRetiresTheOldestIdleRuntime(t *testing.T) {
 	oldestTransport := &closeTrackingTransport{}
 	pool.SetProcess(oldest, newFakeProcess(t), oldestTransport, "session", "", "agent-bin")
 	pool.Release(oldest)
-	pool.SetProcess(middle, newFakeProcess(t), &closeTrackingTransport{}, "session", "", "agent-bin")
+	// Separate the activity timestamps beyond the Windows timer tick
+	// (<=15.6ms): on
+	// windows-latest the two releases can land in the same tick, and the
+	// unstable victim sort then picks the middle runtime instead.
+	time.Sleep(20 * time.Millisecond)
+	middleTransport := &closeTrackingTransport{}
+	pool.SetProcess(middle, newFakeProcess(t), middleTransport, "session", "", "agent-bin")
 	pool.Release(middle)
 
 	if _, err := pool.Acquire(newest); err != nil {
@@ -225,8 +234,15 @@ func TestRuntimePool_MaxRuntimesRetiresTheOldestIdleRuntime(t *testing.T) {
 	if err := pool.reserveCapacity(t.Context(), newest); err != nil {
 		t.Fatalf("reserve capacity: %v", err)
 	}
-	// The eviction retires the victim in a pool-owned goroutine: the bound is
-	// never enforced by blocking the request on a process-tree cleanup.
+	// reserveCapacity returns only after the eviction retirement has
+	// completed and signalled (a retiring slot still counts live), so by
+	// now the victim's transport is closed; only its slot removal may lag
+	// in the narrow post-close window, which waitFor covers. Asserting the
+	// middle transport stayed open here catches a wrong-victim eviction
+	// deterministically at this point, not by later racing assertions.
+	if middleTransport.closeCount() != 0 {
+		t.Fatal("the bound retired the middle runtime instead of the oldest idle one")
+	}
 	waitFor(t, 0, 0, "the oldest idle runtime is retired", func() bool {
 		return oldestTransport.closeCount() == 1 && pool.Get(oldest) == nil
 	})

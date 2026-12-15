@@ -34,7 +34,7 @@ type Hooks struct {
 	Close    func() error
 	// PreparePolicy and BindPolicyCommands are paired optional process-policy hooks.
 	PreparePolicy      PreparePolicy
-	BindPolicyCommands func(PolicyCommand)
+	BindPolicyCommands func(PolicyCommandExecutor)
 }
 
 // PreparePolicy prepares a detached immutable candidate. The returned commit is
@@ -43,6 +43,13 @@ type PreparePolicy func(context.Context, yaml.Node) (commit func(), err error)
 
 // PolicyCommand admits a preparation through the host reload coordinator.
 type PolicyCommand func(context.Context, func(context.Context) (commit func(), err error)) (sdkreload.Result, error)
+
+// PolicyCommandExecutor is the narrow capability handed to the attachment
+// at bind time: it admits preparations through the coordinator without
+// transferring the coordinator as a callable value.
+type PolicyCommandExecutor interface {
+	PolicyCommand(context.Context, func(context.Context) (commit func(), err error)) (sdkreload.Result, error)
+}
 
 // PolicyRejection is a finite, value-free reason from the process attachment.
 // Category must be invalid or restart-required. Reason must not contain input values.

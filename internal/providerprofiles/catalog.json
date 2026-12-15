@@ -191,33 +191,6 @@
   },
   {
     "api_version": "aip.provider-profile/v1",
-    "id": "meta",
-    "family": "openai-responses-compatible",
-    "endpoint": {
-      "base_url": "https://api.meta.ai/v1",
-      "path_policy": "family_default"
-    },
-    "auth": {
-      "mode": "bearer_env",
-      "env_var": "META_MODEL_API_KEY"
-    },
-    "models": {
-      "discovery": "family_default",
-      "namespace": {
-        "mode": "preserve"
-      }
-    },
-    "capabilities": {
-      "disable": [
-        "vision",
-        "documents",
-        "reasoning",
-        "parallel_tool_calls"
-      ]
-    }
-  },
-  {
-    "api_version": "aip.provider-profile/v1",
     "id": "deepseek-responses",
     "family": "openai-responses-compatible",
     "endpoint": {

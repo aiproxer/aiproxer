@@ -36,6 +36,7 @@ type StateMachine struct {
 
 	trajectory           []aipapi.Item
 	usage                UsageStats
+	usageSelected        bool // explicit client-visible usage perspective selected
 	streamErr            *aipapi.StreamError
 	localTerminalMessage string
 
@@ -44,6 +45,12 @@ type StateMachine struct {
 	activeItem        *aipapi.Item
 	activeContentIdx  int
 	activeContentPart *aipapi.ContentPart
+	// activeReasoningPartComplete marks that the active reasoning item was
+	// populated by a complete EventReasoningPart. A progressive reasoning
+	// event (delta, signature delta, opaque delta) after a complete part
+	// is a distinct segment and must open a new item instead of appending
+	// to the completed part; consecutive complete parts already split.
+	activeReasoningPartComplete bool
 	// activeToolCalls keeps parallel/interleaved tool-call state keyed by the
 	// canonical call ID. The trajectory index is stable for the lifetime of a
 	// response, so deltas never depend on whichever item is currently active.
@@ -127,24 +134,26 @@ func (b *deltaBuffer) Truncate(length int) {
 // journal is reused between events: a long stream stops allocating here as soon
 // as its checkpoint slices reach capacity.
 type smSnapshot struct {
-	state                  StateMachineState
-	status                 string
-	sequenceNum            int
-	eventCount             int
-	resourceBytes          int
-	trajectoryLen          int
-	trajectoryWasNil       bool
-	itemCopies             []itemCheckpoint
-	toolChanges            []toolCallChange
-	usage                  UsageStats
-	streamErr              *aipapi.StreamError
-	activeItemIdx          int
-	activeContentIdx       int
-	responseCreatedEmitted bool
-	textBuffers            []bufferCheckpoint
-	textPartIndexes        []indexCheckpoint
-	reasoningBuffers       []bufferCheckpoint
-	toolArgBuffers         []bufferCheckpoint
+	state                       StateMachineState
+	status                      string
+	sequenceNum                 int
+	eventCount                  int
+	resourceBytes               int
+	trajectoryLen               int
+	trajectoryWasNil            bool
+	itemCopies                  []itemCheckpoint
+	toolChanges                 []toolCallChange
+	usage                       UsageStats
+	usageSelected               bool
+	streamErr                   *aipapi.StreamError
+	activeItemIdx               int
+	activeContentIdx            int
+	activeReasoningPartComplete bool
+	responseCreatedEmitted      bool
+	textBuffers                 []bufferCheckpoint
+	textPartIndexes             []indexCheckpoint
+	reasoningBuffers            []bufferCheckpoint
+	toolArgBuffers              []bufferCheckpoint
 }
 
 // reset empties the journal for the next event while keeping slice capacity.
@@ -177,6 +186,7 @@ func (sm *StateMachine) takeSnapshot() *smSnapshot {
 	snap.trajectoryLen = len(sm.trajectory)
 	snap.trajectoryWasNil = sm.trajectory == nil
 	snap.usage = sm.usage
+	snap.usageSelected = sm.usageSelected
 	// Keep the pre-event error value: it is nil on every streaming hot path, so
 	// the copy costs nothing there and still restores a rejected event exactly.
 	if sm.streamErr != nil {
@@ -185,6 +195,7 @@ func (sm *StateMachine) takeSnapshot() *smSnapshot {
 	}
 	snap.activeItemIdx = sm.activeItemIdx
 	snap.activeContentIdx = sm.activeContentIdx
+	snap.activeReasoningPartComplete = sm.activeReasoningPartComplete
 	snap.responseCreatedEmitted = sm.responseCreatedEmitted
 	sm.txActive = true
 	return snap
@@ -265,6 +276,7 @@ func (sm *StateMachine) restoreSnapshot(snap *smSnapshot) {
 		}
 	}
 	sm.usage = snap.usage
+	sm.usageSelected = snap.usageSelected
 	sm.streamErr = snap.streamErr
 	for _, change := range snap.toolChanges {
 		if change.present {
@@ -285,6 +297,7 @@ func (sm *StateMachine) restoreSnapshot(snap *smSnapshot) {
 	}
 	sm.activeItemIdx = snap.activeItemIdx
 	sm.activeContentIdx = snap.activeContentIdx
+	sm.activeReasoningPartComplete = snap.activeReasoningPartComplete
 	sm.responseCreatedEmitted = snap.responseCreatedEmitted
 	sm.rebindActivePointers()
 }
@@ -519,6 +532,7 @@ func (sm *StateMachine) startMessageItem(events *[]StreamEvent) error {
 	}
 	sm.activeItemIdx = len(sm.trajectory) - 1
 	sm.activeItem = &sm.trajectory[sm.activeItemIdx]
+	sm.activeReasoningPartComplete = false
 
 	wItem, err := EncodeItem(*sm.activeItem)
 	if err != nil {
@@ -545,12 +559,13 @@ func (sm *StateMachine) startMessageItem(events *[]StreamEvent) error {
 	}
 
 	wPart := encodeContentPart(*sm.activeContentPart, aipapi.RoleAssistant)
+	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 	*events = append(*events, StreamEvent{
 		Type:           "response.content_part.added",
 		SequenceNumber: sm.nextSeq(),
 		ItemID:         sm.activeItem.ID,
-		OutputIndex:    new(sm.activeItemIdx),
-		ContentIndex:   new(sm.activeContentIdx),
+		OutputIndex:    outputIndex,
+		ContentIndex:   contentIndex,
 		Part:           &wPart,
 	})
 	return nil
@@ -566,22 +581,24 @@ func (sm *StateMachine) closeActiveContentPart(events *[]StreamEvent) error {
 	sm.activeContentPart = &sm.activeItem.Content[sm.activeContentIdx]
 	wPart := encodeContentPart(*sm.activeContentPart, sm.activeItem.Role)
 	if sm.activeContentPart.Kind == aipapi.ContentPartText {
+		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 		*events = append(*events, StreamEvent{
 			Type:           "response.output_text.done",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    new(sm.activeItemIdx),
-			ContentIndex:   new(sm.activeContentIdx),
+			OutputIndex:    outputIndex,
+			ContentIndex:   contentIndex,
 			Text:           sm.activeContentPart.Text,
 		})
 	}
 
+	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 	*events = append(*events, StreamEvent{
 		Type:           "response.content_part.done",
 		SequenceNumber: sm.nextSeq(),
 		ItemID:         sm.activeItem.ID,
-		OutputIndex:    new(sm.activeItemIdx),
-		ContentIndex:   new(sm.activeContentIdx),
+		OutputIndex:    outputIndex,
+		ContentIndex:   contentIndex,
 		Part:           &wPart,
 	})
 
@@ -598,20 +615,32 @@ func (sm *StateMachine) closeActiveItem(events *[]StreamEvent) error {
 		// Tool calls are explicitly bounded by EventToolCallFinished.
 		sm.activeItem = nil
 		sm.activeItemIdx = -1
+		sm.activeReasoningPartComplete = false
 		return nil
 	}
 
 	sm.touchItem(sm.activeItemIdx)
 	sm.materializeItem(sm.activeItemIdx)
 	sm.activeItem = &sm.trajectory[sm.activeItemIdx]
-	sm.activeItem.Status = aipapi.ItemStatusCompleted
+	// Only an open item completes here; a terminal provider status such as
+	// incomplete is history and must not be rewritten.
+	if sm.activeItem.Status == "" || sm.activeItem.Status == aipapi.ItemStatusInProgress {
+		sm.activeItem.Status = aipapi.ItemStatusCompleted
+		if sm.activeItem.Reasoning != nil && sm.activeItem.Reasoning.Reasoning != nil {
+			rp := sm.activeItem.Reasoning.Reasoning
+			if rp.Status == "" || rp.Status == aipapi.ItemStatusInProgress {
+				rp.Status = aipapi.ItemStatusCompleted
+			}
+		}
+	}
 	if sm.activeItem.Kind == aipapi.ItemKindReasoning && sm.activeItem.Reasoning != nil && sm.activeItem.Reasoning.Reasoning != nil {
+		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.done",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    new(sm.activeItemIdx),
-			ContentIndex:   new(0),
+			OutputIndex:    outputIndex,
+			ContentIndex:   contentIndex,
 			Text:           sm.activeItem.Reasoning.Reasoning.Text,
 		})
 	}
@@ -629,6 +658,7 @@ func (sm *StateMachine) closeActiveItem(events *[]StreamEvent) error {
 
 	sm.activeItem = nil
 	sm.activeItemIdx = -1
+	sm.activeReasoningPartComplete = false
 	return nil
 }
 
@@ -657,6 +687,7 @@ func (sm *StateMachine) closeToolCallAt(idx int, events *[]StreamEvent) error {
 	if sm.activeItemIdx == idx {
 		sm.activeItem = nil
 		sm.activeItemIdx = -1
+		sm.activeReasoningPartComplete = false
 	}
 	return nil
 }
@@ -712,6 +743,20 @@ func ConservativeLegacyNormalize(envelope EnvelopeMetadata, options aipapi.Gener
 //go:fix inline
 func intPtr(i int) *int {
 	return new(i)
+}
+
+type streamIndexPair struct {
+	output  int
+	content int
+}
+
+// outputContentIndexPtrs returns pointers to both indexes from a single
+// allocation, so an event carrying output_index and content_index pays one
+// allocation instead of two. The marshaled values are identical to two
+// separate int pointers.
+func outputContentIndexPtrs(output, content int) (*int, *int) {
+	pair := &streamIndexPair{output: output, content: content}
+	return &pair.output, &pair.content
 }
 
 func cloneItems(items []aipapi.Item) []aipapi.Item {

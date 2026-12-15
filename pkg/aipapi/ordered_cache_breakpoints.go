@@ -195,9 +195,18 @@ func (c Call) OrderedCacheBreakpoints() ([]OrderedCacheAnchor, bool, error) {
 	return append([]OrderedCacheAnchor(nil), data.Anchors...), true, nil
 }
 
+// cacheCoordinateView is the legacy-shaped coordinate space ordered-cache
+// anchors name: projected instructions and messages plus tools. It is a
+// checked projection result, never a reconstructed Call.
+type cacheCoordinateView struct {
+	Instructions []Message
+	Messages     []Message
+	Tools        []ToolDef
+}
+
 // orderedCacheSlots returns automatic-cache targets in provider prefix order.
 // Explicit anchors are independently restricted to tools and text.
-func orderedCacheSlots(c Call) ([]OrderedCacheSlot, error) {
+func orderedCacheSlots(c cacheCoordinateView) ([]OrderedCacheSlot, error) {
 	var slots []OrderedCacheSlot
 	for i := range c.Tools {
 		slots = append(slots, OrderedCacheSlot{Scope: OrderedCacheScopeTool, Index: i})
@@ -282,7 +291,7 @@ func ValidateOrderedCacheBreakpoints(c Call) error {
 	if !present {
 		return nil
 	}
-	c, err = orderedCacheCoordinateView(c, anchors)
+	view, err := orderedCacheCoordinateView(c, anchors)
 	if err != nil {
 		return err
 	}
@@ -293,7 +302,7 @@ func ValidateOrderedCacheBreakpoints(c Call) error {
 	if autoPresent && len(anchors) > maxOrderedCacheAnchors-1 {
 		return &ValidationError{Field: "SemanticExtensions.Data.anchors", Message: "automatic and explicit breakpoints exceed the slot cap"}
 	}
-	slots, err := orderedCacheSlots(c)
+	slots, err := orderedCacheSlots(view)
 	if err != nil {
 		return err
 	}
@@ -305,7 +314,7 @@ func ValidateOrderedCacheBreakpoints(c Call) error {
 		if _, ok := seen[slot]; ok {
 			return &ValidationError{Field: "SemanticExtensions.Data.anchors", Message: "duplicate breakpoint position"}
 		}
-		if err := validateOrderedAnchorTarget(c, a); err != nil {
+		if err := validateOrderedAnchorTarget(view, a); err != nil {
 			return err
 		}
 		position := -1
@@ -350,7 +359,7 @@ func ValidateOrderedCacheBreakpoints(c Call) error {
 	return nil
 }
 
-func validateOrderedAnchorTarget(c Call, a OrderedCacheAnchor) error {
+func validateOrderedAnchorTarget(c cacheCoordinateView, a OrderedCacheAnchor) error {
 	switch a.Scope {
 	case OrderedCacheScopeTool:
 		if a.Index >= len(c.Tools) {
@@ -378,12 +387,12 @@ func ResolveOrderedCacheBreakpoints(c Call) error {
 	if err != nil || !present {
 		return err
 	}
-	c, err = orderedCacheCoordinateView(c, anchors)
+	view, err := orderedCacheCoordinateView(c, anchors)
 	if err != nil {
 		return err
 	}
 	for i, a := range anchors {
-		digest, err := orderedAnchorTargetDigest(c, a)
+		digest, err := orderedAnchorTargetDigest(view, a)
 		if err != nil || digest != a.Digest {
 			return &ValidationError{Field: fmt.Sprintf("SemanticExtensions.Data.anchors[%d]", i), Message: "breakpoint anchor does not match canonical content"}
 		}
@@ -391,9 +400,9 @@ func ResolveOrderedCacheBreakpoints(c Call) error {
 	return nil
 }
 
-func orderedCacheCoordinateView(c Call, anchors []OrderedCacheAnchor) (Call, error) {
+func orderedCacheCoordinateView(c Call, anchors []OrderedCacheAnchor) (cacheCoordinateView, error) {
 	if !c.HasItemAuthority() {
-		return c, nil
+		return cacheCoordinateView{Instructions: c.Instructions, Tools: c.Tools}, nil
 	}
 	needsView := false
 	for _, a := range anchors {
@@ -403,13 +412,13 @@ func orderedCacheCoordinateView(c Call, anchors []OrderedCacheAnchor) (Call, err
 	if needsView {
 		for _, item := range c.Items {
 			if item.MessageEnvelope == nil {
-				return Call{}, &ValidationError{Field: "Items", Message: "cache coordinates require original message correspondence"}
+				return cacheCoordinateView{}, &ValidationError{Field: "Items", Message: "cache coordinates require original message correspondence"}
 			}
 		}
 	} else if _, automatic, err := c.AutomaticCacheControl(); err != nil {
-		return Call{}, err
+		return cacheCoordinateView{}, err
 	} else if !automatic {
-		return c, nil
+		return cacheCoordinateView{Instructions: c.Instructions, Tools: c.Tools}, nil
 	}
 	requirements := DeriveProtocolRequirements(c)
 	target := DefaultLegacyProjectionTarget(nil, ReasoningReplaySupport{})
@@ -420,10 +429,9 @@ func orderedCacheCoordinateView(c Call, anchors []OrderedCacheAnchor) (Call, err
 	target.SupportedExtensions = requirements.ExtensionTypes
 	view, err := projectItemsToLegacyView(c, target, true, nil)
 	if err != nil {
-		return Call{}, err
+		return cacheCoordinateView{}, err
 	}
-	c.Items, c.Instructions, c.Messages = nil, view.Instructions, view.Messages
-	return c, nil
+	return cacheCoordinateView{Instructions: view.Instructions, Messages: view.Messages, Tools: c.Tools}, nil
 }
 
 // ResolveOrderedCacheBreakpointsAfterMutation additionally checks ambiguous
@@ -434,11 +442,11 @@ func ResolveOrderedCacheBreakpointsAfterMutation(original, current Call) error {
 	if err != nil || !present {
 		return err
 	}
-	original, err = orderedCacheCoordinateView(original, anchors)
+	originalView, err := orderedCacheCoordinateView(original, anchors)
 	if err != nil {
 		return err
 	}
-	current, err = orderedCacheCoordinateView(current, anchors)
+	currentView, err := orderedCacheCoordinateView(current, anchors)
 	if err != nil {
 		return err
 	}
@@ -447,15 +455,15 @@ func ResolveOrderedCacheBreakpointsAfterMutation(original, current Call) error {
 	}
 	for _, a := range anchors {
 		if a.Scope == OrderedCacheScopeTool {
-			if !cacheToolOccurrenceUnchanged(original.Tools, current.Tools, a) {
+			if !cacheToolOccurrenceUnchanged(originalView.Tools, currentView.Tools, a) {
 				return &ValidationError{Field: "SemanticExtensions.Data.anchors", Message: "duplicate cache tool occurrence is unproven after mutation"}
 			}
 			continue
 		}
-		before, after := original.Messages, current.Messages
+		before, after := originalView.Messages, currentView.Messages
 		origin := MessageOriginMessages
 		if a.Scope == OrderedCacheScopeSystem {
-			before, after, origin = original.Instructions, current.Instructions, MessageOriginInstructions
+			before, after, origin = originalView.Instructions, currentView.Instructions, MessageOriginInstructions
 		}
 		if cacheTargetOccurrences(before, a) < 2 && cacheTargetOccurrences(after, a) < 2 {
 			continue
@@ -515,7 +523,7 @@ func sameCacheRegion(before, after []Message, origin MessageOrigin) bool {
 	return true
 }
 
-func orderedAnchorTargetDigest(c Call, a OrderedCacheAnchor) (string, error) {
+func orderedAnchorTargetDigest(c cacheCoordinateView, a OrderedCacheAnchor) (string, error) {
 	if err := validateOrderedAnchorTarget(c, a); err != nil {
 		return "", err
 	}

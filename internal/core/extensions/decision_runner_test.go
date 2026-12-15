@@ -24,22 +24,23 @@ func runTestBoundedCall[T any](ctx context.Context, ev *DecisionEvidence, stage,
 
 func runnerTestCall(text string) *aipapi.Call {
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(text)},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
 		}},
 	}
 }
 
 func runnerTestText(c *aipapi.Call) string {
-	if c == nil || len(c.Messages) == 0 || len(c.Messages[0].Parts) == 0 {
+	if c == nil || len(c.Items) == 0 || len(c.Items[0].Content) == 0 {
 		return ""
 	}
-	return c.Messages[0].Parts[0].Text
+	return c.Items[0].Content[0].Text
 }
 
 func setRunnerTestText(c *aipapi.Call, text string) {
-	c.Messages[0].Parts[0].Text = text
+	c.Items[0].Content[0].Text = text
 }
 
 // TestRunBoundedCall_CloneSnapshotSurvivesLateTimedOutProvider asserts the mutable

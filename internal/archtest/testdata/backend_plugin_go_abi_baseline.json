@@ -546,6 +546,11 @@
   },
   {
     "category": "const",
+    "name": "FeatureRawToolResult",
+    "detail": "FeatureRawToolResult untyped string = \"raw_tool_result_v1\""
+  },
+  {
+    "category": "const",
     "name": "FeatureReasoningEffortValues",
     "detail": "FeatureReasoningEffortValues untyped string = \"reasoning_effort_values_v1\""
   },
@@ -608,11 +613,6 @@
     "category": "const",
     "name": "InvocationBlobPlaneItemToolResultPart",
     "detail": "InvocationBlobPlaneItemToolResultPart backendplugin.InvocationBlobPlane = \"item_tool_result_part\""
-  },
-  {
-    "category": "const",
-    "name": "InvocationBlobPlaneMessage",
-    "detail": "InvocationBlobPlaneMessage backendplugin.InvocationBlobPlane = \"message\""
   },
   {
     "category": "const",
@@ -766,8 +766,8 @@
   },
   {
     "category": "const",
-    "name": "ProtocolMajorV1",
-    "detail": "ProtocolMajorV1 uint32 = 1"
+    "name": "ProtocolMajorV2",
+    "detail": "ProtocolMajorV2 uint32 = 2"
   },
   {
     "category": "const",
@@ -823,6 +823,11 @@
     "category": "const",
     "name": "ProtocolMinorProxyOwnedSessionID",
     "detail": "ProtocolMinorProxyOwnedSessionID uint32 = 4"
+  },
+  {
+    "category": "const",
+    "name": "ProtocolMinorRawToolResult",
+    "detail": "ProtocolMinorRawToolResult uint32 = 13"
   },
   {
     "category": "const",
@@ -1508,15 +1513,7 @@
   },
   {
     "category": "field",
-    "name": "Invocation.ItemAuthority"
-  },
-  {
-    "category": "field",
     "name": "Invocation.Items"
-  },
-  {
-    "category": "field",
-    "name": "Invocation.Messages"
   },
   {
     "category": "field",
@@ -1876,6 +1873,10 @@
   },
   {
     "category": "field",
+    "name": "InvocationToolResult.RawOutput"
+  },
+  {
+    "category": "field",
     "name": "InvocationToolResult.StructuredParts"
   },
   {
@@ -1945,6 +1946,10 @@
   {
     "category": "field",
     "name": "Negotiation.EnabledFeatures"
+  },
+  {
+    "category": "field",
+    "name": "Negotiation.NegotiatedMajor"
   },
   {
     "category": "field",
@@ -2489,11 +2494,6 @@
   },
   {
     "category": "func",
-    "name": "ApplyItemAuthorityMetadata",
-    "detail": "func ApplyItemAuthorityMetadata(inv *Invocation, call aipapi.Call)"
-  },
-  {
-    "category": "func",
     "name": "ApplyOrderedItemWire",
     "detail": "func ApplyOrderedItemWire(inv *Invocation, call aipapi.Call)"
   },
@@ -2696,21 +2696,6 @@
     "category": "func",
     "name": "GracefulShutdownResponseToProto",
     "detail": "func GracefulShutdownResponseToProto(r GracefulShutdownResponse) *backendpluginv1.GracefulShutdownResponse"
-  },
-  {
-    "category": "func",
-    "name": "HasItemAuthorityInvocation",
-    "detail": "func HasItemAuthorityInvocation(inv Invocation) bool"
-  },
-  {
-    "category": "func",
-    "name": "HasItemAuthorityMetadata",
-    "detail": "func HasItemAuthorityMetadata(meta map[string]string) bool"
-  },
-  {
-    "category": "func",
-    "name": "HasItemAuthorityWire",
-    "detail": "func HasItemAuthorityWire(inv Invocation) bool"
   },
   {
     "category": "func",
@@ -2944,6 +2929,11 @@
   },
   {
     "category": "func",
+    "name": "RawToolResultNegotiated",
+    "detail": "func RawToolResultNegotiated(neg Negotiation) bool"
+  },
+  {
+    "category": "func",
     "name": "ReasoningEffortValuesNegotiated",
     "detail": "func ReasoningEffortValuesNegotiated(neg Negotiation) bool"
   },
@@ -2961,11 +2951,6 @@
     "category": "func",
     "name": "RequireExactOpenResponsesEventABISupport",
     "detail": "func RequireExactOpenResponsesEventABISupport(neg Negotiation, ev *CanonicalEvent) error"
-  },
-  {
-    "category": "func",
-    "name": "RequireOrderedItemABISupport",
-    "detail": "func RequireOrderedItemABISupport(neg Negotiation, call aipapi.Call) error"
   },
   {
     "category": "func",
@@ -3031,6 +3016,11 @@
     "category": "func",
     "name": "ServerFrameToProto",
     "detail": "func ServerFrameToProto(f ServerFrame) (*backendpluginv1.ExecuteServerFrame, error)"
+  },
+  {
+    "category": "func",
+    "name": "SupportedProtocolMajor",
+    "detail": "func SupportedProtocolMajor(m uint32) bool"
   },
   {
     "category": "func",
@@ -3293,6 +3283,11 @@
   },
   {
     "category": "method",
+    "name": "Negotiation.Major",
+    "detail": "func (n Negotiation) Major() uint32"
+  },
+  {
+    "category": "method",
     "name": "OptionalClientFrameCeiling.ClientFrameCeiling"
   },
   {
@@ -3454,6 +3449,11 @@
   },
   {
     "category": "method",
+    "name": "invocationItemPath.String",
+    "detail": "func (p invocationItemPath) String() string"
+  },
+  {
+    "category": "method",
     "name": "singleConnListener.Accept",
     "detail": "func (l *singleConnListener) Accept() (net.Conn, error)"
   },
@@ -3555,7 +3555,7 @@
   {
     "category": "struct",
     "name": "GRPCServer",
-    "detail": "GRPCServer struct {\n\tbackendpluginv1.UnimplementedBackendPluginServer\n\n\tPluginOffer ProtocolOffer\n\tService     Service\n\n\tmu           sync.Mutex\n\tleaseCond    *sync.Cond\n\tstatus       HealthResponse\n\tnegotiations map[string]Negotiation\n\tinstances    map[string]*trackedInstance\n}"
+    "detail": "GRPCServer struct {\n\tbackendpluginv1.UnimplementedBackendPluginServer\n\n\tPluginOffer ProtocolOffer\n\tService     Service\n\n\tmu             sync.Mutex\n\tleaseCond      *sync.Cond\n\tstatus         HealthResponse\n\tnegotiations   map[string]pendingNegotiation\n\tnegotiationSeq uint64\n\tinstances      map[string]*trackedInstance\n}"
   },
   {
     "category": "struct",
@@ -3580,7 +3580,7 @@
   {
     "category": "struct",
     "name": "Invocation",
-    "detail": "Invocation struct {\n\tRequestID        string\n\tAttemptID        string\n\tALegID           string\n\tBLegID           string\n\tCanonicalModelID string\n\tNativeModelID    string\n\tInstructions     []Message\n\tMessages         []Message\n\tTools            []ToolDef\n\tToolChoice       *string\n\tOptions          GenerationOptions\n\tSafeMetadata     map[string]string\n\n\tProxyOwnedSessionID string\n\n\tPromptCacheKey     string\n\tSemanticExtensions []SemanticExtension\n\n\tOperation            string\n\tDeliveryMode         string\n\tTransportMode        string\n\tItemAuthority        bool\n\tItems                []InvocationItem\n\tProtocolRequirements ProtocolRequirements\n\n\tBlobs []InvocationBlob\n}"
+    "detail": "Invocation struct {\n\tRequestID        string\n\tAttemptID        string\n\tALegID           string\n\tBLegID           string\n\tCanonicalModelID string\n\tNativeModelID    string\n\tInstructions     []Message\n\tTools            []ToolDef\n\tToolChoice       *string\n\tOptions          GenerationOptions\n\tSafeMetadata     map[string]string\n\n\tProxyOwnedSessionID string\n\n\tPromptCacheKey     string\n\tSemanticExtensions []SemanticExtension\n\n\tOperation            string\n\tDeliveryMode         string\n\tTransportMode        string\n\tItems                []InvocationItem\n\tProtocolRequirements ProtocolRequirements\n\n\tBlobs []InvocationBlob\n}"
   },
   {
     "category": "struct",
@@ -3640,7 +3640,7 @@
   {
     "category": "struct",
     "name": "InvocationToolResult",
-    "detail": "InvocationToolResult struct {\n\tCallID          string\n\tName            string\n\tOutput          *string\n\tStructuredParts []InvocationContentPart\n}"
+    "detail": "InvocationToolResult struct {\n\tCallID          string\n\tName            string\n\tOutput          *string\n\tStructuredParts []InvocationContentPart\n\n\tRawOutput bool\n}"
   },
   {
     "category": "struct",
@@ -3665,7 +3665,7 @@
   {
     "category": "struct",
     "name": "Negotiation",
-    "detail": "Negotiation struct {\n\tCompatible bool\n\n\tNegotiatedMinor uint32\n\n\tEnabledFeatures []string\n\n\tRejectReason string\n\n\tTransportPolicy TransportPolicy\n\n\tPluginMajor uint32\n\n\tPluginMinor uint32\n\n\tPluginFeatures []Feature\n\n\tNegotiationToken string\n}"
+    "detail": "Negotiation struct {\n\tCompatible bool\n\n\tNegotiatedMinor uint32\n\n\tNegotiatedMajor uint32\n\n\tEnabledFeatures []string\n\n\tRejectReason string\n\n\tTransportPolicy TransportPolicy\n\n\tPluginMajor uint32\n\n\tPluginMinor uint32\n\n\tPluginFeatures []Feature\n\n\tNegotiationToken string\n}"
   },
   {
     "category": "struct",
@@ -4089,6 +4089,11 @@
   },
   {
     "category": "var",
+    "name": "ErrMajor2OrderedItemsRequired",
+    "detail": "ErrMajor2OrderedItemsRequired"
+  },
+  {
+    "category": "var",
     "name": "ErrMultipleTerminals",
     "detail": "ErrMultipleTerminals"
   },
@@ -4121,6 +4126,11 @@
     "category": "var",
     "name": "ErrProxyOwnedSessionUnsupported",
     "detail": "ErrProxyOwnedSessionUnsupported"
+  },
+  {
+    "category": "var",
+    "name": "ErrRawOutputCarrierUnsupported",
+    "detail": "ErrRawOutputCarrierUnsupported"
   },
   {
     "category": "var",

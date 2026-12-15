@@ -128,7 +128,7 @@ func TestResponsesCreate_StoredHistoryOwnsSpilledInput(t *testing.T) {
 		return result.ID
 	}
 	id := serve(fmt.Sprintf(`{"model":"m","store":true,"input":%q}`, prompt))
-	require.Nil(t, exec.call.Messages)
+	require.True(t, exec.call.HasItemAuthority())
 	require.Len(t, exec.call.Items, 1)
 	require.Equal(t, aipapi.ItemKindMessage, exec.call.Items[0].Kind)
 	require.Len(t, exec.call.Items[0].Content, 1)
@@ -177,7 +177,7 @@ func TestResponsesCreate_StoredRawResultSurvivesSpillReleaseAndReopen(t *testing
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
 	require.True(t, response.Store)
 	require.Equal(t, "completed", response.Status)
-	require.Nil(t, exec.call.Messages)
+	require.True(t, exec.call.HasItemAuthority())
 	require.Len(t, exec.call.Items, 2)
 	require.Equal(t, aipapi.ItemKindToolResult, exec.call.Items[1].Kind)
 	original := exec.call.Items[1].ToolResult

@@ -7,6 +7,41 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
+func TestIsInternalExtensionKey(t *testing.T) {
+	t.Parallel()
+	internal := []string{
+		"aip.openairesponses.store",
+		"aip.wire.responses_metadata",
+		"openrouter.include",
+		"openrouter.provider",
+		"nvidia.extra_body.foo",
+		"openairesponses.model",
+		"openailegacy.model",
+		"openailegacy.stream_options",
+		"gemini.model",
+		"anthropic.model",
+		" aip.openai.controls.logprobs ",
+	}
+	for _, key := range internal {
+		if !aipapi.IsInternalExtensionKey(key) {
+			t.Errorf("IsInternalExtensionKey(%q) = false, want true", key)
+		}
+	}
+	passthrough := []string{
+		"",
+		"valid_ext",
+		"acme:extension_key",
+		"vendor:token",
+		"include",
+		"model",
+	}
+	for _, key := range passthrough {
+		if aipapi.IsInternalExtensionKey(key) {
+			t.Errorf("IsInternalExtensionKey(%q) = true, want false", key)
+		}
+	}
+}
+
 func TestDeriveProtocolRequirements_ignoresFrontendWireMetadataExtensions(t *testing.T) {
 	t.Parallel()
 
@@ -15,9 +50,10 @@ func TestDeriveProtocolRequirements_ignoresFrontendWireMetadataExtensions(t *tes
 			"openairesponses.model":      json.RawMessage(`"gpt-4o-mini"`),
 			"openrouter.upstream_flavor": json.RawMessage(`"responses"`),
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	req := aipapi.DeriveProtocolRequirements(call)

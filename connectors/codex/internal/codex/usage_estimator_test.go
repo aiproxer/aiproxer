@@ -16,10 +16,7 @@ func TestEstimateUsage_textRequest_positiveTotalsAndMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello codex")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello codex"}}}},
 	}
 	ev, err := est.estimateUsage(context.Background(), call, "gpt-5.3-codex", "world")
 	if err != nil {
@@ -58,13 +55,7 @@ func TestEstimateUsage_imageRefURL_usesConservativeDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("describe"),
-				{Kind: aipapi.PartImageRef, ImageRef: "https://example.com/image.png"},
-			},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/image.png"}}}},
 	}
 	ev, err := est.estimateUsage(context.Background(), call, "gpt-5.3-codex", "done")
 	if err != nil {
@@ -82,10 +73,7 @@ func TestEstimateUsage_toolsContributeToInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("use tools")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "use tools"}}}},
 	}
 	withTools := base
 	withTools.Tools = []aipapi.ToolDef{{
@@ -168,7 +156,7 @@ func TestUsageEstimatingStream_skipsWhenProviderAlreadySentUsage(t *testing.T) {
 		{Kind: aipapi.EventTextDelta, Delta: "hi"},
 		{Kind: aipapi.EventUsageDelta, InputTokens: 3, OutputTokens: 1, TotalTokens: 4},
 		{Kind: aipapi.EventResponseFinished},
-	}}, est, aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}}, "gpt-5.3-codex")
+	}}, est, aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}}, "gpt-5.3-codex")
 	var kinds []aipapi.EventKind
 	for {
 		ev, err := stream.Recv(context.Background())

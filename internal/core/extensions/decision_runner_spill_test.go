@@ -30,20 +30,20 @@ func (b *countingBudget) TimeoutFor(string, string) time.Duration {
 func TestRouteHintSpillUsesOneLifetimeBudget(t *testing.T) {
 	blob, _ := blobfixture.New(t, "fixture")
 	call := runnerTestCall("")
-	call.Messages[0].Parts[0].TextBlob = blob
+	call.Items[0].Content[0].TextBlob = blob
 	budget := &countingBudget{}
 	ctx := WithDecisionEvidence(t.Context(), &DecisionEvidence{TimeoutBudget: budget})
 	seen := make(chan bool, 1)
 	p := routeSpillProbe{spillTransform{handle: func(ctx context.Context, call *aipapi.Call) error {
 		_, bounded := ctx.Deadline()
-		part := call.Messages[0].Parts[0]
+		part := call.Items[0].Content[0]
 		seen <- bounded && part.TextBlob == nil && part.Text == "fixture"
 		return nil
 	}}}
 	if _, err := RunRouteHintStage(ctx, nil, []routehint.Provider{p}, call, routehint.Input{Call: call}); err != nil {
 		t.Fatal(err)
 	}
-	if !<-seen || budget.calls != 1 || call.Messages[0].Parts[0].TextBlob != blob {
+	if !<-seen || budget.calls != 1 || call.Items[0].Content[0].TextBlob != blob {
 		t.Fatalf("route hint did not use a single lifetime decision: budget calls=%d", budget.calls)
 	}
 }
@@ -75,10 +75,10 @@ func TestRequestTransformSpillSurvivesCompatibilityCallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			blob, _ := blobfixture.New(t, text)
 			call := runnerTestCall("")
-			call.Messages[0].Parts[0].TextBlob = blob
+			call.Items[0].Content[0].TextBlob = blob
 			seen := make(chan bool, 1)
 			transform := spillTransform{handle: func(ctx context.Context, target *aipapi.Call) error {
-				part := &target.Messages[0].Parts[0]
+				part := &target.Items[0].Content[0]
 				seen <- part.Text == text && part.TextBlob == nil
 				if tc.timeout {
 					<-ctx.Done()
@@ -98,7 +98,7 @@ func TestRequestTransformSpillSurvivesCompatibilityCallback(t *testing.T) {
 			if !<-seen {
 				t.Fatal("inline callback did not see complete content")
 			}
-			part := call.Messages[0].Parts[0]
+			part := call.Items[0].Content[0]
 			if tc.change {
 				if part.Text != "changed" || part.TextBlob != nil {
 					t.Fatal("callback content mutation was lost")

@@ -267,7 +267,7 @@ func TestRuntimeBatch34Fixtures_DefaultToItemAuthority(t *testing.T) {
 		"completion":           {func() *aipapi.Call { c := expectClientCall(); return &c }(), "finish the migration"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if !tc.call.HasItemAuthority() || tc.call.Messages != nil {
+			if !tc.call.HasItemAuthority() {
 				t.Fatal("ordinary fixture must use Items without a Messages mirror")
 			}
 			if len(tc.call.Items) != 1 || tc.call.Items[0].Kind != aipapi.ItemKindMessage ||

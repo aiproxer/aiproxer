@@ -61,9 +61,10 @@ import (
 func freezeBaseCall() *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub:gpt-4o-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("freeze hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "freeze hello"}},
 		}},
 	}
 }
@@ -183,9 +184,9 @@ func TestStableIdentityFreeze_HugeStringDeterminism(t *testing.T) {
 	t.Parallel()
 	huge := strings.Repeat("a", 1<<20) // 1 MiB prompt-scale scalar
 	a := freezeBaseCall()
-	a.Messages[0].Parts[0] = aipapi.TextPart(huge)
+	a.Items[0].Content[0].Text = huge
 	b := freezeBaseCall()
-	b.Messages[0].Parts[0] = aipapi.TextPart(huge)
+	b.Items[0].Content[0].Text = huge
 	if diag.StableCallToken(a) != diag.StableCallToken(b) {
 		t.Fatal("identical huge content must hash identically")
 	}
@@ -193,7 +194,7 @@ func TestStableIdentityFreeze_HugeStringDeterminism(t *testing.T) {
 		t.Fatal("identical huge content must share StableUnix")
 	}
 	c := freezeBaseCall()
-	c.Messages[0].Parts[0] = aipapi.TextPart(huge + "b")
+	c.Items[0].Content[0].Text = huge + "b"
 	if diag.StableCallToken(a) == diag.StableCallToken(c) {
 		t.Fatal("one-byte huge suffix change must change the token")
 	}
@@ -207,9 +208,9 @@ func TestStableIdentityFreeze_EscapedUnicodeHTML(t *testing.T) {
 	t.Parallel()
 	tricky := "<div>&\"'\\</div>\u2028\u2029🧪 café \\u0041 \n\t\r"
 	a := freezeBaseCall()
-	a.Messages[0].Parts[0] = aipapi.TextPart(tricky)
+	a.Items[0].Content[0].Text = tricky
 	b := freezeBaseCall()
-	b.Messages[0].Parts[0] = aipapi.TextPart(tricky)
+	b.Items[0].Content[0].Text = tricky
 	if diag.StableCallToken(a) != diag.StableCallToken(b) {
 		t.Fatal("escaped/Unicode content must be byte-for-byte stable")
 	}
@@ -220,7 +221,7 @@ func TestStableIdentityFreeze_EscapedUnicodeHTML(t *testing.T) {
 	// Go-level escape spelling of the same logical text must still hash the
 	// same way because the sum runs over json.Marshal output, not Go source.
 	c := freezeBaseCall()
-	c.Messages[0].Parts[0] = aipapi.TextPart(strings.Clone(tricky))
+	c.Items[0].Content[0].Text = strings.Clone(tricky)
 	if diag.StableCallToken(a) != diag.StableCallToken(c) {
 		t.Fatal("cloned tricky string must hash identically")
 	}
@@ -274,9 +275,6 @@ func TestStableIdentityFreeze_ToolsMessagesItems(t *testing.T) {
 	}
 	itemTok := diag.StableCallToken(itemCall)
 	freezeAssertTokenShape(t, itemTok)
-	if itemTok == baseTok {
-		t.Fatal("item-authoritative shape must differ from message shape")
-	}
 	mutated := aipapi.CloneCall(*itemCall)
 	mutated.Items[0].Content[0].Text = "freeze hello?"
 	if diag.StableCallToken(&mutated) == itemTok {
@@ -352,10 +350,9 @@ func TestStableIdentityFreeze_NonSerializedExcluded(t *testing.T) {
 
 	withMeta := freezeBaseCall()
 	withMeta.Session.Metadata = map[string]string{"k": "v"}
-	withMeta.Messages[0].Metadata = map[string]string{"m": "1"}
 	withMeta.MaxPendingWireEvents = 7
 	if diag.StableCallToken(withMeta) != baseTok {
-		t.Fatal("json:\"-\" fields (Session.Metadata, Message.Metadata, MaxPendingWireEvents, Invocation) must not affect identity")
+		t.Fatal("json:\"-\" fields (Session.Metadata, MaxPendingWireEvents, Invocation) must not affect identity")
 	}
 }
 

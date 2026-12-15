@@ -31,7 +31,6 @@ func TestOrderedAnthropic_RecordReplayProviderBodies(t *testing.T) {
 			d, err := frontend.DecodeMessageRequest([]byte(body), frontend.DecodeOptions{RouteSelector: "backend:fixture"})
 			require.NoError(t, err)
 			require.True(t, d.Call.HasItemAuthority())
-			require.Zero(t, len(d.Call.Messages))
 			require.NoError(t, d.Call.Validate())
 			parent := d.Call
 			for i := range parent.Items {
@@ -66,7 +65,7 @@ func TestOrderedAnthropic_RecordReplayProviderBodies(t *testing.T) {
 			require.NoError(t, resumed.Validate())
 			require.NoError(t, aipapi.ResolveOrderedCacheBreakpoints(resumed))
 			require.Equal(t, active.Instructions, resumed.Instructions)
-			require.Zero(t, len(resumed.Messages))
+			require.True(t, resumed.HasItemAuthority())
 
 			handler := refanthropic.NewHandler(refanthropic.Config{})
 			server := httptest.NewServer(handler)

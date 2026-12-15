@@ -61,7 +61,7 @@ func TestRunRequestPartHooks_validMutation(t *testing.T) {
 	h := &stubReqPart{
 		id: "m", order: 0,
 		fn: func(_ context.Context, call *aipapi.Call, _ sdk.PartMeta) error {
-			call.Messages[0].Parts[0] = aipapi.TextPart("hello")
+			call.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "hello"}
 			return nil
 		},
 	}
@@ -70,8 +70,8 @@ func TestRunRequestPartHooks_validMutation(t *testing.T) {
 	if err := b.RunRequestPartHooks(context.Background(), call, sdk.PartMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if call.Messages[0].Parts[0].Text != "hello" {
-		t.Fatalf("expected rewritten text, got %q", call.Messages[0].Parts[0].Text)
+	if call.Items[0].Content[0].Text != "hello" {
+		t.Fatalf("expected rewritten text, got %q", call.Items[0].Content[0].Text)
 	}
 }
 
@@ -80,7 +80,7 @@ func TestRunRequestPartHooks_invalidMutationTypedError(t *testing.T) {
 	h := &stubReqPart{
 		id: "bad", order: 0,
 		fn: func(_ context.Context, call *aipapi.Call, _ sdk.PartMeta) error {
-			call.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, Text: ""}
+			call.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: ""}
 			return nil
 		},
 	}

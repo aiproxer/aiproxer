@@ -142,14 +142,15 @@ func TestIntegration_refclientMultimodalCanonicalParts(t *testing.T) {
 		t.Fatal("expected captured call")
 	}
 	call := testkit.MustAIPCall(t, v)
-	parts := call.Messages[0].Parts
+	normalized := aipapi.NormalizedItems(call)
+	parts := normalized[0].Content
 	if len(parts) < 3 {
 		t.Fatalf("parts: %+v", parts)
 	}
-	if parts[1].Kind != aipapi.PartImageRef {
+	if parts[1].Kind != aipapi.ContentPartImageRef {
 		t.Fatalf("want image part, got %+v", parts[1])
 	}
-	if parts[2].Kind != aipapi.PartFileRef || parts[2].FileMIME != "application/pdf" {
+	if parts[2].Kind != aipapi.ContentPartFileRef || parts[2].FileMIME != "application/pdf" {
 		t.Fatalf("want pdf file part, got %+v", parts[2])
 	}
 }

@@ -351,7 +351,10 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid s
 	var textDeltaPrefix, textDeltaSuffix []byte
 
 	var usageCol aipapi.Collected
-	streamToolIndex := make(map[string]int)
+	// streamToolIndex stays nil until the first tool call: text-only
+	// streams (the overwhelming majority) never allocate the map.
+	// Reads from a nil map are safe; both insert sites allocate lazily.
+	var streamToolIndex map[string]int
 	nextToolStreamIndex := 0
 	sawTool := false
 
@@ -402,6 +405,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid s
 			sawTool = true
 			idx := nextToolStreamIndex
 			nextToolStreamIndex++
+			if streamToolIndex == nil {
+				streamToolIndex = make(map[string]int)
+			}
 			streamToolIndex[ev.ToolCallID] = idx
 			st.choices[0].FinishReason = nil
 			st.fn = wireLegacyToolDeltaFn{Name: ev.ToolName}
@@ -422,6 +428,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid s
 			if !ok {
 				idx = nextToolStreamIndex
 				nextToolStreamIndex++
+				if streamToolIndex == nil {
+					streamToolIndex = make(map[string]int)
+				}
 				streamToolIndex[ev.ToolCallID] = idx
 			}
 			st.choices[0].FinishReason = nil

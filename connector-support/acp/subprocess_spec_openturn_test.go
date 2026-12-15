@@ -105,10 +105,7 @@ func newTurnCall(sessionID string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:      "t",
 		Session: aipapi.SessionRef{ClientSessionID: sessionID},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 }
 

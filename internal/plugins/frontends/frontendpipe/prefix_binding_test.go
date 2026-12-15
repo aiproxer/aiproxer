@@ -38,9 +38,10 @@ func bindingCapture(t *testing.T, text string) (*canonicalCapture, *spill.Sessio
 }
 
 func bigTextCall(text string) *Decoded {
-	return &Decoded{Call: &aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart(text)},
+	return &Decoded{Call: &aipapi.Call{Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
 	}}}}
 }
 
@@ -58,7 +59,7 @@ func TestResumedBinding_SessionReleaseLifetimeAndDigest(t *testing.T) {
 	if err != nil || !handled || decoded == nil {
 		t.Fatalf("resumed-style decode: handled=%t err=%v", handled, err)
 	}
-	blob := decoded.Call.Messages[0].Parts[0].TextBlob
+	blob := decoded.Call.Items[0].Content[0].TextBlob
 	if blob == nil {
 		t.Fatal("large payload was not bound to current-request spill")
 	}
@@ -94,7 +95,7 @@ func TestColdBinding_SessionReleaseLifetimeMatchesResumed(t *testing.T) {
 	if err != nil || decoded == nil {
 		t.Fatalf("cold decode: err=%v", err)
 	}
-	blob := decoded.Call.Messages[0].Parts[0].TextBlob
+	blob := decoded.Call.Items[0].Content[0].TextBlob
 	if blob == nil {
 		t.Fatal("cold large payload was not spill-bound")
 	}

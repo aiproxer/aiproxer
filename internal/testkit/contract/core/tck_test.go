@@ -17,7 +17,7 @@ func (runtimeCoreView) DeriveRequirements(call *aipapi.Call) (aipapi.ProtocolReq
 	if call == nil {
 		return aipapi.ProtocolRequirements{}, errors.New("nil call")
 	}
-	if !call.HasItemAuthority() || call.Messages != nil {
+	if !call.HasItemAuthority() {
 		return aipapi.ProtocolRequirements{}, errors.New("core default must use Items without a Messages mirror")
 	}
 	return aipapi.DeriveProtocolRequirements(*call), nil
@@ -77,7 +77,7 @@ func TestCanonicalCoreTCK_DefaultsUseItemAuthority(t *testing.T) {
 	hooks := DefaultSemanticInvariantHooks()
 	derive := hooks.Derive
 	hooks.Derive = func(call aipapi.Call) aipapi.ProtocolRequirements {
-		if !call.HasItemAuthority() || call.Messages != nil {
+		if !call.HasItemAuthority() {
 			t.Errorf("semantic default must use Items without a Messages mirror: %+v", call)
 		}
 		return derive(call)
@@ -103,11 +103,6 @@ func TestCanonicalCoreTCK_MutationDoublesTurnEachInvariantRED(t *testing.T) {
 				return aipapi.LegacyProjectionResult{}, nil
 			}
 		}},
-		{"legacy_projection", func(h *SemanticInvariantHooks) {
-			h.ProjectLegacy = func(aipapi.Call, aipapi.OrderedItemProjectionTarget) ([]aipapi.Item, aipapi.ProtocolRequirements, error) {
-				return nil, aipapi.ProtocolRequirements{}, nil
-			}
-		}},
 		{"admission", func(h *SemanticInvariantHooks) {
 			h.Admit = func(aipapi.CandidateAdmissionInput) aipapi.CandidateAdmissionResult {
 				return aipapi.CandidateAdmissionResult{Kind: aipapi.NegotiationLossless}
@@ -128,7 +123,7 @@ func TestCanonicalCoreTCK_MutationDoublesTurnEachInvariantRED(t *testing.T) {
 }
 
 func TestCanonicalCoreTCK_AdmissionRejectsBeforeProvider(t *testing.T) {
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "img"}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "img"}}}}}
 	res := capabilities.AdmitCandidate(context.Background(), call, aipapi.Invocation{}, routing.AttemptCandidate{}, capabilities.CandidateFacts{Caps: aipapi.NewBackendCaps(), TransportCaps: aipapi.BackendTransportCaps{}})
 	if res.Kind != aipapi.NegotiationReject {
 		t.Fatalf("expected hard capability rejection, got %+v", res)

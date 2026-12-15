@@ -380,17 +380,8 @@ func (w *clientWire) responded() bool {
 	return w.Status != 0 || len(w.Header) > 0 || len(w.Body) > 0
 }
 
-// canaryAbsenceError reports whether the captured exchange proves the canary
-// never reached the client. Only a complete capture can prove absence: an
-// exchange that stopped on a read error or at the capture bound never inspected
-// the bytes that follow.
-func (w *clientWire) canaryAbsenceError(canary string) error {
-	if w == nil {
-		return errors.New("no client exchange was captured")
-	}
-	if w.Err != nil {
-		return fmt.Errorf("the client response capture is incomplete, so the canary cannot be ruled out of the unread bytes: %v", w.Err)
-	}
+// observedCanaryError scans the captured body and headers for the canary.
+func (w *clientWire) observedCanaryError(canary string) error {
 	if strings.Contains(string(w.Body), canary) {
 		return errors.New("the canary appeared in the client response body")
 	}
@@ -402,6 +393,45 @@ func (w *clientWire) canaryAbsenceError(canary string) error {
 		}
 	}
 	return nil
+}
+
+// canaryAbsenceErrors is the cleanup-time canary proof over every client
+// exchange the sut recorded. A canary in any wire's observed bytes is always
+// reported, even on an incomplete capture or after the journey already
+// failed, so an earlier protocol failure can never mask a leak. An
+// incomplete-but-clean capture is only reported when the journey otherwise
+// passed (failed=false): a failed journey already reports the underlying
+// exchange failure, and repeating it would bury the primary diagnosis.
+// Deliberately partial wires (allowPartial) are scanned over their observed
+// bytes only. Errors name the exchange but never contain the canary.
+func (h *sut) canaryAbsenceErrors(failed bool) error {
+	if h == nil || h.evidence == nil || h.evidence.canary == "" {
+		return nil
+	}
+	canary := h.evidence.canary
+	h.wiresMu.Lock()
+	wires := append([]recordedWire(nil), h.wires...)
+	h.wiresMu.Unlock()
+	var errs []error
+	for _, recorded := range wires {
+		wire := recorded.wire
+		label := "recorded client wire"
+		if wire != nil && wire.Method != "" {
+			label = wire.Method + " " + wire.URL
+		}
+		if wire == nil {
+			errs = append(errs, fmt.Errorf("%s: no client exchange was captured", label))
+			continue
+		}
+		if err := wire.observedCanaryError(canary); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", label, err))
+			continue
+		}
+		if !recorded.allowPartial && wire.Err != nil && !failed {
+			errs = append(errs, fmt.Errorf("%s: the client response capture is incomplete, so the canary cannot be ruled out of the unread bytes: %v", label, wire.Err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // failureContext carries what a journey failure must report.
@@ -768,6 +798,94 @@ func TestLogSinkCapsTheEvidenceFile(t *testing.T) {
 	}
 }
 
+// TestSUTCanaryAbsenceErrors proves the recorded-wire aggregate always
+// reports a canary that reached observed bytes, even on an incomplete wire
+// or after the journey already failed, so an earlier protocol failure can
+// never mask a credential leak. An incomplete-but-clean wire is only an
+// error when the journey otherwise passed, because a failed journey already
+// reports the underlying exchange failure.
+func TestSUTCanaryAbsenceErrors(t *testing.T) {
+	t.Parallel()
+	wire := func(body string, header http.Header, err error) *clientWire {
+		return &clientWire{
+			Method: http.MethodPost,
+			URL:    "http://127.0.0.1:1" + openAIChatPath,
+			Header: header,
+			Body:   []byte(body),
+			Err:    err,
+		}
+	}
+	incomplete := errors.New("read response body: unexpected EOF")
+	cases := []struct {
+		name         string
+		allowPartial bool
+		failed       bool
+		recorded     *clientWire
+		wantContains string
+	}{
+		{
+			name:         "observed leak on incomplete wire after journey failure",
+			failed:       true,
+			recorded:     wire("boom "+testCanary, http.Header{}, incomplete),
+			wantContains: "the canary appeared in the client response body",
+		},
+		{
+			name:         "observed leak in header on incomplete wire",
+			failed:       true,
+			recorded:     wire("ok", http.Header{"X-Debug": []string{testCanary}}, incomplete),
+			wantContains: "the canary appeared in client response header X-Debug",
+		},
+		{
+			name:     "clean incomplete wire after journey failure stays silent",
+			failed:   true,
+			recorded: wire("ok", http.Header{}, incomplete),
+		},
+		{
+			name:         "clean incomplete wire on passing journey is an error",
+			recorded:     wire("ok", http.Header{}, incomplete),
+			wantContains: "capture is incomplete",
+		},
+		{
+			name:     "clean complete wire on passing journey",
+			recorded: wire("ok", http.Header{}, nil),
+		},
+		{
+			name:         "observed leak on deliberately partial wire",
+			allowPartial: true,
+			recorded:     wire("boom "+testCanary, http.Header{}, incomplete),
+			wantContains: "the canary appeared in the client response body",
+		},
+		{
+			name:         "clean deliberately partial wire on passing journey",
+			allowPartial: true,
+			recorded:     wire("ok", http.Header{}, incomplete),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := &sut{evidence: &evidence{t: t, canary: testCanary}}
+			h.recordWire(tc.recorded, tc.allowPartial)
+			err := h.canaryAbsenceErrors(tc.failed)
+			if tc.wantContains == "" {
+				if err != nil {
+					t.Fatalf("canaryAbsenceErrors() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("canaryAbsenceErrors() = nil, want an error containing %q", tc.wantContains)
+			}
+			if !strings.Contains(err.Error(), tc.wantContains) {
+				t.Fatalf("canaryAbsenceErrors() = %q, want it to contain %q", err, tc.wantContains)
+			}
+			if strings.Contains(err.Error(), testCanary) {
+				t.Fatalf("canaryAbsenceErrors() leaked the canary itself: %q", err)
+			}
+		})
+	}
+}
+
 // TestClientWireRendersPartialResponse proves a read error keeps the status,
 // headers and partial body the exchange already observed, and that a failure
 // before any response stays distinguishable from a partial response.
@@ -825,11 +943,6 @@ func TestClientWireRendersPartialResponse(t *testing.T) {
 		}
 		if strings.Contains(got, "no response was received") {
 			t.Fatalf("a cancelled exchange claims no response was received:\n%s", got)
-		}
-		// The unread suffix was never inspected, so absence cannot be proven
-		// from this capture.
-		if err := wire.canaryAbsenceError(testCanary); err == nil {
-			t.Fatal("a deliberately cancelled capture cleared the canary absence check")
 		}
 	})
 

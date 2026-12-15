@@ -73,6 +73,7 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 		}
 	}
 	client := cli
+	streamHTTPOptions := converseStreamHTTPOptions(cfg.HTTPClient)
 	cacheTTL := systemPrefixCacheTTL(cfg)
 	var attemptIdentity execbackend.AttemptIdentity
 	options := client.Options()
@@ -139,15 +140,15 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 			if ctx == nil {
 				return nil, fmt.Errorf("%s: %w", ID, aipapi.ErrNilContext)
 			}
-			in, err := ConverseStreamInputForCall(&call, cand)
+			in, view, err := converseStreamInputForCall(&call, cand)
 			if err != nil {
 				return nil, err
 			}
 			if automaticCacheSupported(call, resolveModelID(cand, call)) {
 				applyClientAutomaticCache(in, call)
 			}
-			enrollSystemPrefix(in, call.Messages, cacheTTL)
-			out, err := client.ConverseStream(ctx, in)
+			enrollSystemPrefix(in, view.Messages, cacheTTL)
+			out, err := client.ConverseStream(ctx, in, streamHTTPOptions...)
 			if err != nil {
 				return nil, converseStreamOpenError(err)
 			}

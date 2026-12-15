@@ -66,8 +66,8 @@ func TestVerifierBuildsBoundedDetachedPrivateRequest(t *testing.T) {
 	if len(req.DisablePlugins) != 1 || req.DisablePlugins[0] != RecursionPluginID {
 		t.Fatalf("disabled plugins = %#v, want only recursion suppression", req.DisablePlugins)
 	}
-	if req.Call == nil || req.Call.Messages != nil || len(req.Call.Items) != 1 || len(req.Call.Instructions) != 0 {
-		t.Fatalf("verifier requires one user Item, nil Messages, no Instructions: %#v", req.Call)
+	if req.Call == nil || len(req.Call.Items) != 1 || len(req.Call.Instructions) != 0 {
+		t.Fatalf("verifier requires one user Item, no Instructions: %#v", req.Call)
 	}
 	if item := req.Call.Items[0]; item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
 		t.Fatalf("verifier prompt item = %#v", item)

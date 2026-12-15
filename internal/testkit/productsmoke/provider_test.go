@@ -158,11 +158,12 @@ func readProviderBody(r io.Reader) ([]byte, string, error) {
 // fakeProvider is an httptest.Server that speaks one upstream wire family,
 // records every request, checks the canary API key and injects scripted faults.
 type fakeProvider struct {
-	t      *testing.T
-	family wireFamily
-	script fakeScript
-	canary string
-	srv    *httptest.Server
+	t       *testing.T
+	family  wireFamily
+	script  fakeScript
+	scripts []fakeScript
+	canary  string
+	srv     *httptest.Server
 
 	mu          sync.Mutex
 	requests    []providerRequest
@@ -232,8 +233,9 @@ func (p *fakeProvider) SetFault(fault providerFault, abortAfter int) {
 	p.abortAfter = abortAfter
 }
 
-// SetScript replaces the scripted answer for later requests. A request already
-// in flight keeps the script it started with.
+// SetScript replaces the scripted answer for later requests and clears any
+// per-request script queue. A request already in flight keeps the script it
+// started with.
 func (p *fakeProvider) SetScript(script fakeScript) {
 	if script.Model == "" {
 		p.t.Fatalf("product smoke: fake provider script needs a model")
@@ -241,12 +243,39 @@ func (p *fakeProvider) SetScript(script fakeScript) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.script = script
+	p.scripts = nil
 }
 
-func (p *fakeProvider) scriptSnapshot() fakeScript {
+// SetScripts answers the (i+1)-th recorded request with scripts[i]; requests
+// past the end of the queue repeat the last script. It exists for journeys
+// whose second upstream request is made by the proxy itself, inside one
+// client exchange, so no test code can interpose a SetScript between them.
+func (p *fakeProvider) SetScripts(scripts []fakeScript) {
+	if len(scripts) == 0 {
+		p.t.Fatal("product smoke: fake provider script queue needs at least one script")
+	}
+	for _, script := range scripts {
+		if script.Model == "" {
+			p.t.Fatal("product smoke: fake provider script needs a model")
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.script
+	p.scripts = append([]fakeScript(nil), scripts...)
+}
+
+// scriptForRequest returns the script answering the recorded request at
+// index: the queue entry when one is set, otherwise the single script.
+func (p *fakeProvider) scriptForRequest(index int) fakeScript {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.scripts) == 0 {
+		return p.script
+	}
+	if index >= len(p.scripts) {
+		index = len(p.scripts) - 1
+	}
+	return p.scripts[index]
 }
 
 func (p *fakeProvider) currentFault() (providerFault, int) {
@@ -255,10 +284,13 @@ func (p *fakeProvider) currentFault() (providerFault, int) {
 	return p.fault, p.abortAfter
 }
 
-func (p *fakeProvider) record(rec providerRequest) {
+// record appends rec and returns its index, which selects the script that
+// answers this request.
+func (p *fakeProvider) record(rec providerRequest) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.requests = append(p.requests, rec)
+	return len(p.requests) - 1
 }
 
 func (p *fakeProvider) Requests() []providerRequest {
@@ -331,7 +363,7 @@ func prettyJSON(raw []byte) string {
 func (p *fakeProvider) handle(w http.ResponseWriter, r *http.Request) {
 	body, bodyOmitted, readErr := readProviderBody(r.Body)
 	keyHeader, keyMatched := p.checkKey(r.Header)
-	p.record(providerRequest{
+	requestIndex := p.record(providerRequest{
 		Method:      r.Method,
 		Path:        r.URL.Path,
 		Header:      r.Header.Clone(),
@@ -358,7 +390,7 @@ func (p *fakeProvider) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fault, abortAfter := p.currentFault()
-	script := p.scriptSnapshot()
+	script := p.scriptForRequest(requestIndex)
 	switch fault {
 	case faultHTTPErrorBeforeBody:
 		p.writeErrorBody(w, http.StatusServiceUnavailable, "scripted upstream failure before any body")

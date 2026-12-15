@@ -38,6 +38,17 @@ type StreamEventRecordInput struct {
 	// EventPayloadJSON is a redacted JSON snapshot of the canonical event (never raw resume tokens).
 	EventPayloadJSON string
 
+	// AccumulatedText, AccumulatedReasoning, and AccumulatedToolArgs carry the
+	// boundary-mode snapshot of content released to the client before this
+	// event (the runtime customer accumulator builders). They are recorded
+	// only in boundary mode, only on non-delta events, and are ignored in
+	// per-delta mode. The strings must be safe to read for the duration of
+	// the record call; the recorder renders them into the stored row before
+	// returning.
+	AccumulatedText      string
+	AccumulatedReasoning string
+	AccumulatedToolArgs  string
+
 	IsUsageEvent bool
 	InputTokens  int64
 	OutputTokens int64

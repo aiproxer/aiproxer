@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -46,9 +46,18 @@ type LogicalFragment struct {
 	mirror      []byte
 	replace     func([]byte)
 	replaceText func(string)
+	// Walker-owned text mutation targets, used instead of a per-fragment
+	// closure. replace/replaceText remain for JSON fragments and direct
+	// test construction.
+	textDest     *string
+	textBlobSlot **aipapi.ContentBlob
 }
 
 func (f LogicalFragment) setRaw(raw []byte) {
+	if f.textDest != nil {
+		f.setText(string(raw))
+		return
+	}
 	if f.replaceText != nil {
 		f.replaceText(string(raw))
 		return
@@ -59,6 +68,13 @@ func (f LogicalFragment) setRaw(raw []byte) {
 }
 
 func (f LogicalFragment) setText(text string) {
+	if f.textDest != nil {
+		*f.textDest = text
+		if f.textBlobSlot != nil {
+			*f.textBlobSlot = nil
+		}
+		return
+	}
 	if f.replaceText != nil {
 		f.replaceText(text)
 		return
@@ -209,7 +225,21 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 		budget = newScanBudget(0)
 	}
 
-	fragments := make([]LogicalFragment, 0)
+	fragmentCapacity := 0
+	for i := range call.Items {
+		item := &call.Items[i]
+		switch item.Kind {
+		case aipapi.ItemKindMessage:
+			if item.Role == aipapi.RoleUser || item.Role == aipapi.RoleTool {
+				fragmentCapacity += len(item.Content)
+			}
+		case aipapi.ItemKindToolResult:
+			if item.ToolResult != nil {
+				fragmentCapacity += 1 + len(item.ToolResult.Parts)
+			}
+		}
+	}
+	fragments := make([]LogicalFragment, 0, fragmentCapacity)
 	appendText := func(location string, value *string, slot **aipapi.ContentBlob) bool {
 		text, blob := *value, *slot
 		if blob != nil {
@@ -220,12 +250,13 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 			return budget.limitHit
 		}
 		fragments = append(fragments, LogicalFragment{
-			Location:    location,
-			Kind:        FragmentText,
-			Text:        text,
-			blob:        blob,
-			privateID:   fmt.Sprintf("fragment[%d]", len(fragments)),
-			replaceText: func(text string) { *value, *slot = text, nil },
+			Location:     location,
+			Kind:         FragmentText,
+			Text:         text,
+			blob:         blob,
+			privateID:    fragmentPrivateID(len(fragments)),
+			textDest:     value,
+			textBlobSlot: slot,
 		})
 		return false
 	}
@@ -236,7 +267,7 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 			Raw:       raw,
 			blob:      *slot,
 			mirror:    mirror,
-			privateID: fmt.Sprintf("fragment[%d]", len(fragments)),
+			privateID: fragmentPrivateID(len(fragments)),
 			replace: func(raw []byte) {
 				assign(raw)
 				*slot = nil
@@ -285,7 +316,7 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 				continue
 			}
 			for j := range item.Content {
-				if appendContentPart(fmt.Sprintf("items[%d].content[%d]", i, j), &item.Content[j]) {
+				if appendContentPart(itemContentLocation(i, j), &item.Content[j]) {
 					return fragments
 				}
 			}
@@ -294,7 +325,7 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 				continue
 			}
 			result := item.ToolResult
-			location := fmt.Sprintf("items[%d].tool_result.output", i)
+			location := itemToolResultLocation(i)
 			if result.RawOutput {
 				var admitted bool
 				if result.OutputBlob != nil {
@@ -312,11 +343,47 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 				return fragments
 			}
 			for j := range item.ToolResult.Parts {
-				if appendContentPart(fmt.Sprintf("items[%d].tool_result.parts[%d]", i, j), &item.ToolResult.Parts[j]) {
+				if appendContentPart(itemToolResultPartLocation(i, j), &item.ToolResult.Parts[j]) {
 					return fragments
 				}
 			}
 		}
 	}
 	return fragments
+}
+
+func fragmentPrivateID(index int) string {
+	var buf [24]byte
+	b := append(buf[:0], "fragment["...)
+	b = strconv.AppendInt(b, int64(index), 10)
+	b = append(b, ']')
+	return string(b)
+}
+
+func itemContentLocation(item, part int) string {
+	var buf [40]byte
+	b := append(buf[:0], "items["...)
+	b = strconv.AppendInt(b, int64(item), 10)
+	b = append(b, "].content["...)
+	b = strconv.AppendInt(b, int64(part), 10)
+	b = append(b, ']')
+	return string(b)
+}
+
+func itemToolResultLocation(item int) string {
+	var buf [48]byte
+	b := append(buf[:0], "items["...)
+	b = strconv.AppendInt(b, int64(item), 10)
+	b = append(b, "].tool_result.output"...)
+	return string(b)
+}
+
+func itemToolResultPartLocation(item, part int) string {
+	var buf [56]byte
+	b := append(buf[:0], "items["...)
+	b = strconv.AppendInt(b, int64(item), 10)
+	b = append(b, "].tool_result.parts["...)
+	b = strconv.AppendInt(b, int64(part), 10)
+	b = append(b, ']')
+	return string(b)
 }

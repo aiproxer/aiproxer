@@ -87,9 +87,9 @@ func TestService_SecondTurnWaitsForTheFirstTurnToRelease(t *testing.T) {
 		drain(t, stream)
 
 		second := turnCall()
-		second.Messages = append(second.Messages,
-			aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("ok")}},
-			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}},
+		second.Items = append(second.Items,
+			aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ok"}}},
+			aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}},
 		)
 		consume(t, openWhileClaimed(t, inst, stream, second))
 		if adapter.starts != 1 {
@@ -127,13 +127,13 @@ func TestService_IdenticalRetrySucceeds(t *testing.T) {
 func TestService_ConcurrentConversationsUseSeparateRuntimes(t *testing.T) {
 	svc, adapter, _, _ := serviceFixture(t, "api_key")
 	inst := configureFixture(t, svc, "api_key", "turn_wait_seconds: 1\n")
-	first := &aipapi.Call{ID: "one", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first question")}}}}
+	first := &aipapi.Call{ID: "one", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first question"}}}}}
 	firstStream, err := inst.eng.Open(t.Context(), first)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The first conversation still holds its runtime while the second one runs.
-	second := &aipapi.Call{ID: "two", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second question")}}}}
+	second := &aipapi.Call{ID: "two", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second question"}}}}}
 	secondStream, err := inst.eng.Open(t.Context(), second)
 	if err != nil {
 		t.Fatalf("the second conversation was refused: %v", err)
@@ -157,7 +157,7 @@ func TestService_ProxyOwnedSessionIDScopesTheAgentRuntime(t *testing.T) {
 			RequestID: request, AttemptID: "attempt", ALegID: "a", BLegID: "b",
 			NativeModelID: "future-family-17-3", CanonicalModelID: "anthropic/future-family-17.3",
 			ProxyOwnedSessionID: session,
-			Messages:            []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{wireText("hi " + session)}}},
+			Items:               []backendplugin.InvocationItem{wireItem("m1", backendplugin.RoleUser, "hi "+session)},
 		}
 		wire := &executeCapture{ctx: t.Context(), invocation: &inv}
 		if err := inst.Execute(wire); err != nil {
@@ -183,7 +183,7 @@ func TestService_StatelessRequestsAreIsolatedPerRequest(t *testing.T) {
 	svc, adapter, _, _ := serviceFixture(t, "api_key")
 	inst := configureFixture(t, svc, "api_key", "turn_wait_seconds: 1\n")
 	open := func(request string) {
-		call := &aipapi.Call{ID: request, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+		call := &aipapi.Call{ID: request, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 		stream, err := inst.eng.Open(t.Context(), call)
 		if err != nil {
 			t.Fatal(err)

@@ -14,14 +14,11 @@ import (
 // marshalAssistantWire builds params for a canonical call and returns the
 // marshaled assistant message at index 1 (after the leading user turn), plus
 // its raw JSON, decoded into a generic map.
-func marshalAssistantWire(t *testing.T, assistant aipapi.Message) (string, map[string]any) {
+func marshalAssistantWire(t *testing.T, assistant []aipapi.Item) (string, map[string]any) {
 	t.Helper()
 	call := aipapi.Call{
-		ID: "assistant-null-content",
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			assistant,
-		},
+		ID:    "assistant-null-content",
+		Items: append([]aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}, assistant...),
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	p, err := backend.ParamsForCall(&call, cand)
@@ -42,13 +39,16 @@ func marshalAssistantWire(t *testing.T, assistant aipapi.Message) (string, map[s
 	return string(raw), m
 }
 
-func lookupToolCallPart() aipapi.Part {
-	return aipapi.Part{
-		Kind:       aipapi.PartJSON,
-		ToolCallID: "call_1",
-		ToolName:   "lookup",
-		Content:    []byte(`{"q":"x"}`),
-	}
+func lookupToolCallItem() aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{
+		CallID:    "call_1",
+		Name:      "lookup",
+		Arguments: string([]byte(`{"q":"x"}`)),
+	}}
+}
+
+func textMessageItem(id, text string) aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, ID: id, Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
 }
 
 func wantLookupToolCalls() []any {
@@ -64,10 +64,7 @@ func wantLookupToolCalls() []any {
 
 func TestParamsForCall_assistantToolCallOnlyEncodesNullContent(t *testing.T) {
 	t.Parallel()
-	raw, m := marshalAssistantWire(t, aipapi.Message{
-		Role:  aipapi.RoleAssistant,
-		Parts: []aipapi.Part{lookupToolCallPart()},
-	})
+	raw, m := marshalAssistantWire(t, []aipapi.Item{lookupToolCallItem()})
 	if got, ok := m["content"]; !ok || got != nil {
 		t.Fatalf("tool-call-only assistant must send content:null, got present=%v value=%#v wire=%s", ok, got, raw)
 	}
@@ -81,13 +78,15 @@ func TestParamsForCall_assistantToolCallOnlyEncodesNullContent(t *testing.T) {
 
 func TestParamsForCall_assistantTextWithToolCallKeepsText(t *testing.T) {
 	t.Parallel()
-	raw, m := marshalAssistantWire(t, aipapi.Message{
+	assistantItems := []aipapi.Item{textMessageItem("m2", "checking"), lookupToolCallItem()}
+	aipapi.SetMessageEnvelopes(assistantItems, aipapi.Message{
 		Role: aipapi.RoleAssistant,
 		Parts: []aipapi.Part{
 			aipapi.TextPart("checking"),
-			lookupToolCallPart(),
+			{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "lookup", Content: []byte(`{"q":"x"}`)},
 		},
-	})
+	}, aipapi.MessageOriginMessages)
+	raw, m := marshalAssistantWire(t, assistantItems)
 	if m["content"] != "checking" {
 		t.Fatalf("text alongside tool calls must be kept: %s", raw)
 	}
@@ -98,10 +97,7 @@ func TestParamsForCall_assistantTextWithToolCallKeepsText(t *testing.T) {
 
 func TestParamsForCall_assistantTextOnlyUnchanged(t *testing.T) {
 	t.Parallel()
-	raw, m := marshalAssistantWire(t, aipapi.Message{
-		Role:  aipapi.RoleAssistant,
-		Parts: []aipapi.Part{aipapi.TextPart("hello back")},
-	})
+	raw, m := marshalAssistantWire(t, []aipapi.Item{textMessageItem("m2", "hello back")})
 	if m["content"] != "hello back" {
 		t.Fatalf("text-only assistant content changed: %s", raw)
 	}
@@ -112,40 +108,14 @@ func TestParamsForCall_assistantTextOnlyUnchanged(t *testing.T) {
 
 func TestParamsForCall_assistantReasoningOnlyKeepsEmptyStringContent(t *testing.T) {
 	t.Parallel()
-	raw, m := marshalAssistantWire(t, aipapi.Message{
-		Role: aipapi.RoleAssistant,
-		Parts: []aipapi.Part{{
-			Kind: aipapi.PartReasoning,
-			Reasoning: &aipapi.ReasoningPart{
-				Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
-				Text:    "think",
-			},
-		}},
-	})
+	raw, m := marshalAssistantWire(t, []aipapi.Item{{Kind: aipapi.ItemKindReasoning, ID: "m2", Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
+		Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
+		Text:    "think",
+	}}}})
 	if m["content"] != "" {
 		t.Fatalf("reasoning-only assistant must keep content \"\" (current behavior): %s", raw)
 	}
 	if m["reasoning_content"] != "think" {
 		t.Fatalf("reasoning_content missing: %s", raw)
-	}
-}
-
-// A turn that carries only a deprecated function_call follows the same rule
-// as a tool_calls-only turn: content:null, not "".
-func TestParamsForCall_assistantLegacyFunctionCallOnlyEncodesNullContent(t *testing.T) {
-	t.Parallel()
-	raw, m := marshalAssistantWire(t, aipapi.Message{
-		Role: aipapi.RoleAssistant,
-		Parts: []aipapi.Part{{
-			Kind:     aipapi.PartJSON,
-			ToolName: "legacy_fn",
-			Content:  json.RawMessage(`{"name":"legacy_fn","arguments":"{\"q\":\"x\"}"}`),
-		}},
-	})
-	if got, ok := m["content"]; !ok || got != nil {
-		t.Fatalf("function_call-only assistant must send content:null, got present=%v value=%#v wire=%s", ok, got, raw)
-	}
-	if _, ok := m["function_call"]; !ok {
-		t.Fatalf("function_call missing: %s", raw)
 	}
 }

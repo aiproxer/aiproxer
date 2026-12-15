@@ -65,10 +65,13 @@ state:
 		if dec.Kind != request.AttemptContinue {
 			t.Fatalf("attempt log_skip must withhold instead of excluding, got %+v", dec)
 		}
-		for _, m := range call.Messages {
-			for _, p := range m.Parts {
-				if p.Kind == aipapi.PartReasoning {
-					t.Fatalf("withheld restore must not mutate the call: %+v", m)
+		for _, item := range call.Items {
+			if item.Kind == aipapi.ItemKindReasoning {
+				t.Fatalf("withheld restore must not mutate the call: %+v", item)
+			}
+			for _, cp := range item.Content {
+				if cp.Reasoning != nil {
+					t.Fatalf("withheld restore must not mutate the call: %+v", item)
 				}
 			}
 		}

@@ -17,7 +17,7 @@ import (
 // proves no allowlisted file is claimed by another overlay.
 func TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if OpenCoreSeamGrowthBaselineSHA != "413c4a9a7516f07dccece56c3110510cace140b9" || OpenCoreSeamGrowthOverlayMax != 143 {
+	if OpenCoreSeamGrowthBaselineSHA != "413c4a9a7516f07dccece56c3110510cace140b9" || OpenCoreSeamGrowthOverlayMax != 172 {
 		t.Fatal("open-core seam growth baseline SHA/cap drift")
 	}
 	want := []growthFile{

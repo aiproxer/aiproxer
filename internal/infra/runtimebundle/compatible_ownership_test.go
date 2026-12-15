@@ -126,11 +126,14 @@ func TestOwnership_FakeResolvedPrefixBlocksPublication(t *testing.T) {
 	}}, runtimebundle.DiscoveredInstallOptions{
 		DialSession: func(ctx context.Context, req runtimebundle.DialSessionRequest) (runtimebundle.ExecuteSession, backendplugin.ResolvedProfile, error) {
 			inst, err := fake.Configure(ctx, backendplugin.ConfigureRequest{
-				InstanceID:    req.InstanceID,
-				FactoryKind:   req.FactoryKind,
-				ConfigYAML:    req.ConfigYAML,
-				Secrets:       req.Secrets,
-				Negotiation:   backendplugin.Negotiation{Compatible: true},
+				InstanceID:  req.InstanceID,
+				FactoryKind: req.FactoryKind,
+				ConfigYAML:  req.ConfigYAML,
+				Secrets:     req.Secrets,
+				Negotiation: backendplugin.Negotiation{
+					Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2,
+					PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+				},
 				RuntimePolicy: req.Policy,
 			})
 			if err != nil {
@@ -230,11 +233,14 @@ func TestOwnership_CleanComposition_OK(t *testing.T) {
 	}}, runtimebundle.DiscoveredInstallOptions{
 		DialSession: func(ctx context.Context, req runtimebundle.DialSessionRequest) (runtimebundle.ExecuteSession, backendplugin.ResolvedProfile, error) {
 			inst, err := fake.Configure(ctx, backendplugin.ConfigureRequest{
-				InstanceID:    req.InstanceID,
-				FactoryKind:   req.FactoryKind,
-				ConfigYAML:    req.ConfigYAML,
-				Secrets:       req.Secrets,
-				Negotiation:   backendplugin.Negotiation{Compatible: true},
+				InstanceID:  req.InstanceID,
+				FactoryKind: req.FactoryKind,
+				ConfigYAML:  req.ConfigYAML,
+				Secrets:     req.Secrets,
+				Negotiation: backendplugin.Negotiation{
+					Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2,
+					PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+				},
 				RuntimePolicy: req.Policy,
 			})
 			if err != nil {

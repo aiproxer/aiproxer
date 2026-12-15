@@ -48,7 +48,7 @@ type SecureSessionStoreDecorator struct {
 	delegate      app.Store
 	normalizer    *controlplane.Normalizer
 	recorder      *controlplane.RecorderService
-	cappedAuditID atomic.Uint64
+	mintedAuditID atomic.Uint64
 }
 
 var _ app.TurnRetentionStore = (*SecureSessionStoreDecorator)(nil)
@@ -274,10 +274,16 @@ func (d *SecureSessionStoreDecorator) AppendAudit(ctx context.Context, item doma
 		return localErr
 	}
 	key := "secure-audit:" + string(item.SessionID) + ":" + string(item.TurnID) + ":" + item.Action + ":" + strconv.FormatInt(item.Seq, 10)
-	if capped {
+	switch {
+	case capped:
 		// The local sequence stops advancing at capacity. Each projected item
 		// still needs a distinct key, including repeats of the same action.
-		key += ":capped:" + strconv.FormatUint(d.cappedAuditID.Add(1), 10)
+		key += ":capped:" + strconv.FormatUint(d.mintedAuditID.Add(1), 10)
+	case item.Seq <= 0:
+		// Stores allocate the seq invisibly inside the append, so an unset
+		// input seq carries no uniqueness. Mint a distinct key per event;
+		// an explicit positive seq keeps its deterministic key for dedupe.
+		key += ":minted:" + strconv.FormatUint(d.mintedAuditID.Add(1), 10)
 	}
 	src := controlplane.AuditSourceRecord{
 		SourceEventKey: key,

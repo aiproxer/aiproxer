@@ -1,6 +1,7 @@
 package openailegacy
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -127,8 +128,8 @@ func decodeChatRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.Veri
 	if err != nil {
 		return nil, nil, fmt.Errorf("openailegacy: invalid json: %w", err)
 	}
-	var rawBody map[string]jsoncodec.RawMessage
-	rawBodyErr := jsoncodec.UnmarshalValidated(envelope, &rawBody)
+	arena := &chatFieldArena{}
+	rawBody, rawBodyErr := decodeRawBodyFields(envelope, arena)
 	if captured {
 		w.Messages = make([]jsoncodec.RawMessage, len(opts.historyItems))
 		for i := verifiedItems; i < len(w.Messages); i++ {
@@ -177,7 +178,7 @@ func decodeChatRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.Veri
 		return nil, nil, fmt.Errorf("openailegacy: %w", err)
 	}
 
-	history, items, sourceComplete, err := parseChatItems(w.Messages, prefix)
+	history, items, sourceComplete, err := parseChatItems(w.Messages, prefix, arena)
 	if err != nil {
 		return nil, nil, fmt.Errorf("openailegacy: messages: %w", err)
 	}
@@ -305,7 +306,7 @@ func mapRole(r string) (aipapi.Role, error) {
 	}
 }
 
-func parseChatContent(raw jsoncodec.RawMessage) ([]aipapi.Part, error) {
+func parseChatContentArena(raw jsoncodec.RawMessage, arena *chatFieldArena) ([]aipapi.Part, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return nil, errors.New("message content is required")
 	}
@@ -322,10 +323,111 @@ func parseChatContent(raw jsoncodec.RawMessage) ([]aipapi.Part, error) {
 	if raw[0] != '[' {
 		return nil, errors.New("message content must be a string or array")
 	}
-	return parseChatContentArray(raw, false)
+	return parseChatContentArray(raw, false, arena)
 }
 
-func parseChatContentArray(raw jsoncodec.RawMessage, preserveWhitespace bool) ([]aipapi.Part, error) {
+func parseChatContentArray(raw jsoncodec.RawMessage, preserveWhitespace bool, arena *chatFieldArena) ([]aipapi.Part, error) {
+	if arena == nil {
+		arena = &chatFieldArena{}
+	}
+	mark := arena.mark()
+	if blocks, ok := scanJSONArrayObjectsArena(raw, arena); ok {
+		if err := frontendlimits.Count("content", len(blocks), frontendlimits.MaxParts); err != nil {
+			arena.restore(mark)
+			return nil, err
+		}
+		parts := make([]aipapi.Part, 0, len(blocks))
+		for i, fields := range blocks {
+			part, err := parseChatContentBlockFields(fields, preserveWhitespace)
+			if err != nil {
+				arena.restore(mark)
+				return nil, fmt.Errorf("content[%d]: %w", i, err)
+			}
+			parts = append(parts, part)
+		}
+		arena.restore(mark)
+		return parts, nil
+	}
+	arena.restore(mark)
+	return parseChatContentArrayMap(raw, preserveWhitespace)
+}
+
+func parseChatContentBlockFields(fields []objField, preserveWhitespace bool) (aipapi.Part, error) {
+	tRaw, ok := fieldSpanExact(fields, "type")
+	if !ok {
+		return aipapi.Part{}, frontendpipe.DecodeFieldError("content.type is required")
+	}
+	var typRaw []byte
+	if inner, isFast := fastJSONStringInner(tRaw); isFast {
+		typRaw = bytes.TrimSpace(inner)
+	} else {
+		var typ string
+		if err := jsoncodec.UnmarshalValidated(tRaw, &typ); err != nil {
+			return aipapi.Part{}, fmt.Errorf("openailegacy: content block type: %w", err)
+		}
+		typRaw = []byte(strings.TrimSpace(typ))
+	}
+	switch string(typRaw) {
+	case "text":
+		var s string
+		if textRaw, ok := fieldSpan(fields, "text"); ok {
+			if fast, fok := fastJSONString(textRaw); fok {
+				s = fast
+			} else if err := jsoncodec.UnmarshalValidated(textRaw, &s); err != nil {
+				return aipapi.Part{}, fmt.Errorf("openailegacy: text block json: %w", err)
+			}
+		}
+		if s == "" || (!preserveWhitespace && strings.TrimSpace(s) == "") {
+			return aipapi.Part{}, errors.New("text part requires text")
+		}
+		return aipapi.TextPart(s), nil
+	case "refusal":
+		refusalRaw, _ := fieldSpanExact(fields, "refusal")
+		return refusalPart(jsoncodec.RawMessage(refusalRaw), "content.refusal")
+	case "image_url":
+		var s struct {
+			URL string `json:"url"`
+		}
+		if span, ok := fieldSpan(fields, "image_url"); ok {
+			if err := jsoncodec.UnmarshalValidated(span, &s); err != nil {
+				return aipapi.Part{}, fmt.Errorf("openailegacy: image_url block json: %w", err)
+			}
+		}
+		u := strings.TrimSpace(s.URL)
+		if u == "" {
+			return aipapi.Part{}, frontendpipe.DecodeFieldError("image_url.url is required")
+		}
+		return openaiwire.ImagePartFromURL(u)
+	case "file":
+		var s struct {
+			FileID   string `json:"file_id"`
+			FileData string `json:"file_data"`
+			Filename string `json:"filename"`
+		}
+		if span, ok := fieldSpan(fields, "file"); ok {
+			if err := jsoncodec.UnmarshalValidated(span, &s); err != nil {
+				return aipapi.Part{}, fmt.Errorf("openailegacy: file block json: %w", err)
+			}
+		}
+		fd := strings.TrimSpace(s.FileData)
+		if fd == "" {
+			if s.FileID != "" {
+				return aipapi.Part{}, frontendpipe.DecodeFieldError("file.file_id is not supported; provide file.file_data")
+			}
+			return aipapi.Part{}, frontendpipe.DecodeFieldError("file.file_data is required")
+		}
+		if err := frontendlimits.StringBytes("file.file_data", fd, frontendlimits.MaxBase64Data); err != nil {
+			return aipapi.Part{}, err
+		}
+		return openaiwire.FilePartFromBase64(s.Filename, fd), nil
+	case "input_audio":
+		return aipapi.Part{}, frontendpipe.DecodeFieldError(fmt.Sprintf("unsupported content block type %q", string(typRaw)))
+	default:
+		return aipapi.Part{}, frontendpipe.DecodeFieldError("unsupported content block type")
+	}
+}
+
+func parseChatContentArrayMap(raw jsoncodec.RawMessage, preserveWhitespace bool) ([]aipapi.Part, error) {
 	var blocks []map[string]jsoncodec.RawMessage
 	if err := jsoncodec.UnmarshalValidated(raw, &blocks); err != nil {
 		return nil, fmt.Errorf("openailegacy: message content array: %w", err)

@@ -32,7 +32,7 @@ func TestApplyCallWireMetadata_ExtensionOverflowFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			call := aipapi.Call{
-				Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 				Extensions: make(map[string]json.RawMessage, tc.count),
 			}
 			for i := 0; i < tc.count; i++ {
@@ -40,9 +40,7 @@ func TestApplyCallWireMetadata_ExtensionOverflowFailsClosed(t *testing.T) {
 			}
 			inv := backendplugin.Invocation{
 				RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-				Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-					Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-				}}}},
+				Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 			}
 			err := backendplugin.ApplyCallWireMetadata(&inv, call, nil)
 			if tc.wantErr {
@@ -70,7 +68,7 @@ func TestApplyCallWireMetadata_ExtensionOverflowFailsClosed(t *testing.T) {
 func TestExtensionMetadata_DeterministicRoundTrip(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Extensions: map[string]json.RawMessage{"aip.continuation.materialized.v1": json.RawMessage(`true`)},
 	}
 	for i := range 63 {
@@ -78,9 +76,7 @@ func TestExtensionMetadata_DeterministicRoundTrip(t *testing.T) {
 	}
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{
-			Kind: backendplugin.PartKindText, Text: strPtr("hello"),
-		}}}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
 	if err := backendplugin.ApplyCallWireMetadata(&inv, call, nil); err != nil {
 		t.Fatalf("apply: %v", err)

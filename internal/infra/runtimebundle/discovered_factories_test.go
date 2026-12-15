@@ -57,11 +57,14 @@ func TestDiscovered_InstallUnknownKindAndInvokeOpen(t *testing.T) {
 			gotInstance = req.InstanceID
 			gotYAML = append([]byte(nil), req.ConfigYAML...)
 			inst, err := fake.Configure(ctx, backendplugin.ConfigureRequest{
-				InstanceID:    req.InstanceID,
-				FactoryKind:   req.FactoryKind,
-				ConfigYAML:    req.ConfigYAML,
-				Secrets:       req.Secrets,
-				Negotiation:   backendplugin.Negotiation{Compatible: true},
+				InstanceID:  req.InstanceID,
+				FactoryKind: req.FactoryKind,
+				ConfigYAML:  req.ConfigYAML,
+				Secrets:     req.Secrets,
+				Negotiation: backendplugin.Negotiation{
+					Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2,
+					PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+				},
 				RuntimePolicy: req.Policy,
 			})
 			if err != nil {
@@ -159,10 +162,13 @@ func TestDiscovered_InstanceIDIsRoutePrefix(t *testing.T) {
 	err := runtimebundle.InstallDiscoveredExports(reg, host, []runtimebundle.ValidatedExport{export}, runtimebundle.DiscoveredInstallOptions{
 		DialSession: func(ctx context.Context, req runtimebundle.DialSessionRequest) (runtimebundle.ExecuteSession, backendplugin.ResolvedProfile, error) {
 			inst, err := fake.Configure(ctx, backendplugin.ConfigureRequest{
-				InstanceID:    req.InstanceID,
-				FactoryKind:   req.FactoryKind,
-				ConfigYAML:    req.ConfigYAML,
-				Negotiation:   backendplugin.Negotiation{Compatible: true},
+				InstanceID:  req.InstanceID,
+				FactoryKind: req.FactoryKind,
+				ConfigYAML:  req.ConfigYAML,
+				Negotiation: backendplugin.Negotiation{
+					Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2,
+					PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+				},
 				RuntimePolicy: req.Policy,
 			})
 			if err != nil {
@@ -255,7 +261,7 @@ func TestDynamic_DiscoveryCatalogInstallBuildBackendWithLifecycle(t *testing.T) 
 		SafeID: "r/dynamic.json",
 		Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "com.aiproxer.dynamic.test", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "com.aiproxer.dynamic.test", ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{
 				Kind:           kind,
 				CredentialMode: backendplugin.CredentialModeNone,
@@ -268,7 +274,7 @@ func TestDynamic_DiscoveryCatalogInstallBuildBackendWithLifecycle(t *testing.T) 
 	snap, err := catalog.Resolve(catalog.Input{
 		Discovered:  []discovery.Descriptor{d},
 		TrustBySafe: map[string]trust.VerifyResult{"r/dynamic.json": {Reason: trust.ReasonOK, Artifact: art}},
-		HostMajor:   1, HostMinor: 0,
+		HostMajor:   backendplugin.ProtocolMajorV2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -582,6 +588,8 @@ func inProcessFakeDial(fake *bpkit.FakeService) runtimebundle.DialSessionFunc {
 	return func(ctx context.Context, req runtimebundle.DialSessionRequest) (runtimebundle.ExecuteSession, backendplugin.ResolvedProfile, error) {
 		neg := backendplugin.Negotiation{
 			Compatible:      true,
+			NegotiatedMajor: backendplugin.ProtocolMajorV2,
+			PluginMajor:     backendplugin.ProtocolMajorV2,
 			NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 			EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 		}

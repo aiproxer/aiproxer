@@ -79,7 +79,7 @@ func TestBackend_RejectsChatAndStreamingBeforeHTTP(t *testing.T) {
 		t.Fatalf("backend capabilities = %+v", be)
 	}
 	for _, call := range []aipapi.Call{
-		{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}},
+		{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}},
 		func() aipapi.Call {
 			c := decisionCall()
 			c.Invocation.TransportMode = aipapi.TransportModeStreaming

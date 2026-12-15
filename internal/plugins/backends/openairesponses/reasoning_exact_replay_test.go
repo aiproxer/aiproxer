@@ -10,23 +10,31 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func exactCall(t *testing.T, opaque json.RawMessage, extraAssistant ...aipapi.Part) aipapi.Call {
+func exactCall(t *testing.T, opaque json.RawMessage, extraAssistant ...aipapi.ContentPart) aipapi.Call {
 	t.Helper()
-	parts := []aipapi.Part{{
-		Kind: aipapi.PartReasoning,
+	content := []aipapi.ContentPart{{
+		Kind: aipapi.ContentPartReasoning,
 		Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  append(json.RawMessage(nil), opaque...),
 		},
 	}}
-	parts = append(parts, extraAssistant...)
+	content = append(content, extraAssistant...)
 	return aipapi.Call{
 		ID: "exact-replay",
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: parts},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: content},
 		},
 	}
+}
+
+func textContentPart(text string) aipapi.ContentPart {
+	return aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
+}
+
+func reasoningContentPart(opaque json.RawMessage) aipapi.ContentPart {
+	return aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: opaque}}
 }
 
 func marshalParams(t *testing.T, call aipapi.Call) string {
@@ -176,7 +184,7 @@ func TestParamsForCall_exactReasoning_presenceVariants(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			raw := marshalParams(t, exactCall(t, json.RawMessage(tc.in), aipapi.TextPart("ans")))
+			raw := marshalParams(t, exactCall(t, json.RawMessage(tc.in), textContentPart("ans")))
 			item := firstReasoningItem(t, raw)
 			tc.check(t, item, raw)
 		})
@@ -187,20 +195,12 @@ func TestParamsForCall_exactReasoning_orderAmongTextAndTool(t *testing.T) {
 	t.Parallel()
 	opaqueA := json.RawMessage(`{"id":"rs_a","summary":[]}`)
 	opaqueB := json.RawMessage(`{"id":"rs_b","summary":[{"type":"summary_text","text":"b"}]}`)
-	fc := aipapi.Part{
-		Kind:    aipapi.PartJSON,
-		Content: json.RawMessage(`{"type":"function_call","call_id":"call_1","name":"n","arguments":"{}"}`),
-	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: opaqueA}},
-				aipapi.TextPart("mid"),
-				fc,
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: opaqueB}},
-				aipapi.TextPart("end"),
-			}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{textContentPart("hi")}},
+			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{reasoningContentPart(opaqueA), textContentPart("mid")}},
+			{Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "n", Arguments: string(json.RawMessage(`{}`))}},
+			{Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{reasoningContentPart(opaqueB), textContentPart("end")}},
 		},
 	}
 	raw := marshalParams(t, call)
@@ -247,23 +247,17 @@ func TestParamsForCall_exactReasoning_noTextOrSummaryFallback(t *testing.T) {
 	t.Parallel()
 	t.Run("text_only", func(t *testing.T) {
 		t.Parallel()
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
-					Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
-					Text:    "SECRET_SUM",
-				}},
-				aipapi.TextPart("a"),
-			}},
-		}}
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
+			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
+			Text:    "SECRET_SUM",
+		}}, {Kind: aipapi.ContentPartText, Text: "a"}}}}}
 		_, err := backend.ParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
 		assertContentSafeErr(t, err)
 	})
 	t.Run("opaque_missing_summary_text_fallback_forbidden", func(t *testing.T) {
 		t.Parallel()
 		call := exactCall(t, json.RawMessage(`{"id":"rs_1"}`))
-		call.Messages[1].Parts[0].Reasoning.Text = "SECRET_SUM"
+		call.Items[1].Content[0].Reasoning.Text = "SECRET_SUM"
 		_, err := backend.ParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
 		assertContentSafeErr(t, err)
 	})
@@ -283,7 +277,7 @@ func TestParamsForCall_exactReasoning_rejectsInvalidNestedElements(t *testing.T)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := exactCall(t, json.RawMessage(tc.in), aipapi.TextPart("a"))
+			call := exactCall(t, json.RawMessage(tc.in), textContentPart("a"))
 			_, err := backend.ParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
 			assertContentSafeErr(t, err)
 		})
@@ -292,7 +286,7 @@ func TestParamsForCall_exactReasoning_rejectsInvalidNestedElements(t *testing.T)
 
 func TestParamsForCall_exactReasoning_nestedElementTypesPreserved(t *testing.T) {
 	t.Parallel()
-	raw := marshalParams(t, exactCall(t, json.RawMessage(`{"id":"rs_1","summary":[{"type":"summary_text","text":"s"}],"content":[{"type":"reasoning_text","text":"c"}]}`), aipapi.TextPart("ans")))
+	raw := marshalParams(t, exactCall(t, json.RawMessage(`{"id":"rs_1","summary":[{"type":"summary_text","text":"s"}],"content":[{"type":"reasoning_text","text":"c"}]}`), textContentPart("ans")))
 	item := firstReasoningItem(t, raw)
 	sum, _ := item["summary"].([]any)
 	if len(sum) != 1 {
@@ -316,46 +310,46 @@ func TestParamsForCall_exactReasoning_rejectsInvalid(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
-		part aipapi.Part
+		part aipapi.ContentPart
 	}{
-		{name: "missing_id", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "missing_id", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"summary":[]}`),
 		}}},
-		{name: "missing_summary", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "missing_summary", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"rs_1"}`),
 		}}},
-		{name: "content_null", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "content_null", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"rs_1","summary":[],"content":null}`),
 		}}},
-		{name: "bad_status", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "bad_status", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"rs_1","summary":[],"status":"failed"}`),
 		}}},
-		{name: "unknown_field", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "unknown_field", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"rs_1","summary":[],"extra":1}`),
 		}}},
-		{name: "duplicate_key", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "duplicate_key", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"rs_1","summary":[],"id":"rs_2"}`),
 		}}},
-		{name: "trailing", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "trailing", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"rs_1","summary":[]}garbage`),
 		}}},
-		{name: "oversize", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "oversize", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"rs_1","summary":[],"encrypted_content":"` + strings.Repeat("S", aipapi.MaxReasoningOpaqueBytes) + `"}`),
 		}}},
-		{name: "wrong_dialect", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "wrong_dialect", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
 			Text:    "SECRET_SUM",
 			Opaque:  json.RawMessage(`{"id":"rs_1","summary":[]}`),
 		}}},
-		{name: "empty_opaque", part: aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		{name: "empty_opaque", part: aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  nil,
 			Text:    "SECRET_SUM",
@@ -364,9 +358,9 @@ func TestParamsForCall_exactReasoning_rejectsInvalid(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{tc.part, aipapi.TextPart("a")}},
+			call := aipapi.Call{Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{textContentPart("hi")}},
+				{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{tc.part, textContentPart("a")}},
 			}}
 			_, err := backend.ParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
 			assertContentSafeErr(t, err)

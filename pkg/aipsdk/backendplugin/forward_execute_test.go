@@ -394,11 +394,8 @@ func validStartFrame(t *testing.T) backendplugin.ClientFrame {
 	inv := backendplugin.Invocation{
 		RequestID: "r1", AttemptID: "a1", ALegID: "aleg", BLegID: "bleg",
 		CanonicalModelID: "m1",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
-		}},
-		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
+		Items:            []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}}}},
+		Options:          backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
 	return backendplugin.ClientFrame{
 		Kind: backendplugin.ClientFrameStart, InstanceID: "i1", Invocation: &inv,

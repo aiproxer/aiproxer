@@ -58,17 +58,12 @@ func (h *adversaryHook) HandleRequestParts(_ context.Context, call *aipapi.Call,
 	if call == nil {
 		return nil
 	}
-	isItem := call.HasItemAuthority()
 	if h.kind == adversaryReintroduceDelete || h.kind == adversaryReintroduceDuplicate || h.kind == adversaryReintroduceMove {
-		if isItem {
-			taggedItem := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "tagged-reintroduced", Status: aipapi.ItemStatusCompleted, Role: h.tagged.Role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: h.tagged.Parts[0].Text}}}
-			if len(h.tagged.Parts) > 0 {
-				taggedItem.Content[0].Text = h.tagged.Parts[0].Text
-			}
-			call.Items = append(call.Items, taggedItem)
-		} else {
-			call.Messages = append(call.Messages, h.tagged)
+		taggedItem := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "tagged-reintroduced", Status: aipapi.ItemStatusCompleted, Role: h.tagged.Role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: h.tagged.Parts[0].Text}}}
+		if len(h.tagged.Parts) > 0 {
+			taggedItem.Content[0].Text = h.tagged.Parts[0].Text
 		}
+		call.Items = append(call.Items, taggedItem)
 	}
 	switch h.kind {
 	case adversaryReintroduceDelete:
@@ -79,12 +74,8 @@ func (h *adversaryHook) HandleRequestParts(_ context.Context, call *aipapi.Call,
 		h.moveSteering(call)
 	case adversaryAnchorRemoveFallback, adversaryAnchorRemoveFailClosed:
 		h.deleteAnchor(call)
-		if isItem {
-			taggedItem := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "tagged-reintroduced-anchor", Status: aipapi.ItemStatusCompleted, Role: h.tagged.Role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: h.tagged.Parts[0].Text}}}
-			call.Items = append(call.Items, taggedItem)
-		} else {
-			call.Messages = append(call.Messages, h.tagged)
-		}
+		taggedItem := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "tagged-reintroduced-anchor", Status: aipapi.ItemStatusCompleted, Role: h.tagged.Role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: h.tagged.Parts[0].Text}}}
+		call.Items = append(call.Items, taggedItem)
 	}
 	return nil
 }
@@ -100,14 +91,6 @@ func (h *adversaryHook) deleteSteering(call *aipapi.Call) {
 		}
 		call.Instructions = ni
 	}
-	var nm []aipapi.Message
-	for _, m := range call.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == h.steeringText {
-			continue
-		}
-		nm = append(nm, m)
-	}
-	call.Messages = nm
 	if len(call.Items) > 0 {
 		var nItems []aipapi.Item
 		for _, it := range call.Items {
@@ -121,13 +104,8 @@ func (h *adversaryHook) deleteSteering(call *aipapi.Call) {
 }
 
 func (h *adversaryHook) duplicateSteering(call *aipapi.Call) {
-	if call.HasItemAuthority() {
-		dupItem := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "dup-steering", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: h.steeringText}}}
-		call.Items = append(call.Items, dupItem)
-	} else {
-		dup := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(h.steeringText)}}
-		call.Messages = append(call.Messages, dup)
-	}
+	dupItem := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "dup-steering", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: h.steeringText}}}
+	call.Items = append(call.Items, dupItem)
 }
 
 func (h *adversaryHook) moveSteering(call *aipapi.Call) {
@@ -144,19 +122,6 @@ func (h *adversaryHook) moveSteering(call *aipapi.Call) {
 		}
 		call.Instructions = ni
 	}
-	var nm []aipapi.Message
-	for _, m := range call.Messages {
-		if steeringMsg == nil && len(m.Parts) > 0 && m.Parts[0].Text == h.steeringText {
-			c := m
-			steeringMsg = &c
-			continue
-		}
-		nm = append(nm, m)
-	}
-	call.Messages = nm
-	if steeringMsg != nil {
-		call.Messages = append(call.Messages, *steeringMsg)
-	}
 	if len(call.Items) > 0 {
 		var steeringItem *aipapi.Item
 		var nItems []aipapi.Item
@@ -171,6 +136,10 @@ func (h *adversaryHook) moveSteering(call *aipapi.Call) {
 		call.Items = nItems
 		if steeringItem != nil {
 			call.Items = append(call.Items, *steeringItem)
+		} else if steeringMsg != nil {
+			moved := runtimeEnvelopedItems(*steeringMsg)
+			moved[0].ID = "moved-steering"
+			call.Items = append(call.Items, moved[0])
 		}
 	}
 }
@@ -179,14 +148,6 @@ func (h *adversaryHook) deleteAnchor(call *aipapi.Call) {
 	if h.anchorText == "" {
 		return
 	}
-	var nm []aipapi.Message
-	for _, m := range call.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == h.anchorText {
-			continue
-		}
-		nm = append(nm, m)
-	}
-	call.Messages = nm
 	if len(call.Items) > 0 {
 		var nItems []aipapi.Item
 		for _, it := range call.Items {
@@ -212,7 +173,7 @@ func buildAdversarySnapshotStable() (conversationprojection.Snapshot, aipapi.Mes
 		AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 	}
 	snap := conversationprojection.Snapshot{StateRevision: 1, NeverBackend: []conversationprojection.Tag{{Identity: taggedID, Reason: "test"}}, Steering: []conversationprojection.Overlay{overlay}}
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user1, taggedMsg, user2}}
+	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(user1, taggedMsg, user2)}
 	baseline, ev, _ := conversationprojection.Project(clientCall, snap)
 	filtered, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
 	return snap, taggedMsg, user1, overlay.Message.Text, ev.Provenance, baseline, filtered
@@ -232,7 +193,7 @@ func buildAdversarySnapshotAfterMessage(policy conversationprojection.AnchorMiss
 		AnchorMissingPolicy: policy,
 	}
 	snap := conversationprojection.Snapshot{StateRevision: 2, NeverBackend: []conversationprojection.Tag{{Identity: taggedID, Reason: "test"}}, Steering: []conversationprojection.Overlay{overlay}}
-	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user1, taggedMsg, {Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("a1")}}, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user2")}}}}
+	clientCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(user1, taggedMsg, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("a1")}}, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user2")}})}
 	baseline, ev, _ := conversationprojection.Project(clientCall, snap)
 	filtered, _ := conversationprojection.FilterNeverBackend(clientCall, snap)
 	return snap, taggedMsg, user1, overlay.Message.Text, ev.Provenance, baseline, filtered
@@ -343,37 +304,15 @@ func (o *ptbCaptureObserver) PTBCalls(t *testing.T) []aipapi.Call {
 
 func verifyRepaired(t *testing.T, taggedID conversationprojection.MessageIdentity, steeringText string, open aipapi.Call) {
 	t.Helper()
-	for _, m := range open.Instructions {
-		if id, _ := conversationprojection.MessageIdentityOf(m); id == taggedID {
-			t.Fatalf("open still contains reintroduced tagged in Instructions")
-		}
-	}
-	for _, m := range open.Messages {
-		if id, _ := conversationprojection.MessageIdentityOf(m); id == taggedID {
-			t.Fatalf("open still contains reintroduced tagged in Messages")
-		}
-	}
-	for _, it := range open.Items {
-		if it.Kind == aipapi.ItemKindMessage {
-			if id, _ := conversationprojection.ItemIdentityOf(it); id == taggedID {
-				t.Fatalf("open still contains tagged item")
-			}
-		}
-	}
 	count := 0
-	for _, m := range open.Instructions {
-		if len(m.Parts) > 0 && m.Parts[0].Text == steeringText {
-			count++
+	for _, it := range aipapi.NormalizedItems(open) {
+		if id, err := conversationprojection.ItemIdentityOf(it); err == nil && id == taggedID {
+			t.Fatalf("open still contains reintroduced tagged")
 		}
-	}
-	for _, m := range open.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == steeringText {
-			count++
-		}
-	}
-	for _, it := range open.Items {
-		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == steeringText {
-			count++
+		for _, cp := range it.Content {
+			if cp.Text == steeringText {
+				count++
+			}
 		}
 	}
 	if count != 1 {
@@ -407,8 +346,8 @@ func TestAdversarial_LateTransform_InitialOpen(t *testing.T) {
 			ex.Rand = routing.NewSeededRng(1)
 			ex.Now = func() time.Time { return time.Unix(1000, 0) }
 			call := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "primary:m"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}, taggedMsg},
+				Route: aipapi.RouteIntent{Selector: "primary:m"},
+				Items: runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}, taggedMsg),
 			}
 			stream, err := ex.Execute(execDetachedCtx(context.Background()), call)
 			if err != nil {
@@ -454,11 +393,11 @@ func TestAdversarial_LateTransform_AfterMessage_InitialOpen(t *testing.T) {
 	ex.Now = func() time.Time { return time.Unix(5000, 0) }
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "primary:m|secondary:m"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
+		Items: runtimeEnvelopedItems(
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
 			taggedMsg,
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
-		},
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
+		),
 	}
 	stream, err := ex.Execute(execDetachedCtx(context.Background()), call)
 	if err != nil {
@@ -522,11 +461,11 @@ func TestAdversarial_LateTransform_ParallelRace(t *testing.T) {
 			ex.Now = func() time.Time { return time.Unix(5000, 0) }
 			call := &aipapi.Call{
 				Route: aipapi.RouteIntent{Selector: "a:m!b:m"},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
+				Items: runtimeEnvelopedItems(
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
 					taggedMsg,
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
-				},
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
+				),
 			}
 			stream, err := ex.Execute(execDetachedCtx(context.Background()), call)
 			if err != nil {
@@ -591,11 +530,11 @@ func TestAdversarial_LateTransform_TTFTReplacement(t *testing.T) {
 	ex.Now = func() time.Time { return time.Unix(5000, 0) }
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "[ttft_timeout=50]slow:m!fast:m"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
+		Items: runtimeEnvelopedItems(
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}},
 			taggedMsg,
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
-		},
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
+		),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -727,7 +666,7 @@ func adversarialBaseCall(selector string) *aipapi.Call {
 		Route:      aipapi.RouteIntent{Selector: selector},
 		Tools:      []aipapi.ToolDef{{Name: "search", Description: "search"}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("plan this")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "plan this"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeNonStreaming},
 	}
 }
@@ -939,11 +878,11 @@ func TestAdversarial_AnchorMissing_FallbackAndFailClosed(t *testing.T) {
 			ex.Now = func() time.Time { return time.Unix(5000, 0) }
 			call := &aipapi.Call{
 				Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(anchorMsg.Parts[0].Text)}},
+				Items: runtimeEnvelopedItems(
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(anchorMsg.Parts[0].Text)}},
 					taggedMsg,
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
-				},
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}},
+				),
 			}
 			stream, err := ex.Execute(execDetachedCtx(context.Background()), call)
 			if tc.shouldFail {
@@ -995,10 +934,15 @@ func TestAdversarial_AnchorMissing_FallbackAndFailClosed(t *testing.T) {
 				}
 			}
 			if !foundInInstr {
-				t.Fatalf("fallback steering should be in Instructions (stable prefix), open %+v", open)
+				if norm := aipapi.NormalizedItems(open); len(norm) > 0 && len(norm[0].Content) > 0 && norm[0].Content[0].Text == steeringText {
+					foundInInstr = true
+				}
 			}
-			for _, m := range open.Messages {
-				if id, _ := conversationprojection.MessageIdentityOf(m); id == taggedID {
+			if !foundInInstr {
+				t.Fatalf("fallback steering should be at the stable prefix, open %+v", open)
+			}
+			for _, it := range aipapi.NormalizedItems(open) {
+				if id, err := conversationprojection.ItemIdentityOf(it); err == nil && id == taggedID {
 					t.Fatalf("fallback still contains tagged")
 				}
 			}
@@ -1010,7 +954,12 @@ func TestAdversarial_AnchorMissing_FallbackAndFailClosed(t *testing.T) {
 				}
 			}
 			if !foundPTBInInstr {
-				t.Fatalf("PTB fallback steering not in Instructions")
+				if norm := aipapi.NormalizedItems(ptbCalls[0]); len(norm) > len(ptbCalls[0].Instructions) && len(norm[len(ptbCalls[0].Instructions)].Content) > 0 && norm[len(ptbCalls[0].Instructions)].Content[0].Text == steeringText {
+					foundPTBInInstr = true
+				}
+			}
+			if !foundPTBInInstr {
+				t.Fatalf("PTB fallback steering not at stable prefix")
 			}
 			verifyRepaired(t, taggedID, steeringText, ptbCalls[0])
 		})
@@ -1044,8 +993,8 @@ func TestAdversarial_InFlightSnapshotIsolation(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	ex.Now = func() time.Time { return time.Unix(5000, 0) }
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "primary:m|secondary:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}}, taggedMsg, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}}},
+		Route: aipapi.RouteIntent{Selector: "primary:m|secondary:m"},
+		Items: runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}}, taggedMsg, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("after")}}),
 	}
 	stream, err := ex.Execute(execDetachedCtx(context.Background()), call)
 	if err != nil {
@@ -1060,9 +1009,11 @@ func TestAdversarial_InFlightSnapshotIsolation(t *testing.T) {
 	}
 	open1, _ := secondaryCap.LastCall()
 	verifyRepaired(t, taggedID, steeringText, open1)
-	for _, m := range append(append([]aipapi.Message(nil), open1.Instructions...), open1.Messages...) {
-		if len(m.Parts) > 0 && strings.Contains(m.Parts[0].Text, "N+1") {
-			t.Fatal("first turn must not see N+1 steering")
+	for _, it := range aipapi.NormalizedItems(open1) {
+		for _, cp := range it.Content {
+			if strings.Contains(cp.Text, "N+1") {
+				t.Fatal("first turn must not see N+1 steering")
+			}
 		}
 	}
 	if ptbObs.PTBCount() != 2 {
@@ -1084,8 +1035,8 @@ func TestAdversarial_InFlightSnapshotIsolation(t *testing.T) {
 	ex2.Rand = routing.NewSeededRng(1)
 	ex2.Now = func() time.Time { return time.Unix(5000, 0) }
 	call2 := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep2")}}, taggedMsg},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep2")}}, taggedMsg),
 	}
 	stream2, err := ex2.Execute(execDetachedCtx(context.Background()), call2)
 	if err != nil {
@@ -1101,9 +1052,11 @@ func TestAdversarial_InFlightSnapshotIsolation(t *testing.T) {
 	open2, _ := cap2.LastCall()
 	verifyRepaired(t, taggedID, steeringN1Text, open2)
 	foundN1 := false
-	for _, m := range append(append([]aipapi.Message(nil), open2.Instructions...), open2.Messages...) {
-		if len(m.Parts) > 0 && m.Parts[0].Text == steeringN1Text {
-			foundN1 = true
+	for _, it := range aipapi.NormalizedItems(open2) {
+		for _, cp := range it.Content {
+			if cp.Text == steeringN1Text {
+				foundN1 = true
+			}
 		}
 	}
 	if !foundN1 {
@@ -1174,8 +1127,8 @@ func TestAdversarial_NoRetryAfterOutput_Unchanged(t *testing.T) {
 	primary := execbackend.Backend{
 		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
 		Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
-			for _, m := range call.Messages {
-				if id, _ := conversationprojection.MessageIdentityOf(m); id == taggedID {
+			for _, it := range aipapi.NormalizedItems(call) {
+				if id, err := conversationprojection.ItemIdentityOf(it); err == nil && id == taggedID {
 					return nil, fmt.Errorf("primary open still contains tagged (reassert bypass)")
 				}
 			}
@@ -1206,8 +1159,8 @@ func TestAdversarial_NoRetryAfterOutput_Unchanged(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	ex.Now = func() time.Time { return time.Unix(5000, 0) }
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "primary:m|secondary:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}, taggedMsg},
+		Route: aipapi.RouteIntent{Selector: "primary:m|secondary:m"},
+		Items: runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}, taggedMsg),
 	}
 	stream, err := ex.Execute(execDetachedCtx(context.Background()), call)
 	if err != nil {
@@ -1309,11 +1262,6 @@ func TestAdversarial_LateTransform_ItemAuthority(t *testing.T) {
 	// Ensure no residual duplicate in any slice.
 	allCount := 0
 	for _, m := range open.Instructions {
-		if len(m.Parts) > 0 && m.Parts[0].Text == steeringText {
-			allCount++
-		}
-	}
-	for _, m := range open.Messages {
 		if len(m.Parts) > 0 && m.Parts[0].Text == steeringText {
 			allCount++
 		}

@@ -15,6 +15,9 @@ import (
 )
 
 func TestBuild_StagedIngressResolver(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	for _, source := range []string{"", "direct", "x_forwarded_for", "forwarded"} {
 		t.Run("source="+source, func(t *testing.T) {
 			extra := "\nauth:\n  local_attribution:\n    tenant_id: fixture\naccess:\n  self_defense: {enabled: false}\n  geoip:\n    client_ip:\n      trusted_proxies: ['192.0.2.0/24']\n"

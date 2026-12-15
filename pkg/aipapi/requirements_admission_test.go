@@ -16,9 +16,10 @@ func TestAdmitCandidate_unionsFrozenBaselineWithCurrentCall_NoNetwork(t *testing
 	}
 	call := aipapi.Call{
 		Tools: []aipapi.ToolDef{{Name: "added-by-hook"}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
@@ -28,7 +29,7 @@ func TestAdmitCandidate_unionsFrozenBaselineWithCurrentCall_NoNetwork(t *testing
 	res := aipapi.AdmitCandidate(aipapi.CandidateAdmissionInput{
 		Call:        call,
 		Invocation:  call.Invocation,
-		BackendCaps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+		BackendCaps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 		TransportCaps: aipapi.NewBackendTransportCaps(aipapi.OperationTransportSupport{
 			Operation: aipapi.OperationOpenAIChatCompletions,
 			Modes:     []aipapi.TransportMode{aipapi.TransportModeNonStreaming},

@@ -41,8 +41,6 @@ func (mutateSubmitHook) FailureMode() sdkhooks.FailureMode { return sdkhooks.Fai
 func (mutateSubmitHook) Handle(_ context.Context, call *aipapi.Call, _ *sdkhooks.SubmitMeta) (sdkhooks.SubmitDecision, error) {
 	if call != nil && len(call.Items) > 0 && len(call.Items[0].Content) > 0 {
 		call.Items[0].Content[0].Text = "after-submit"
-	} else if call != nil && len(call.Messages) > 0 && len(call.Messages[0].Parts) > 0 {
-		call.Messages[0].Parts[0].Text = "after-submit"
 	} else if call != nil && call.HasItemAuthority() {
 		call.Items = append(call.Items, aipapi.Item{
 			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleDeveloper,
@@ -111,7 +109,7 @@ func TestMeteringCheckpoint_OrderedReasoningRemainsExecutable(t *testing.T) {
 	}{
 		{"empty summary", aipapi.ReasoningPart{Dialect: dialect, Text: "history", Summary: json.RawMessage{}}},
 		{"empty content and opaque", aipapi.ReasoningPart{Dialect: dialect, Text: "history", Content: json.RawMessage{}, Opaque: json.RawMessage{}}},
-		{"encrypted bytes without presence", aipapi.ReasoningPart{Dialect: dialect, Text: "history", EncryptedContent: json.RawMessage(`unused`)}},
+		{"encrypted bytes without presence", aipapi.ReasoningPart{Dialect: dialect, Text: "history", EncryptedContent: json.RawMessage(`"unused"`)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,7 +169,7 @@ func (c checkpointCustomerCounter) CountCall(_ context.Context, in accountingapp
 	if len(in.Call.Items) > 0 && in.Call.Items[0].Content[0].Text == "before-submit" {
 		return accountingapp.CountResult{InputTokens: 71}, nil
 	}
-	if in.Call.PreviousResponseID == "parent" && len(in.Call.Items) == 0 && len(in.Call.Messages) == 0 {
+	if in.Call.PreviousResponseID == "parent" && len(in.Call.Items) == 0 {
 		return accountingapp.CountResult{InputTokens: 3}, nil
 	}
 	return accountingapp.CountResult{InputTokens: 19}, nil

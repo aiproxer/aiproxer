@@ -86,6 +86,7 @@ func TestBetterLeaksLocationProjection_ProductionPathAllocationBound(t *testing.
 }
 
 func TestBetterLeaksLocationProjection_ValueGroupsRetainOffsetsThroughRewriteBridge(t *testing.T) {
+	t.Parallel()
 	raw, reports := newlineDenseValueGroupFixture()
 	index := newBetterLeaksLocationIndex(raw)
 	findings := make([]betterLeaksFinding, 0, len(reports))
@@ -193,8 +194,9 @@ func newlineDenseNearCapScannerFixture(tb testing.TB) (*betterLeaksScanner, []Lo
 }
 
 func TestBetterLeaksScan_NewlineDenseNearCap(t *testing.T) {
+	t.Parallel()
 	scanner, fragments := newlineDenseNearCapScannerFixture(t)
-	result, err := scanner.scanFragments(t.Context(), fragments)
+	result, err := scanner.scanFragments(t.Context(), "", fragments)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +217,7 @@ func BenchmarkBetterLeaksScan_NewlineDenseNearCap(b *testing.B) {
 	b.SetBytes(DefaultScanMaxBytes)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		result, err := scanner.scanFragments(b.Context(), fragments)
+		result, err := scanner.scanFragments(b.Context(), "", fragments)
 		if err != nil || len(result.Findings) != 256 {
 			b.Fatalf("scan err=%v finding count=%d", err, len(result.Findings))
 		}
@@ -234,7 +236,7 @@ func BenchmarkBetterLeaksScan_NewlineDenseDefaultPolicy(b *testing.B) {
 	b.ResetTimer()
 	capFailures := 0
 	for i := 0; i < b.N; i++ {
-		result, err := scanner.scanFragments(b.Context(), fragments)
+		result, err := scanner.scanFragments(b.Context(), "", fragments)
 		if (err != nil && !errors.Is(err, errBetterLeaksFindingCap)) || len(result.Findings) != 256 {
 			b.Fatalf("scan err=%v finding count=%d", err, len(result.Findings))
 		}
@@ -328,6 +330,7 @@ const (
 )
 
 func TestNewBetterLeaksScanner_AllowMarkersDoNotSuppressFindings(t *testing.T) {
+	t.Parallel()
 	detector, err := newBetterLeaksScanner(BetterLeaksPolicy{
 		Enabled:           true,
 		MinimumConfidence: blscan.ConfidenceMedium,
@@ -352,6 +355,7 @@ func TestNewBetterLeaksScanner_AllowMarkersDoNotSuppressFindings(t *testing.T) {
 }
 
 func TestBetterLeaksScanner_FingerprintMatchesPinnedAlgorithm(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	findings := scanBetterLeaksTestFragment(t, detector, "GITHUB_TOKEN="+adapterGitHubToken)
 	if len(findings) == 0 {
@@ -417,6 +421,7 @@ func componentFindingIDs(finding report.Finding) []string {
 }
 
 func TestNewBetterLeaksScanner_RejectsInvalidConstructionPolicy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		policy BetterLeaksPolicy
@@ -469,6 +474,7 @@ func TestNewBetterLeaksScanner_RejectsInvalidConstructionPolicy(t *testing.T) {
 }
 
 func TestNewBetterLeaksScanner_DisabledPolicyDoesNotConstructHandle(t *testing.T) {
+	t.Parallel()
 	detector, err := newBetterLeaksScanner(BetterLeaksPolicy{})
 	if err != nil {
 		t.Fatal(err)
@@ -479,11 +485,12 @@ func TestNewBetterLeaksScanner_DisabledPolicyDoesNotConstructHandle(t *testing.T
 }
 
 func TestBetterLeaksScanner_ScanCanceledContext(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := detector.scanFragments(ctx, []LogicalFragment{{
+	_, err := detector.scanFragments(ctx, "", []LogicalFragment{{
 		Location: "messages[0].parts[0]",
 		Raw:      []byte("GITHUB_TOKEN=" + adapterGitHubToken),
 	}})
@@ -499,6 +506,7 @@ func TestBetterLeaksScanner_ScanCanceledContext(t *testing.T) {
 }
 
 func TestBetterLeaksScanner_ScanSourceErrorIsSanitizedAndIdentifiable(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	sourceErr := errors.New("source failed while reading " + adapterGitHubToken)
 	result := betterLeaksScanResult{}
@@ -542,6 +550,7 @@ func TestBetterLeaksConstructionErrorIsSanitizedAndIdentifiable(t *testing.T) {
 }
 
 func TestBetterLeaksScanner_FindingCapSpansSourceFragments(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	result := betterLeaksScanResult{}
 	err := detector.scanSource(context.Background(), adapterRepeatedSource{
@@ -563,8 +572,9 @@ func TestBetterLeaksScanner_FindingCapSpansSourceFragments(t *testing.T) {
 }
 
 func TestBetterLeaksScanner_ProjectsRequiredComponentsAndSafeMetadata(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
-	result, err := detector.scanFragments(context.Background(), []LogicalFragment{{
+	result, err := detector.scanFragments(context.Background(), "", []LogicalFragment{{
 		Location: "messages[0].parts[0]",
 		Raw:      []byte(awsMultipartFragment),
 	}})
@@ -588,6 +598,7 @@ func TestBetterLeaksScanner_ProjectsRequiredComponentsAndSafeMetadata(t *testing
 }
 
 func TestBetterLeaksScanner_PreservesWholeLogicalFragmentContext(t *testing.T) {
+	t.Parallel()
 	detector, err := newBetterLeaksScanner(BetterLeaksPolicy{
 		Enabled:           true,
 		MinimumConfidence: blscan.ConfidenceMedium,
@@ -601,7 +612,7 @@ func TestBetterLeaksScanner_PreservesWholeLogicalFragmentContext(t *testing.T) {
 	for _, padding := range []int{124940, 124950, 124960} {
 		t.Run(fmt.Sprintf("padding_%d", padding), func(t *testing.T) {
 			raw := strings.Repeat("x", padding) + "\n" + adapterAWSAccessID + "\n\n" + adapterAWSSecretFixture
-			result, err := detector.scanFragments(context.Background(), []LogicalFragment{{
+			result, err := detector.scanFragments(context.Background(), "", []LogicalFragment{{
 				Location: "messages[0].parts[0]",
 				Raw:      []byte(raw),
 			}})
@@ -620,9 +631,10 @@ func TestBetterLeaksScanner_PreservesWholeLogicalFragmentContext(t *testing.T) {
 }
 
 func TestBetterLeaksScanner_PreservesLongLineCoordinates(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	raw := strings.Repeat("x", 1_500_000) + " GITHUB_TOKEN=" + adapterGitHubToken
-	result, err := detector.scanFragments(context.Background(), []LogicalFragment{{
+	result, err := detector.scanFragments(context.Background(), "", []LogicalFragment{{
 		Location: "messages[0].parts[0]",
 		Raw:      []byte(raw),
 	}})
@@ -648,6 +660,7 @@ func TestBetterLeaksScanner_PreservesLongLineCoordinates(t *testing.T) {
 }
 
 func TestBetterLeaksLogicalFragmentSource_YieldsOneWholeFragment(t *testing.T) {
+	t.Parallel()
 	raw := []byte(strings.Repeat("x", 125000))
 	var fragments []sources.Fragment
 	err := (betterLeaksLogicalFragmentSource{raw: raw}).Fragments(context.Background(), func(fragment sources.Fragment, fragmentErr error) error {
@@ -678,6 +691,7 @@ func TestBetterLeaksLogicalFragmentSource_YieldsOneWholeFragment(t *testing.T) {
 }
 
 func TestBetterLeaksLogicalFragmentSource_TextDefersByteMaterialization(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("x", 128*1024)
 	var raw []byte
 	source := betterLeaksLogicalFragmentSource{text: text, rawCache: &raw}
@@ -704,6 +718,7 @@ func TestBetterLeaksLogicalFragmentSource_TextDefersByteMaterialization(t *testi
 }
 
 func TestBetterLeaksFindingNeedsRawOnlyForLiteralOccurrences(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		finding report.Finding
@@ -724,6 +739,7 @@ func TestBetterLeaksFindingNeedsRawOnlyForLiteralOccurrences(t *testing.T) {
 }
 
 func TestProjectBetterLeaksFinding_PreservesPrivateOccurrenceIdentity(t *testing.T) {
+	t.Parallel()
 	location := "messages[0].parts[0]"
 	first, err := projectBetterLeaksFinding(report.Finding{
 		RuleID:     "same-rule",
@@ -778,6 +794,7 @@ func TestProjectBetterLeaksFinding_PreservesPrivateOccurrenceIdentity(t *testing
 }
 
 func TestProjectBetterLeaksFinding_PreservesDistinctLongValues(t *testing.T) {
+	t.Parallel()
 	prefix := strings.Repeat("long-secret-", 400)
 	firstValue := prefix + "suffix-a"
 	secondValue := prefix + "suffix-b"
@@ -807,6 +824,7 @@ func TestProjectBetterLeaksFinding_PreservesDistinctLongValues(t *testing.T) {
 }
 
 func TestProjectBetterLeaksFinding_RejectsUnrepresentableIdentity(t *testing.T) {
+	t.Parallel()
 	tooLarge := strings.Repeat("s", maxBetterLeaksOccurrenceBytes+1)
 	if _, err := projectBetterLeaksFinding(report.Finding{
 		RuleID: "oversized-rule",
@@ -827,8 +845,9 @@ func TestProjectBetterLeaksFinding_RejectsUnrepresentableIdentity(t *testing.T) 
 }
 
 func TestBetterLeaksScanner_PreservesDeterministicFragmentLocations(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
-	result, err := detector.scanFragments(context.Background(), []LogicalFragment{
+	result, err := detector.scanFragments(context.Background(), "", []LogicalFragment{
 		{Location: "messages[1].parts[0]", Raw: []byte("GITHUB_TOKEN=" + adapterGitHubToken)},
 		{Location: "messages[0].parts[0]", Raw: []byte("GITHUB_TOKEN=" + adapterGitHubToken)},
 	})
@@ -844,13 +863,14 @@ func TestBetterLeaksScanner_PreservesDeterministicFragmentLocations(t *testing.T
 }
 
 func TestBetterLeaksScanner_IsSafeForConcurrentReuse(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	const requests = 16
 	errs := make(chan error, requests)
 	var wg sync.WaitGroup
 	for i := range requests {
 		wg.Go(func() {
-			result, err := detector.scanFragments(context.Background(), []LogicalFragment{{
+			result, err := detector.scanFragments(context.Background(), "", []LogicalFragment{{
 				Location: fmt.Sprintf("messages[%d].parts[0]", i),
 				Raw:      []byte("GITHUB_TOKEN=" + adapterGitHubToken),
 			}})
@@ -933,6 +953,7 @@ func (s adapterRepeatedSource) Fragments(ctx context.Context, yield sources.Frag
 }
 
 func TestMultipartProjectionRepair_LocalCoverageBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		components  int
@@ -978,6 +999,7 @@ func TestMultipartProjectionRepair_LocalCoverageBoundaries(t *testing.T) {
 }
 
 func TestMultipartProjectionRepair_ComponentCapStillAdmitsKnownRuleOccurrences(t *testing.T) {
+	t.Parallel()
 	finding := report.Finding{RuleID: "github-pat", Match: report.Match{Value: "x"}, Location: report.Location{StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 1}}
 	for i := range maxBetterLeaksProjectedComponents {
 		finding.ComponentSets = append(finding.ComponentSets, report.ComponentSet{Components: []report.ComponentFinding{{RuleID: fmt.Sprintf("component-%d", i), Match: finding.Match, Location: finding.Location}}})
@@ -997,6 +1019,7 @@ func TestMultipartProjectionRepair_ComponentCapStillAdmitsKnownRuleOccurrences(t
 }
 
 func TestMultipartProjectionRepair_RealScannerTruncationBlocksClonePublication(t *testing.T) {
+	t.Parallel()
 	guard, services := newBetterLeaksActionGuard(t, ActionRedact, 0, 0)
 	generation, ok := services.Capability.(*GenerationServices)
 	if !ok {
@@ -1042,6 +1065,7 @@ func TestMultipartProjectionRepair_RealScannerTruncationBlocksClonePublication(t
 }
 
 func TestMultipartProjectionRepair_LogFailureRetainsIndependentFindingsAndLimit(t *testing.T) {
+	t.Parallel()
 	for _, category := range []sdk.SourceCategory{sdk.SourceCategoryProxyEnv, sdk.SourceCategoryRequestCred} {
 		t.Run(string(category), func(t *testing.T) {
 			for _, limited := range []bool{false, true} {

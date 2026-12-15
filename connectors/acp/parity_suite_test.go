@@ -99,9 +99,9 @@ func TestParity_StreamCancelLifecycle_TestEmu(t *testing.T) {
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "a", BLegID: "b",
 		CanonicalModelID: "acp/agent",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}

@@ -17,7 +17,6 @@ func MaterializeCall(ctx context.Context, input aipcont.MaterializeInput, base a
 	}
 	out := aipapi.CloneCall(base)
 	out.Items = aipcont.CloneItems(trajectory.Items)
-	out.Messages = nil
 	out.Instructions = nil
 	out.Session.ClientSessionID = ""
 	out.Session.ContinuityKey = ""

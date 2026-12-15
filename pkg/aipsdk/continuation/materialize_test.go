@@ -29,7 +29,7 @@ func TestMaterializers_RetainOnlyActiveInstructionEnvelope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(out.Instructions, base.Instructions) || !reflect.DeepEqual(out.Items, want) || len(out.Messages) != 0 {
+		if !reflect.DeepEqual(out.Instructions, base.Instructions) || !reflect.DeepEqual(out.Items, want) || !out.HasItemAuthority() {
 			t.Fatalf("resolver=%v: instruction/history separation lost: %#v", resolver, out)
 		}
 		out.Instructions[0].Parts[0].Text = "mutated output"

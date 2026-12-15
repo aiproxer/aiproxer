@@ -110,10 +110,7 @@ func isolationCall(selector, clientUA string) *aipapi.Call {
 			TransportMode:   aipapi.TransportModeNonStreaming,
 			ClientUserAgent: clientUA,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 }
 

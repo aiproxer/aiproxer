@@ -196,9 +196,12 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 	}
 	switch pr.identity.ingressCall {
 	case nil:
-		ing := aipapi.CloneCall(*workingCall)
+		// Request-local frozen ingress snapshot and divergent pr.call:
+		// both share immutable Parameters bytes with workingCall, while
+		// later Tools-slice mutations stay on each clone's own slice.
+		ing := cloneCallSharingToolParameters(*workingCall)
 		pr.identity.ingressCall = &ing
-		bk := aipapi.CloneCall(*workingCall)
+		bk := cloneCallSharingToolParameters(*workingCall)
 		pr.call = &bk
 	case pr.call:
 		bk := aipapi.CloneCall(*pr.call)
@@ -320,18 +323,23 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 		prov = ibt.conversationEvidence.Provenance
 	}
 	var filtered aipapi.Call
+	adoptFiltered := false
 	if pr.conversationFilteredBaseline != nil {
 		filtered = *pr.conversationFilteredBaseline
+		adoptFiltered = !detached
 	} else if ibt.conversationFilteredBaseline != nil {
 		filtered = *ibt.conversationFilteredBaseline
+		adoptFiltered = !detached
 	}
 	var ingress aipapi.Call
+	adoptIngress := false
 	if ibt.ingressCall != nil {
 		ingress = *ibt.ingressCall
+		adoptIngress = ibt.ingressCall != workingCall && ibt.ingressCall != pr.call
 	} else {
 		ingress = *workingCall
 	}
-	pr.recvTurnFacts = newRecvTurnFacts(prepCtx, withBillingStoreID(recvTurnFactsInput{
+	pr.recvTurnFacts = newRecvTurnFactsAdopting(prepCtx, withBillingStoreID(recvTurnFactsInput{
 		baseline:                     *workingCall,
 		traceID:                      ibt.traceID,
 		aLegID:                       ibt.aLeg.ALegID,
@@ -362,7 +370,7 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 		conversationFilteredBaseline: filtered,
 		ingressCall:                  ingress,
 		detachedCustomerIngress:      ibt.detachedCustomerIngress,
-	}, pr.billingStoreID, pr.billingStoreIDStamped))
+	}, pr.billingStoreID, pr.billingStoreIDStamped), adoptIngress, adoptFiltered)
 	pr.nativeResolver = routing.DefaultRouteModelResolver(prepCtx, pr.nativeResolver)
 	prepared = true
 	return pr, prepCtx, guard.Close, nil

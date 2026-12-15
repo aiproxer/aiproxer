@@ -11,6 +11,35 @@ import (
 	"github.com/aiproxer/aiproxer/internal/testkit/reasoninge2e"
 )
 
+func responsesTestClient(t *testing.T, ledger *refbackend.OracleLedger, turns []refbackend.ScriptedTurn) *openairesponses.Client {
+	t.Helper()
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{
+		AllowMissingBearer: true,
+		OnRequestBody:      ledger.Hook(),
+		Responder:          refbackend.ScriptedResponder(turns),
+	}))
+	t.Cleanup(srv.Close)
+	return openairesponses.New(openairesponses.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
+}
+
+func observeFirstResponsesTurn(t *testing.T, cli *openairesponses.Client, hist *openairesponses.History) {
+	t.Helper()
+	res, err := cli.CreateResponse(context.Background(), hist.NewParams("gpt-4o-mini", "turn-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hist.ObserveResponse(res); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func createSecondResponsesTurn(t *testing.T, cli *openairesponses.Client, hist *openairesponses.History) {
+	t.Helper()
+	if _, err := cli.CreateResponse(context.Background(), hist.NewParams("gpt-4o-mini", "turn-2")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestResponsesHarness_multiTurnPreserveAndDrop(t *testing.T) {
 	t.Parallel()
 	turns := []refbackend.ScriptedTurn{
@@ -47,28 +76,13 @@ func TestResponsesHarness_multiTurnPreserveAndDrop(t *testing.T) {
 				{Label: "second", ID: "rs_e2e_b", SummaryLen: 0, Encrypted: refbackend.EncryptedNull},
 			}),
 		)
-		srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{
-			AllowMissingBearer: true,
-			OnRequestBody:      ledger.Hook(),
-			Responder:          refbackend.ScriptedResponder(turns),
-		}))
-		t.Cleanup(srv.Close)
-		cli := openairesponses.New(openairesponses.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
+		cli := responsesTestClient(t, ledger, turns)
 		hist := openairesponses.NewHistory(openairesponses.PreserveReasoning)
-		res, err := cli.CreateResponse(context.Background(), hist.NewParams("gpt-4o-mini", "turn-1"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := hist.ObserveResponse(res); err != nil {
-			t.Fatal(err)
-		}
+		observeFirstResponsesTurn(t, cli, hist)
 		if got := len(hist.ObservedReasoning()); got != 2 {
 			t.Fatalf("observed reasoning=%d", got)
 		}
-		_, err = cli.CreateResponse(context.Background(), hist.NewParams("gpt-4o-mini", "turn-2"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		createSecondResponsesTurn(t, cli, hist)
 		if err := ledger.Err(); err != nil {
 			t.Fatalf("preserve e2e: %v", err)
 		}
@@ -83,25 +97,10 @@ func TestResponsesHarness_multiTurnPreserveAndDrop(t *testing.T) {
 			refbackend.ExpectNoReasoningInput(),
 			refbackend.ExpectNoReasoningInput(),
 		)
-		srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{
-			AllowMissingBearer: true,
-			OnRequestBody:      ledger.Hook(),
-			Responder:          refbackend.ScriptedResponder(turns),
-		}))
-		t.Cleanup(srv.Close)
-		cli := openairesponses.New(openairesponses.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
+		cli := responsesTestClient(t, ledger, turns)
 		hist := openairesponses.NewHistory(openairesponses.DropReasoning)
-		res, err := cli.CreateResponse(context.Background(), hist.NewParams("gpt-4o-mini", "turn-1"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := hist.ObserveResponse(res); err != nil {
-			t.Fatal(err)
-		}
-		_, err = cli.CreateResponse(context.Background(), hist.NewParams("gpt-4o-mini", "turn-2"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		observeFirstResponsesTurn(t, cli, hist)
+		createSecondResponsesTurn(t, cli, hist)
 		if err := ledger.Err(); err != nil {
 			t.Fatalf("drop e2e: %v", err)
 		}

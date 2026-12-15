@@ -12,7 +12,6 @@
       "Selector": "stub"
     },
     "Instructions": [],
-    "Messages": null,
     "Items": [
       {
         "kind": "message",
@@ -155,6 +154,7 @@
       "ParallelToolCalls": true
     },
     "Extensions": {
+      "aip.openairesponses.store": false,
       "nvidia.extra_body.client_metadata": {
         "x-codex-turn-metadata": "fixture",
         "x-codex-installation-id": "fixture",
@@ -165,7 +165,6 @@
         "root_turn_id": "fixture"
       },
       "openairesponses.model": "gpt-5.3-codex",
-      "openairesponses.store": false,
       "openairesponses.web_search_declarations": [
         "web_search"
       ],

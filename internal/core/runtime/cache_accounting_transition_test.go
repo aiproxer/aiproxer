@@ -70,12 +70,10 @@ func TestAccountingTransition_DecodeFreezeAndDispatch(t *testing.T) {
 	wireBodies := map[string][]byte{}
 	var frontendSourceKey string
 	for _, frontend := range []string{"anthropic", "chat", "canonical-null"} {
-		for _, ordered := range []bool{false, true} {
+		ordered := true
+		{
 			for _, mutate := range []bool{false, true} {
 				t.Run(frontend+"/"+map[bool]string{false: "legacy", true: "ordered"}[ordered]+"/"+map[bool]string{false: "narrow", true: "changed"}[mutate], func(t *testing.T) {
-					if frontend == "anthropic" && !ordered {
-						t.Skip("anthropic frontend emits ordered items")
-					}
 					producer := frontend
 					if frontend == "canonical-null" {
 						producer = "chat"
@@ -97,8 +95,6 @@ func TestAccountingTransition_DecodeFreezeAndDispatch(t *testing.T) {
 					if frontend == "canonical-null" {
 						if call.HasItemAuthority() {
 							call.Items[len(call.Items)-1].ToolResult.Output = "null"
-						} else {
-							call.Messages[3].Parts[0].Content = json.RawMessage("null")
 						}
 					}
 					call.ID = "accounting-transition"
@@ -172,7 +168,7 @@ func TestAccountingTransition_DecodeFreezeAndDispatch(t *testing.T) {
 								t.Fatal(freezeErr)
 							}
 							for _, snap := range holder.BackendIngress {
-								if snap.Billable.Version != 2 || (snap.Billable.Fingerprint == referenceFreeze.Fingerprint) == ordered {
+								if snap.Billable.Version != 2 || snap.Billable.Fingerprint != referenceFreeze.Fingerprint {
 									t.Error("freeze domains changed")
 								}
 								if bound, ok := checkpoint.QuantityComponentValue(snap.Public.Quantities, metering.ComponentOutputToken); !ok || bound != 32 {
@@ -198,8 +194,6 @@ func TestAccountingTransition_DecodeFreezeAndDispatch(t *testing.T) {
 									in.Call.Instructions[0].Parts[0] = aipapi.TextPart("changed")
 								} else if ordered {
 									in.Call.Items[0].Content[0].Text = "changed"
-								} else {
-									in.Call.Messages[0].Parts[0].Text = "changed"
 								}
 							} else {
 								*in.Call.Options.MaxOutputTokens = 16

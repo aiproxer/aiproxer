@@ -14,11 +14,9 @@ import (
 )
 
 func BenchmarkBuildContents(b *testing.B) {
-	call := &aipapi.Call{
-		Messages: make([]aipapi.Message, 1000),
-	}
+	messages := make([]aipapi.Message, 1000)
 	for i := range 1000 {
-		call.Messages[i] = aipapi.Message{
+		messages[i] = aipapi.Message{
 			Role: aipapi.RoleUser,
 			Parts: []aipapi.Part{
 				aipapi.TextPart("hello world"),
@@ -28,7 +26,7 @@ func BenchmarkBuildContents(b *testing.B) {
 
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = buildContents(call.Messages)
+		_, _ = buildContents(messages)
 	}
 }
 
@@ -60,9 +58,9 @@ func BenchmarkSpilledRequestBody(b *testing.B) {
 	const payloadBytes = 5 << 20
 	payload := strings.Repeat("x", payloadBytes)
 	blob := newBenchmarkBlob(b, payload)
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(payload)}}}}
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: payload}}}}}
 	spilled := aipapi.CloneCall(base)
-	spilled.Messages[0].Parts[0].Text, spilled.Messages[0].Parts[0].TextBlob = "", blob
+	spilled.Items[0].Content[0].Text, spilled.Items[0].Content[0].TextBlob = "", blob
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.5-flash"}}
 
 	for _, tc := range []struct {

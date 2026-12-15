@@ -124,6 +124,49 @@ func assertMemoryMembership(t *testing.T, state *MemoryState) {
 	require.Zero(t, setRows)
 }
 
+func TestMemoryAcquireSetBucketsByLeaseDimensionsWithUnsafeLabels(t *testing.T) {
+	ctx := t.Context()
+	now := time.Unix(1000, 0)
+	valid := domain.Dimensions{Principal: scope.Known("alice")}
+	unsafe := func() domain.Dimensions {
+		return domain.Dimensions{
+			Principal:    scope.Known("alice"),
+			PolicyLabels: map[string]scope.Value{"bad key": scope.Known("x")},
+		}
+	}
+	require.Equal(t, "", string(unsafe().Key()), "unsafe label keys must encode to the empty dimension key")
+	cases := []struct {
+		name       string
+		memberDims domain.Dimensions
+		leaseDims  domain.Dimensions
+	}{
+		{"equal unsafe dims", unsafe(), unsafe()},
+		{"member unsafe lease valid", unsafe(), valid},
+		{"member valid lease unsafe", valid, unsafe()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewMemoryState()
+			s := NewMemory(MemoryConfig{StoreID: "store", State: state})
+			lease := domain.NewLease(domain.NewLeaseParams{
+				LeaseID: "L1", RuleID: "rule", LogicalID: "req", Now: now,
+				TTL: time.Minute, Dimensions: tc.leaseDims,
+			})
+			member := app.AcquireSetMember{
+				Lease: lease, RuleID: "rule", Dimensions: tc.memberDims,
+				Limit: 5, Mode: domain.RuleModeStrict,
+			}
+			res, err := s.AcquireSet(ctx, app.AcquireSetCommand{
+				SetID: "set-1", RequestID: "req", Members: []app.AcquireSetMember{member},
+				TTL: time.Minute, RenewBefore: 15 * time.Second, Now: now,
+			})
+			require.NoError(t, err)
+			require.False(t, res.CapacityExceeded)
+			assertMemoryMembership(t, state)
+		})
+	}
+}
+
 func TestMemoryMembershipPreservesLegacySeparatorAliases(t *testing.T) {
 	ctx := t.Context()
 	now := time.Unix(1000, 0)

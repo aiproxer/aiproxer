@@ -54,8 +54,8 @@ func TestAdmitCandidate_acceptsReasoningDowngrade(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
-		Options:  aipapi.GenerationOptions{ReasoningEffort: "high"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+		Options: aipapi.GenerationOptions{ReasoningEffort: "high"},
 	}
 	res := capabilities.AdmitCandidate(context.Background(), call, aipapi.Invocation{}, routing.AttemptCandidate{}, capabilities.CandidateFacts{
 		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),

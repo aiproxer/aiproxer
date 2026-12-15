@@ -60,6 +60,48 @@ func TestToolCallIDFromRaw_fallsBackToCallIDFromRaw(t *testing.T) {
 	}
 }
 
+func TestMapper_outputTextDeltaPassthrough_requiresOpenFrames(t *testing.T) {
+	t.Parallel()
+	m, q := newTestMapper()
+	if _, ok := m.OutputTextDeltaPassthrough("x"); ok {
+		t.Fatal("passthrough accepted before any frames opened")
+	}
+	if m.SawTextDelta() {
+		t.Fatal("rejected passthrough recorded a text delta")
+	}
+	if err := m.ResponseCreated(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.OutputTextDeltaPassthrough("x"); ok {
+		t.Fatal("passthrough accepted before message started")
+	}
+	if err := m.OutputTextDelta("first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.OutputTextDeltaPassthrough(""); ok {
+		t.Fatal("passthrough accepted empty delta")
+	}
+	ev, ok := m.OutputTextDeltaPassthrough("second")
+	if !ok || ev.Kind != aipapi.EventTextDelta || ev.Delta != "second" {
+		t.Fatalf("passthrough = %+v, %v", ev, ok)
+	}
+	if !m.SawTextDelta() {
+		t.Fatal("passthrough did not record the text delta")
+	}
+	// The passthrough event bypasses the queue: only the OutputTextDelta
+	// lifecycle/text events are queued.
+	kinds := drainKinds(q)
+	want := []aipapi.EventKind{aipapi.EventResponseStarted, aipapi.EventMessageStarted, aipapi.EventTextDelta}
+	if len(kinds) != len(want) {
+		t.Fatalf("kinds: %v, want %v", kinds, want)
+	}
+	for i, kind := range want {
+		if kinds[i] != kind {
+			t.Fatalf("kinds[%d] = %v, want %v", i, kinds[i], kind)
+		}
+	}
+}
+
 func TestMapper_sawResponseStarted_tracksLifecycle(t *testing.T) {
 	t.Parallel()
 	m, _ := newTestMapper()

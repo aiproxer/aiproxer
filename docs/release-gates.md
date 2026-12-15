@@ -29,7 +29,7 @@ Verify real-client interoperability before releasing the OSS export. A release i
 
 ## Verifying a build locally
 
-Every check below runs from the repository root and needs only a Go toolchain.
+Every check below runs from the repository root and needs only a Go toolchain, except the OpenResponses compliance row, which runs in the private release lane.
 
 | Gate | Criterion | Command |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ Every check below runs from the repository root and needs only a Go toolchain.
 | Unit and integration tests | The root suite and every shipped connector/support module pass | `make test` |
 | Race | The suite passes under the race detector on Linux | `make test-race` |
 | Protocol conformance | The conformance matrix passes | `go test ./internal/testkit/conformance/...` |
+| OpenResponses compliance | The pinned official OpenResponses compliance suite passes against the full deployment | the private test-openresponses-compliance target (not shipped in this distribution) |
 | Database parity | SQLite and PostgreSQL-direct parity contracts pass | `go test ./internal/testkit/dbparity/...` |
 | Cross-platform binaries | All six release targets cross-compile | `make package` |
 | Optional connectors | The packed connector trees install and answer a smoke request | `make package-full`, `make package-plugin-smoke` |

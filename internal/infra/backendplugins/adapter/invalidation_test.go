@@ -24,8 +24,8 @@ func TestInvalidation_BufconnTransportDeath(t *testing.T) {
 	t.Parallel()
 	lis := bufconn.Listen(1 << 20)
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 0, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: "count_tokens"}, {Name: "finalize_billing"}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}, {Name: "finalize_billing"}},
 	}
 	gs := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(offer, &testkit.FakeService{
@@ -42,8 +42,8 @@ func TestInvalidation_BufconnTransportDeath(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	client := backendpluginv1.NewBackendPluginClient(conn)
 	neg, err := client.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
-		HostFeatures: []*backendpluginv1.Feature{{Name: "count_tokens"}, {Name: "finalize_billing"}},
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}, {Name: "finalize_billing"}},
 	})
 	if err != nil || !neg.GetCompatible() {
 		t.Fatalf("negotiate: %+v %v", neg, err)
@@ -58,7 +58,7 @@ func TestInvalidation_BufconnTransportDeath(t *testing.T) {
 	}
 
 	var invalidated atomic.Int64
-	sess := host.NewSessionForTesting(client, conn, "death", backendplugin.Negotiation{})
+	sess := host.NewSessionForTesting(client, conn, "death", backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}})
 	profile, err := sess.Resolve(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestInvalidation_ProtocolViolationDuplicateTerminal(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeDuplicateTerminal}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "dup-inv", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -146,7 +146,7 @@ func TestInvalidation_MalformedFrameViaBufconn(t *testing.T) {
 	client := backendpluginv1.NewBackendPluginClient(conn)
 
 	var invalidated atomic.Int64
-	sess := host.NewSessionForTesting(client, conn, "mal", backendplugin.Negotiation{})
+	sess := host.NewSessionForTesting(client, conn, "mal", backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}})
 	br := adapter.Build(sess, backendplugin.ResolvedProfile{
 		Capabilities: backendplugin.CapabilitySummary{Streaming: true},
 	}, adapter.Options{
@@ -172,7 +172,7 @@ func TestInvalidation_ContextCancelDoesNotInvalidate(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeBlockedCancel, SlowWait: time.Hour}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "cancel-inv", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -292,7 +292,7 @@ func TestStream_OversizeOpaqueToolDiagnostic(t *testing.T) {
 			br := adapter.Build(sess, backendplugin.ResolvedProfile{
 				Capabilities: backendplugin.CapabilitySummary{Streaming: true},
 			}, adapter.Options{
-				InstanceID: "osz-" + tc.name, MaxStreamFrame: 64,
+				InstanceID: "osz-" + tc.name, MaxStreamFrame: 64, Negotiation: backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 				InvalidateGeneration: func() { invalidated.Add(1) },
 			})
 			stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
