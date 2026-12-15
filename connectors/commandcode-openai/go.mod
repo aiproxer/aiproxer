@@ -7,7 +7,7 @@ toolchain go1.26.12
 require (
 	github.com/aiproxer/aiproxer v0.0.0
 	github.com/aiproxer/aiproxer/connector-support/openaicompat v0.0.0
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 

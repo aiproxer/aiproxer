@@ -422,23 +422,23 @@ func TestAmbiguousAppend_RequestCancelAfterHandoffContinues(t *testing.T) {
 	}
 }
 
-// TestAmbiguousAppend_ReviewerQueueFullCancelKeepsCommittedPin replaces the
-// unsafe CancelBeforeCapacityHandoffReleasesOnce behavior: after append is
-// ambiguous, request cancellation while the bounded queue is full must not
-// release the candidate pin or return a cancellation error.
-func TestAmbiguousAppend_ReviewerQueueFullCancelKeepsCommittedPin(t *testing.T) {
-	t.Parallel()
-	// Register before newTestReconciler so Shutdown cleanup runs first (LIFO).
-	leakOpts := goleak.IgnoreCurrent()
-	t.Cleanup(func() { goleak.VerifyNone(t, leakOpts) })
+// blockedAmbiguousSetup builds a capacity-1 reconciler whose tw_queue_a
+// record stays blocked in the store until closeBlock is called.
+type blockedAmbiguousSetup struct {
+	r          *app.AmbiguousAppendReconciler
+	pins       *app.GenerationPinTracker
+	store      *controllableAmbiguousStore
+	backing    *workstore.MemoryStore
+	closeBlock func()
+}
 
-	backing, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "queue-full-cancel"})
+func newBlockedAmbiguousSetup(t *testing.T, storeID string) *blockedAmbiguousSetup {
+	t.Helper()
+	backing, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: storeID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := &controllableAmbiguousStore{inner: backing}
-
-	// WorkID A fills capacity and stays ambiguous until released.
 	blockA := make(chan struct{})
 	store.setAppend(func(ctx context.Context, r terminalwork.WorkRecord) (terminalwork.AppendIntentOutcome, error) {
 		if r.WorkID == "tw_queue_a" {
@@ -461,58 +461,117 @@ func TestAmbiguousAppend_ReviewerQueueFullCancelKeepsCommittedPin(t *testing.T) 
 		}
 		return backing.LookupIntent(ctx, workID)
 	})
-
 	pins := app.NewGenerationPinTracker()
-	r := newTestReconciler(t, store, pins, app.AmbiguousAppendReconcilerConfig{Capacity: 1})
+	return &blockedAmbiguousSetup{
+		r:          newTestReconciler(t, store, pins, app.AmbiguousAppendReconcilerConfig{Capacity: 1}),
+		pins:       pins,
+		store:      store,
+		backing:    backing,
+		closeBlock: sync.OnceFunc(func() { close(blockA) }),
+	}
+}
 
+func (s *blockedAmbiguousSetup) fillA(t *testing.T) (*countingPin, terminalwork.WorkRecord) {
+	t.Helper()
 	pinA := &countingPin{}
 	recA := sampleRecord("tw_queue_a")
-	if err := r.Take(context.Background(), app.AmbiguousAppend{WorkID: recA.WorkID, Record: recA, Pin: pinA}); err != nil {
+	if err := s.r.Take(context.Background(), app.AmbiguousAppend{WorkID: recA.WorkID, Record: recA, Pin: pinA}); err != nil {
 		t.Fatal(err)
 	}
-	waitPending(t, r, 1)
+	waitPending(t, s.r, 1)
+	return pinA, recA
+}
 
-	// B may already be committed when capacity wait begins.
-	recB := sampleRecord("tw_queue_b")
-	if _, err := backing.AppendIntentOutcome(context.Background(), recB); err != nil {
-		t.Fatal(err)
-	}
-	pinB := &countingPin{}
-	ctxB, cancelB := context.WithCancel(context.Background())
+// canceledTake runs Take under a cancelable context, cancels it while the
+// queue is full, and requires Take to return promptly with nil error.
+func canceledTake(t *testing.T, r *app.AmbiguousAppendReconciler, rec terminalwork.WorkRecord, pin *countingPin) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- r.Take(ctxB, app.AmbiguousAppend{WorkID: recB.WorkID, Record: recB, Pin: pinB})
+		errCh <- r.Take(ctx, app.AmbiguousAppend{WorkID: rec.WorkID, Record: rec, Pin: pin})
 	}()
-
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if r.Pending() == 1 && pinB.releases.Load() == 0 {
-			// Give the waiter time to enter space.Wait under the mutex.
-			runtime.Gosched()
-			time.Sleep(5 * time.Millisecond)
-			break
-		}
-		runtime.Gosched()
-		time.Sleep(time.Millisecond)
-	}
-
-	cancelB()
-
+	time.Sleep(30 * time.Millisecond)
+	cancel()
 	select {
 	case err := <-errCh:
-		t.Fatalf("committed ambiguous row lost runtime ownership on queue cancellation: %v state=intent pin_releases=%d tracker=%d reconciler_pending=%d",
-			err, pinB.releases.Load(), pins.Len(), r.Pending())
+		if err != nil {
+			t.Fatalf("canceled queue-full Take: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled queue-full Take did not return")
+	}
+}
+
+func TestAmbiguousAppend_QueueFullCancelMovesToOverflowAndRetainsPin(t *testing.T) {
+	t.Parallel()
+	// Register before newBlockedAmbiguousSetup so Shutdown cleanup runs first (LIFO).
+	leakOpts := goleak.IgnoreCurrent()
+	t.Cleanup(func() { goleak.VerifyNone(t, leakOpts) })
+
+	s := newBlockedAmbiguousSetup(t, "queue-full-cancel")
+	defer s.closeBlock()
+	pinA, recA := s.fillA(t)
+
+	pinB := &countingPin{}
+	recB := sampleRecord("tw_queue_b")
+	canceledTake(t, s.r, recB, pinB)
+	if pinB.releases.Load() != 0 {
+		t.Fatalf("B pin releases=%d want 0 after overflow transfer", pinB.releases.Load())
+	}
+	if got := s.r.Pending(); got != 2 {
+		t.Fatalf("pending=%d want A queued + B overflow", got)
+	}
+
+	s.closeBlock()
+	waitPending(t, s.r, 0)
+	waitTrackerLen(t, s.pins, 2)
+	if pinB.releases.Load() != 0 {
+		t.Fatalf("B pin released early: %d", pinB.releases.Load())
+	}
+	rowB, found, err := s.backing.LookupIntent(context.Background(), recB.WorkID)
+	if err != nil || !found || rowB.State != sdk.WorkStatePending {
+		t.Fatalf("B must promote under retained ownership; row=%+v found=%v err=%v", rowB, found, err)
+	}
+	if !s.pins.OwnershipSafe(recB.WorkID) {
+		t.Fatal("B generation pin must remain through terminal ownership")
+	}
+
+	s.pins.MarkTerminal(recA.WorkID)
+	s.pins.MarkTerminal(recB.WorkID)
+	if pinB.releases.Load() != 1 || pinA.releases.Load() != 1 {
+		t.Fatalf("exact-one releases: A=%d B=%d", pinA.releases.Load(), pinB.releases.Load())
+	}
+	if s.r.Pending() != 0 || s.pins.Len() != 0 || s.pins.EntryCount() != 0 {
+		t.Fatalf("empty after terminal; pending=%d len=%d entries=%d", s.r.Pending(), s.pins.Len(), s.pins.EntryCount())
+	}
+}
+
+func TestAmbiguousAppend_QueueFullNoCancelStillParksUntilCapacity(t *testing.T) {
+	t.Parallel()
+	s := newBlockedAmbiguousSetup(t, "queue-full-park")
+	defer s.closeBlock()
+	pinA, recA := s.fillA(t)
+
+	pinB := &countingPin{}
+	recB := sampleRecord("tw_queue_b")
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.r.Take(context.Background(), app.AmbiguousAppend{WorkID: recB.WorkID, Record: recB, Pin: pinB})
+	}()
+	select {
+	case err := <-errCh:
+		t.Fatalf("queue-full Take without cancellation must wait for capacity; got %v", err)
 	case <-time.After(80 * time.Millisecond):
 	}
 	if pinB.releases.Load() != 0 {
-		t.Fatalf("B pin releases=%d want 0 while capacity-blocked", pinB.releases.Load())
+		t.Fatalf("pinB releases=%d want 0 while caller-owned", pinB.releases.Load())
 	}
-	if r.Pending() != 1 {
-		t.Fatalf("pending=%d want only bounded queue item A", r.Pending())
+	if got := s.r.Pending(); got != 1 {
+		t.Fatalf("pending=%d want only queued A while B is caller-owned", got)
 	}
 
-	close(blockA)
-
+	s.closeBlock()
 	select {
 	case err := <-errCh:
 		if err != nil {
@@ -521,83 +580,373 @@ func TestAmbiguousAppend_ReviewerQueueFullCancelKeepsCommittedPin(t *testing.T) 
 	case <-time.After(2 * time.Second):
 		t.Fatal("Take did not admit B after capacity opened")
 	}
-
-	waitPending(t, r, 0)
-	waitTrackerLen(t, pins, 2)
-	if pinB.releases.Load() != 0 {
-		t.Fatalf("B pin released early: %d", pinB.releases.Load())
-	}
-	rowB, found, err := backing.LookupIntent(context.Background(), recB.WorkID)
-	if err != nil || !found || rowB.State != sdk.WorkStatePending {
-		t.Fatalf("B must promote under retained ownership; row=%+v found=%v err=%v", rowB, found, err)
-	}
-	if !pins.OwnershipSafe(recB.WorkID) {
-		t.Fatal("B generation pin must remain through terminal ownership")
-	}
-
-	pins.MarkTerminal(recA.WorkID)
-	pins.MarkTerminal(recB.WorkID)
-	if pinB.releases.Load() != 1 {
-		t.Fatalf("B exact-one release=%d want 1", pinB.releases.Load())
-	}
-	if pinA.releases.Load() != 1 {
-		t.Fatalf("A exact-one release=%d want 1", pinA.releases.Load())
-	}
-	if r.Pending() != 0 || pins.Len() != 0 || pins.EntryCount() != 0 {
-		t.Fatalf("empty after terminal; pending=%d len=%d entries=%d", r.Pending(), pins.Len(), pins.EntryCount())
+	waitPending(t, s.r, 0)
+	waitTrackerLen(t, s.pins, 2)
+	s.pins.MarkTerminal(recA.WorkID)
+	s.pins.MarkTerminal(recB.WorkID)
+	if pinA.releases.Load() != 1 || pinB.releases.Load() != 1 {
+		t.Fatalf("exact-one releases: A=%d B=%d", pinA.releases.Load(), pinB.releases.Load())
 	}
 }
 
-func TestAmbiguousAppend_CapacityBlocksWithoutExtraWorkers(t *testing.T) {
+func TestAmbiguousAppend_OverflowFullCanceledStillRetainsCallerPinUntilDrain(t *testing.T) {
 	t.Parallel()
-	backing, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "cap-block"})
+	s := newBlockedAmbiguousSetup(t, "queue-full-overflow")
+	defer s.closeBlock()
+	pinA, recA := s.fillA(t)
+
+	pinB := &countingPin{}
+	recB := sampleRecord("tw_queue_b")
+	canceledTake(t, s.r, recB, pinB)
+	if got := s.r.Pending(); got != 2 {
+		t.Fatalf("pending=%d want A queued + B overflow", got)
+	}
+
+	pinC := &countingPin{}
+	recC := sampleRecord("tw_queue_c")
+	ctxC, cancelC := context.WithCancel(context.Background())
+	cancelC()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.r.Take(ctxC, app.AmbiguousAppend{WorkID: recC.WorkID, Record: recC, Pin: pinC})
+	}()
+	select {
+	case err := <-errCh:
+		t.Fatalf("overflow-full canceled Take must retain caller ownership, not drop work: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	if pinC.releases.Load() != 0 {
+		t.Fatalf("C pin releases=%d want 0 while caller-owned", pinC.releases.Load())
+	}
+	if got := s.r.Pending(); got != 2 {
+		t.Fatalf("pending=%d want A + B overflow; C still caller-owned", got)
+	}
+
+	s.closeBlock()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Take after drain opened overflow room: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled Take did not transfer after drain opened overflow room")
+	}
+	waitPending(t, s.r, 0)
+	waitTrackerLen(t, s.pins, 3)
+	for name, pin := range map[string]*countingPin{"A": pinA, "B": pinB, "C": pinC} {
+		if pin.releases.Load() != 0 {
+			t.Fatalf("%s pin released early: %d", name, pin.releases.Load())
+		}
+	}
+	s.pins.MarkTerminal(recA.WorkID)
+	s.pins.MarkTerminal(recB.WorkID)
+	s.pins.MarkTerminal(recC.WorkID)
+	if pinA.releases.Load() != 1 || pinB.releases.Load() != 1 || pinC.releases.Load() != 1 {
+		t.Fatalf("exact-one releases: A=%d B=%d C=%d", pinA.releases.Load(), pinB.releases.Load(), pinC.releases.Load())
+	}
+}
+
+func TestAmbiguousAppend_ShutdownDrainsOverflowBeforeStopping(t *testing.T) {
+	t.Parallel()
+	s := newBlockedAmbiguousSetup(t, "queue-full-shutdown")
+	defer s.closeBlock()
+	pinA, recA := s.fillA(t)
+
+	pinB := &countingPin{}
+	recB := sampleRecord("tw_queue_b")
+	canceledTake(t, s.r, recB, pinB)
+	if got := s.r.Pending(); got != 2 {
+		t.Fatalf("pending=%d want A queued + B overflow", got)
+	}
+
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- s.r.Shutdown(context.Background()) }()
+	select {
+	case err := <-shutdownErr:
+		t.Fatalf("Shutdown returned while overflow work remained: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	s.closeBlock()
+	select {
+	case err := <-shutdownErr:
+		if err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not drain overflow and stop")
+	}
+	if s.r.Pending() != 0 {
+		t.Fatalf("pending=%d want drained", s.r.Pending())
+	}
+	waitTrackerLen(t, s.pins, 2)
+	s.pins.MarkTerminal(recA.WorkID)
+	s.pins.MarkTerminal(recB.WorkID)
+	if pinA.releases.Load() != 1 || pinB.releases.Load() != 1 {
+		t.Fatalf("exact-one releases: A=%d B=%d", pinA.releases.Load(), pinB.releases.Load())
+	}
+}
+
+// Claim: with the recovery queue full, a non-Try settle accept still
+// attempts the durable append first (a healthy store is not gated on
+// recovery capacity); on an ambiguous outcome with a canceled context the
+// handoff transfers to the bounded overflow instead of parking or
+// rejecting, and the pin stays retained until terminal classification
+// (source: append-first ownership contract; mutant: reserve-before-append
+// rejects IntentAmbiguous accepts as IntentRejected with zero appends).
+func TestAmbiguousAppend_IntentServiceQueueFullTransfersToOverflowOnCancel(t *testing.T) {
+	t.Parallel()
+	s := newBlockedAmbiguousSetup(t, "queue-full-intent")
+	defer s.closeBlock()
+	pinA, recA := s.fillA(t)
+
+	var settleWorkID atomic.Value // string
+	s.store.setAppend(func(_ context.Context, r terminalwork.WorkRecord) (terminalwork.AppendIntentOutcome, error) {
+		if r.WorkID != "tw_queue_a" {
+			settleWorkID.Store(r.WorkID)
+		}
+		return terminalwork.AppendIntentOutcome{}, errors.New("append outcome unknown")
+	})
+
+	svc := app.NewIntentService(intentStoreAdapter{s.store}, app.IntentServiceConfig{
+		Pins:             s.pins,
+		AmbiguousHandoff: s.r,
+	})
+	pin := &countingPin{}
+	ctx, cancel := context.WithCancel(genpin.WithRetainer(context.Background(), &staticRetainer{inst: "i", id: "1", pin: pin}))
+	cancel()
+	appendsBefore := s.store.appendCalls.Load()
+	outcome, err := svc.AcceptSettleFailureWithOwnership(ctx, settleInput("req-full-overflow", "a"))
+	if outcome != app.IntentAmbiguous || !errors.Is(err, app.ErrAppendReconcileAmbiguous) {
+		t.Fatalf("got outcome=%v err=%v want IntentAmbiguous + ErrAppendReconcileAmbiguous", outcome, err)
+	}
+	if got := s.store.appendCalls.Load(); got <= appendsBefore {
+		t.Fatalf("append must be attempted before handoff: before=%d after=%d", appendsBefore, got)
+	}
+	if pin.releases.Load() != 0 {
+		t.Fatalf("pin releases=%d want 0 (transferred to overflow, still owned)", pin.releases.Load())
+	}
+	if got := s.r.Pending(); got != 2 {
+		t.Fatalf("pending=%d want 2 (queued A + overflow settle)", got)
+	}
+	workID, _ := settleWorkID.Load().(string)
+	if workID == "" {
+		t.Fatal("settle append never reached the store")
+	}
+
+	s.store.setAppend(nil)
+	s.closeBlock()
+	waitPending(t, s.r, 0)
+	waitTrackerLen(t, s.pins, 2)
+	s.pins.MarkTerminal(recA.WorkID)
+	s.pins.MarkTerminal(workID)
+	if pinA.releases.Load() != 1 {
+		t.Fatalf("A exact-one release=%d", pinA.releases.Load())
+	}
+	settleDeadline := time.Now().Add(2 * time.Second)
+	for pin.releases.Load() != 1 && time.Now().Before(settleDeadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if pin.releases.Load() != 1 {
+		t.Fatalf("settle exact-one release=%d", pin.releases.Load())
+	}
+	waitTrackerLen(t, s.pins, 0)
+}
+
+// Claim: a live-context Take already parked on queue capacity when Shutdown
+// begins keeps ownership of its pin until the worker drains and admits it;
+// Shutdown must not wake it into ErrNotRunning and release the pin.
+// (source: Take ownership contract; mutant: !accepting branch releases
+// parked admitted waiters on the Shutdown broadcast.)
+func TestAmbiguousAppend_ShutdownKeepsLiveCapacityWaiterOwnership(t *testing.T) {
+	t.Parallel()
+	s := newBlockedAmbiguousSetup(t, "shutdown-live-waiter")
+	defer s.closeBlock()
+	pinA, recA := s.fillA(t)
+
+	pinB := &countingPin{}
+	recB := sampleRecord("tw_queue_b")
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.r.Take(context.Background(), app.AmbiguousAppend{WorkID: recB.WorkID, Record: recB, Pin: pinB})
+	}()
+	select {
+	case err := <-errCh:
+		t.Fatalf("live queue-full Take returned before capacity opened: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	if pinB.releases.Load() != 0 {
+		t.Fatalf("pinB releases=%d want 0 while caller-owned", pinB.releases.Load())
+	}
+
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- s.r.Shutdown(context.Background()) }()
+	select {
+	case err := <-errCh:
+		t.Fatalf("Shutdown released the parked live waiter instead of keeping its pin: %v pinB releases=%d", err, pinB.releases.Load())
+	case <-time.After(80 * time.Millisecond):
+	}
+	if pinB.releases.Load() != 0 {
+		t.Fatalf("pinB releases=%d want 0 while Shutdown drains", pinB.releases.Load())
+	}
+
+	s.closeBlock()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Take after drain: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("live waiter was not admitted after drain")
+	}
+	select {
+	case err := <-shutdownErr:
+		if err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not finish after admitting the waiter")
+	}
+	waitPending(t, s.r, 0)
+	waitTrackerLen(t, s.pins, 2)
+	s.pins.MarkTerminal(recA.WorkID)
+	s.pins.MarkTerminal(recB.WorkID)
+	if pinA.releases.Load() != 1 || pinB.releases.Load() != 1 {
+		t.Fatalf("exact-one releases: A=%d B=%d", pinA.releases.Load(), pinB.releases.Load())
+	}
+}
+
+// Claim: with queue and overflow both full, a canceled Take parked when
+// Shutdown begins transfers to reconciler ownership once the drain opens
+// room; Shutdown must not stop the worker out from under it and make it
+// release its pin with ErrNotRunning.
+// (source: Take ownership contract; mutant: idleLocked ignores parked
+// waiters so the worker exits at empty and the waiter wakes to !started.)
+// GOMAXPROCS(1) makes the worker-exit interleaving deterministic: the
+// single P runs the worker from final removal straight into its exit
+// path before the woken waiter can reacquire the lock.
+func TestAmbiguousAppend_ShutdownDrainsDoubleFullCanceledWaiter(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	s := newBlockedAmbiguousSetup(t, "shutdown-double-full")
+	defer s.closeBlock()
+	pinA, recA := s.fillA(t)
+
+	pinB := &countingPin{}
+	recB := sampleRecord("tw_queue_b")
+	canceledTake(t, s.r, recB, pinB)
+	if got := s.r.Pending(); got != 2 {
+		t.Fatalf("pending=%d want A queued + B overflow", got)
+	}
+
+	pinC := &countingPin{}
+	recC := sampleRecord("tw_queue_c")
+	ctxC, cancelC := context.WithCancel(context.Background())
+	cancelC()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.r.Take(ctxC, app.AmbiguousAppend{WorkID: recC.WorkID, Record: recC, Pin: pinC})
+	}()
+	select {
+	case err := <-errCh:
+		t.Fatalf("double-full canceled Take returned before drain: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+	if pinC.releases.Load() != 0 {
+		t.Fatalf("pinC releases=%d want 0 while caller-owned", pinC.releases.Load())
+	}
+
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- s.r.Shutdown(context.Background()) }()
+	select {
+	case err := <-shutdownErr:
+		t.Fatalf("Shutdown returned while queued/overflow work remained: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	s.closeBlock()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("canceled double-full Take must transfer during Shutdown drain, got: %v pinC releases=%d", err, pinC.releases.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled waiter never transferred during Shutdown drain")
+	}
+	select {
+	case err := <-shutdownErr:
+		if err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not finish after draining the transferred waiter")
+	}
+	waitPending(t, s.r, 0)
+	waitTrackerLen(t, s.pins, 3)
+	s.pins.MarkTerminal(recA.WorkID)
+	s.pins.MarkTerminal(recB.WorkID)
+	s.pins.MarkTerminal(recC.WorkID)
+	if pinA.releases.Load() != 1 || pinB.releases.Load() != 1 || pinC.releases.Load() != 1 {
+		t.Fatalf("exact-one releases: A=%d B=%d C=%d", pinA.releases.Load(), pinB.releases.Load(), pinC.releases.Load())
+	}
+}
+
+// Claim: Take with an already-canceled context that is admitted without
+// waiting for capacity spawns no goroutine; context.AfterFunc must only
+// be registered when the call is about to park on the capacity condition.
+// (source: "no per-item goroutines" construction contract; mutant:
+// unconditional AfterFunc registration spawns an unjoined goroutine per
+// pre-canceled Take because stop() cannot recall an already-started
+// callback.)
+// GOMAXPROCS(1) keeps spawned callback goroutines queued on the single P
+// while this goroutine loops, so the count is observable before any yield.
+func TestAmbiguousAppend_PreCanceledTakeSpawnsNoAfterFuncGoroutine(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+
+	backing, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "pre-canceled-take"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := &controllableAmbiguousStore{inner: backing}
-	block := make(chan struct{})
-	store.setAppend(func(ctx context.Context, r terminalwork.WorkRecord) (terminalwork.AppendIntentOutcome, error) {
-		select {
-		case <-block:
-			return backing.AppendIntentOutcome(ctx, r)
-		case <-ctx.Done():
-			return terminalwork.AppendIntentOutcome{}, ctx.Err()
-		}
-	})
 	pins := app.NewGenerationPinTracker()
-	r := newTestReconciler(t, store, pins, app.AmbiguousAppendReconcilerConfig{Capacity: 1})
-	t.Cleanup(func() {
-		close(block)
-		waitPending(t, r, 0)
-	})
-	rec1 := sampleRecord("tw_block_1")
-	if err := r.Take(context.Background(), app.AmbiguousAppend{WorkID: rec1.WorkID, Record: rec1, Pin: &countingPin{}}); err != nil {
-		t.Fatal(err)
+	r := newTestReconciler(t, store, pins, app.AmbiguousAppendReconcilerConfig{Capacity: 64})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	const takes = 32
+	recs := make([]terminalwork.WorkRecord, 0, takes)
+	pinList := make([]*countingPin, 0, takes)
+	before := runtime.NumGoroutine()
+	for i := range takes {
+		rec := sampleRecord("tw_afc_" + strconv.Itoa(i))
+		pin := &countingPin{}
+		if err := r.Take(ctx, app.AmbiguousAppend{WorkID: rec.WorkID, Record: rec, Pin: pin}); err != nil {
+			t.Fatalf("pre-canceled Take %d: %v", i, err)
+		}
+		recs = append(recs, rec)
+		pinList = append(pinList, pin)
 	}
-	waitPending(t, r, 1)
-	// Capacity waiters block in Take on the caller goroutine; bounded queue stays
-	// at one item (no overflow worker pool). Absolute NumGoroutine checks are
-	// flaky under parallel -race/-count siblings; goleak covers process leaks.
-	rec2 := sampleRecord("tw_block_2")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	pin2 := &countingPin{}
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- r.Take(ctx, app.AmbiguousAppend{WorkID: rec2.WorkID, Record: rec2, Pin: pin2})
-	}()
-	select {
-	case err := <-errCh:
-		cancel()
-		t.Fatalf("capacity wait must ignore deadline; got %v", err)
-	case <-time.After(50 * time.Millisecond):
-		cancel()
+	if spawned := runtime.NumGoroutine() - before; spawned != 0 {
+		t.Fatalf("pre-canceled admitted Takes spawned %d goroutines, want 0", spawned)
 	}
-	if pin2.releases.Load() != 0 {
-		t.Fatalf("pin2 releases=%d want 0", pin2.releases.Load())
+
+	waitPending(t, r, 0)
+	waitTrackerLen(t, pins, takes)
+	for _, pin := range pinList {
+		if pin.releases.Load() != 0 {
+			t.Fatalf("pin released early: %d", pin.releases.Load())
+		}
 	}
-	if r.Pending() != 1 {
-		t.Fatalf("pending=%d", r.Pending())
+	for _, rec := range recs {
+		pins.MarkTerminal(rec.WorkID)
 	}
+	for _, pin := range pinList {
+		if pin.releases.Load() != 1 {
+			t.Fatalf("exact-one release=%d want 1", pin.releases.Load())
+		}
+	}
+	waitTrackerLen(t, pins, 0)
 }
 
 func TestAmbiguousAppend_DuplicateSameWorkIDOneItem(t *testing.T) {

@@ -26,6 +26,10 @@ type ControlPlaneConfig struct {
 	Query              ControlPlaneQueryConfig     `yaml:"query"`
 	Retention          ControlPlaneRetentionConfig `yaml:"retention"`
 	RedactionDefault   string                      `yaml:"redaction_default"`
+	// MaxRetainedEvents bounds memory-store retention (see
+	// ledgerstore.MemoryConfig.MaxRetainedEvents); zero selects the store
+	// default. Ignored by durable stores.
+	MaxRetainedEvents int `yaml:"max_retained_events"`
 }
 
 // ValidateAsyncOptionalUsage rejects deferring usage when enabled recording
@@ -116,6 +120,9 @@ func validateControlPlane(cfg *Config) error {
 		return nil
 	}
 
+	if cp.MaxRetainedEvents < 0 {
+		return fmt.Errorf("control_plane.max_retained_events: must be >= 0")
+	}
 	store := strings.ToLower(strings.TrimSpace(cp.Store))
 	if store == "" {
 		store = "memory"

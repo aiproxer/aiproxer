@@ -113,6 +113,99 @@ func TestDeriveProtocolRequirements_ItemAuthorityUnchanged(t *testing.T) {
 	}
 }
 
+func TestDeriveProtocolRequirements_NormalizesAndDeduplicatesRepeatedRequirements(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindExtension, Extension: &aipapi.OpaqueExtension{Namespace: " acme ", Type: " ACME:Widget ", Implementor: "ACME"}},
+			{Kind: aipapi.ItemKindExtension, Extension: &aipapi.OpaqueExtension{Namespace: "acme", Type: "acme:widget", Implementor: "acme"}},
+			{Kind: aipapi.ItemKindCompaction, Compaction: &aipapi.CompactionItem{Dialect: " OpenAI-Compact ", Implementor: "OpenAI"}},
+			{Kind: aipapi.ItemKindCompaction, Compaction: &aipapi.CompactionItem{Dialect: "openai-compact", Implementor: "openai"}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartExtension, Extension: &aipapi.ExtensionContentPart{Namespace: "acme", Type: "ACME:Widget", Implementor: "ACME"}},
+				{Kind: aipapi.ContentPartAnnotation},
+				{Kind: aipapi.ContentPartAnnotation},
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: " Thinking "}},
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: "thinking"}},
+			}},
+		},
+	}
+	got := aipapi.DeriveProtocolRequirements(call)
+	want := aipapi.ProtocolRequirements{
+		Capabilities: []aipapi.Capability{
+			aipapi.CapabilityAnnotations,
+			aipapi.CapabilityCompaction,
+			aipapi.CapabilityOpaqueExtensions,
+			aipapi.CapabilityOrderedItems,
+			aipapi.CapabilityReasoningReplay,
+		},
+		ItemDialects: []aipapi.DialectRequirement{
+			{Kind: "item", Dialect: "acme:widget", Implementor: "acme"},
+			{Kind: "item", Dialect: "openai-compact", Implementor: "openai"},
+		},
+		ReasoningDialects:  []aipapi.DialectRequirement{{Kind: "reasoning", Dialect: "thinking"}},
+		CompactionDialects: []aipapi.DialectRequirement{{Kind: "compaction", Dialect: "openai-compact", Implementor: "openai"}},
+		ExtensionTypes:     []aipapi.ExtensionRequirement{{Namespace: "acme", Type: "acme:widget", Implementor: "acme"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("derived requirements = %+v, want %+v", got, want)
+	}
+}
+
+func TestDeriveProtocolRequirements_EmptyExtensionKeyKeepsEmptyRequirementSlice(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
+		}},
+		Extensions: map[string]json.RawMessage{"": json.RawMessage(`1`)},
+	}
+	if err := call.Validate(); err != nil {
+		t.Fatalf("fixture must be valid: %v", err)
+	}
+	got := aipapi.DeriveProtocolRequirements(call)
+	if got.ExtensionTypes == nil || len(got.ExtensionTypes) != 0 {
+		t.Fatalf("extension requirements = %#v, want non-nil empty slice", got.ExtensionTypes)
+	}
+}
+
+func TestNormalizeProtocolRequirements_NormalizesAndDeduplicatesEntries(t *testing.T) {
+	t.Parallel()
+	got := aipapi.NormalizeProtocolRequirements(aipapi.ProtocolRequirements{
+		Capabilities: []aipapi.Capability{aipapi.CapabilityTools, "", aipapi.CapabilityStreaming, aipapi.CapabilityTools},
+		ItemDialects: []aipapi.DialectRequirement{
+			{Kind: " ITEM ", Dialect: " Custom-Dialect ", Implementor: " Vendor "},
+			{Kind: "item", Dialect: "custom-dialect", Implementor: "vendor"},
+			{Kind: "", Dialect: "ignored"},
+		},
+		ReasoningDialects: []aipapi.DialectRequirement{
+			{Kind: "reasoning", Dialect: " Thinking "},
+			{Kind: "reasoning", Dialect: "thinking"},
+		},
+		CompactionDialects: []aipapi.DialectRequirement{
+			{Kind: "compaction", Dialect: " OpenAI-Compact ", Implementor: " OpenAI "},
+			{Kind: "compaction", Dialect: "openai-compact", Implementor: "openai"},
+		},
+		ExtensionTypes: []aipapi.ExtensionRequirement{
+			{Namespace: " acme ", Type: " ACME:Widget ", Implementor: " ACME "},
+			{Namespace: "acme", Type: "acme:widget", Implementor: "acme"},
+			{Namespace: "", Type: "ignored"},
+		},
+	})
+	want := aipapi.ProtocolRequirements{
+		Capabilities:       []aipapi.Capability{aipapi.CapabilityStreaming, aipapi.CapabilityTools},
+		ItemDialects:       []aipapi.DialectRequirement{{Kind: "item", Dialect: "custom-dialect", Implementor: "vendor"}},
+		ReasoningDialects:  []aipapi.DialectRequirement{{Kind: "reasoning", Dialect: "thinking"}},
+		CompactionDialects: []aipapi.DialectRequirement{{Kind: "compaction", Dialect: "openai-compact", Implementor: "openai"}},
+		ExtensionTypes:     []aipapi.ExtensionRequirement{{Namespace: "acme", Type: "acme:widget", Implementor: "acme"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("normalized requirements = %+v, want %+v", got, want)
+	}
+}
+
 func TestDeriveProtocolRequirements_KeepsCallLevelRequirements(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
@@ -204,6 +297,65 @@ func dialectsOf(reqs []aipapi.DialectRequirement) []string {
 		out = append(out, r.Dialect)
 	}
 	return out
+}
+
+// BenchmarkDeriveProtocolRequirementsDedupHeavy measures derivation when
+// hundreds of items repeat the same extension, compaction, and content
+// part requirements.
+func BenchmarkDeriveProtocolRequirementsDedupHeavy(b *testing.B) {
+	ext := &aipapi.OpaqueExtension{Namespace: "acme", Type: "acme:widget", Implementor: "acme"}
+	compaction := &aipapi.CompactionItem{Dialect: "openai-compact", Implementor: "openai"}
+	call := aipapi.Call{}
+	for range 100 {
+		call.Items = append(call.Items,
+			aipapi.Item{Kind: aipapi.ItemKindExtension, Extension: ext},
+			aipapi.Item{Kind: aipapi.ItemKindCompaction, Compaction: compaction},
+			aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartExtension, Extension: &aipapi.ExtensionContentPart{Namespace: "acme", Type: "acme:widget", Implementor: "acme"}},
+				{Kind: aipapi.ContentPartAnnotation},
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: "thinking"}},
+			}},
+		)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = aipapi.DeriveProtocolRequirements(call)
+	}
+}
+
+// BenchmarkDeriveProtocolRequirementsDistinctRequirements measures derivation
+// when every item contributes a distinct extension type or compaction dialect.
+func BenchmarkDeriveProtocolRequirementsDistinctRequirements(b *testing.B) {
+	b.Run("extensions", func(b *testing.B) {
+		const n = 300
+		items := make([]aipapi.Item, 0, n)
+		for i := range n {
+			items = append(items, aipapi.Item{
+				Kind:      aipapi.ItemKindExtension,
+				Extension: &aipapi.OpaqueExtension{Namespace: "acme", Type: fmt.Sprintf("acme:ext%03d", i), Implementor: "acme"},
+			})
+		}
+		call := aipapi.Call{Items: items}
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = aipapi.DeriveProtocolRequirements(call)
+		}
+	})
+	b.Run("compactions", func(b *testing.B) {
+		const n = 300
+		items := make([]aipapi.Item, 0, n)
+		for i := range n {
+			items = append(items, aipapi.Item{
+				Kind:       aipapi.ItemKindCompaction,
+				Compaction: &aipapi.CompactionItem{Dialect: fmt.Sprintf("compact-%03d", i), Implementor: "vendor"},
+			})
+		}
+		call := aipapi.Call{Items: items}
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = aipapi.DeriveProtocolRequirements(call)
+		}
+	})
 }
 
 // BenchmarkDeriveProtocolRequirementsWithInstructions measures derivation

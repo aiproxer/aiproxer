@@ -119,16 +119,20 @@ func RequiredCapabilities(c Call) []Capability {
 	return requiredCapabilities(c, NormalizedItems(c))
 }
 
+func appendUniqueCapability(capabilities []Capability, capability Capability) []Capability {
+	if slices.Contains(capabilities, capability) {
+		return capabilities
+	}
+	return append(capabilities, capability)
+}
+
 // requiredCapabilities computes RequiredCapabilities over an already
 // projected item trajectory, so callers that project anyway (Derive)
 // pay the projection once. items is unused when c.Decision != nil.
 func requiredCapabilities(c Call, items []Item) []Capability {
 	out := []Capability{}
 	add := func(capability Capability) {
-		if slices.Contains(out, capability) {
-			return
-		}
-		out = append(out, capability)
+		out = appendUniqueCapability(out, capability)
 	}
 
 	if c.Decision != nil {

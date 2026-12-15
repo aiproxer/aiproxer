@@ -16,9 +16,8 @@ type Config struct {
 	Model            string   `yaml:"model"`
 	ExtraArgs        []string `yaml:"extra_args"`
 	DefaultWorkspace string   `yaml:"default_workspace"`
-	IdleTimeoutS     float64  `yaml:"idle_timeout_seconds"`
-	StaleKillDelayS  float64  `yaml:"stale_kill_delay_seconds"`
-	AutoAccept       bool     `yaml:"auto_accept"`
+	acp.PoolSettings `yaml:",inline"`
+	AutoAccept       bool `yaml:"auto_accept"`
 }
 
 func ParseConfigYAML(raw []byte) (Config, error) {
@@ -32,28 +31,21 @@ func ParseConfigYAML(raw []byte) (Config, error) {
 }
 
 // toProduct resolves the operator configuration into the product configuration.
-// The runtime-pool timers are converted through acp.TimerDuration, which
-// rejects a value a time.Duration cannot carry: the pool reads a non-positive
-// timer as disabled, so an unrepresentable bound must fail the configuration
-// rather than silently become no bound at all.
+// The shared pool settings are converted through acp.PoolSettings.Resolve,
+// which rejects a value a time.Duration cannot carry rather than silently
+// turning it into no bound at all.
 func (c Config) toProduct() (product.Config, error) {
-	idleTimeout, err := acp.TimerDuration("idle_timeout_seconds", c.IdleTimeoutS)
-	if err != nil {
-		return product.Config{}, fmt.Errorf("geminicliacp: %w", err)
-	}
-	staleKillDelay, err := acp.TimerDuration("stale_kill_delay_seconds", c.StaleKillDelayS)
-	if err != nil {
-		return product.Config{}, fmt.Errorf("geminicliacp: %w", err)
-	}
-	return product.Config{
+	pc := product.Config{
 		ConnectorConfig: acp.ConnectorConfig{
 			Executable:       strings.TrimSpace(c.Executable),
 			Model:            strings.TrimSpace(c.Model),
 			ExtraArgs:        c.ExtraArgs,
 			DefaultWorkspace: strings.TrimSpace(c.DefaultWorkspace),
-			IdleTimeout:      idleTimeout,
-			StaleKillDelay:   staleKillDelay,
 		},
 		AutoAccept: c.AutoAccept,
-	}, nil
+	}
+	if err := c.Resolve(&pc.ConnectorConfig); err != nil {
+		return product.Config{}, fmt.Errorf("geminicliacp: %w", err)
+	}
+	return pc, nil
 }

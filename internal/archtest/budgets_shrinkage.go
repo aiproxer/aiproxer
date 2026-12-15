@@ -53,7 +53,13 @@ const RuntimeConvergenceShrinkageBaselineSHA = "efe4624909cea318c7211d5cb3734059
 // convergence-surface lines) that no overlay credits. Measured on the
 // branch updated with origin/main, the convergence delta stands at
 // -297, so the floor is re-pinned at the measured reality (-297).
-const RuntimeConvergenceMinNetLineReduction = 297
+//
+// The control-plane memory-retention observability wiring (config
+// pass-through and OnEvict log construction in buildControlPlaneStore) adds
+// runtimebundle convergence-surface lines that no overlay credits. Measured
+// on the rebased branch, the convergence delta stands at -288, so the floor
+// is re-pinned at the measured reality (-288).
+const RuntimeConvergenceMinNetLineReduction = 288
 
 // ConnectorArchitectureOverlayMax is the exact-measured ADR 0008 connector
 // architecture overlay ratchet (non-test lines in structurally selected files).

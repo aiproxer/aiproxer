@@ -289,10 +289,7 @@ func newBackend(cfg Config, requireExplicitWorkspace bool, starter acp.ProcessSt
 	backendCfg := acp.SubprocessBackendConfig{
 		Protocol:  &codexProtocol{spec: spec},
 		Workspace: workspace,
-		Pool: acp.RuntimePoolConfig{
-			IdleTimeout:    cfg.IdleTimeout,
-			StaleKillDelay: cfg.StaleKillDelay,
-		},
+		Pool:      acp.BoundedPoolConfig(cfg.ConnectorConfig),
 	}
 	if starter != nil {
 		backendCfg.ProcessStarter = starter

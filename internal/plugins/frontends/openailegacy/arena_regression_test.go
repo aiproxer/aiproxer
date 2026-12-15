@@ -74,24 +74,25 @@ func TestDecodeChatFieldStringInvalidUTF8(t *testing.T) {
 	s, err := decodeChatFieldString(raw)
 	require.NoError(t, err)
 	require.Equal(t, "a\uFFFD b", s)
-
-	fast, ok := fastJSONString(raw)
-	require.False(t, ok)
-	require.Empty(t, fast)
 }
 
-// Escape-free valid UTF-8 takes the fast path and matches unmarshal.
-func TestFastJSONStringEquivalence(t *testing.T) {
+// decodeChatFieldString matches the authoritative unmarshal for escaped,
+// multibyte, and escape-free field tokens.
+func TestDecodeChatFieldStringAuthoritativeDecoding(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{`"plain"`, `"αβγ δεζ"`, `""`, `"with space"`} {
-		var want string
-		require.NoError(t, jsoncodec.UnmarshalValidated([]byte(raw), &want))
-		got, ok := fastJSONString([]byte(raw))
-		require.True(t, ok, raw)
-		require.Equal(t, want, got)
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`"plain"`, "plain"},
+		{`"αβγ δεζ"`, "αβγ δεζ"},
+		{`"with space"`, "with space"},
+		{`""`, ""},
+		{`"line\nbreak \"q\""`, "line\nbreak \"q\""},
 	}
-	for _, raw := range []string{`"esc\nape"`, `"quo\"te"`, "\"ctrl\x01\"", `123`, `"unterminated`} {
-		_, ok := fastJSONString([]byte(raw))
-		require.False(t, ok, raw)
+	for _, tc := range cases {
+		got, err := decodeChatFieldString([]byte(tc.raw))
+		require.NoError(t, err, tc.raw)
+		require.Equal(t, tc.want, got, tc.raw)
 	}
 }

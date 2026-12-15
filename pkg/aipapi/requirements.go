@@ -77,20 +77,21 @@ func normalizeCapabilities(in []Capability) []Capability {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[Capability]struct{}, len(in))
 	out := make([]Capability, 0, len(in))
 	for _, c := range in {
-		if c == "" {
-			continue
+		if c != "" {
+			out = append(out, c)
 		}
-		if _, ok := seen[c]; ok {
-			continue
-		}
-		seen[c] = struct{}{}
-		out = append(out, c)
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
+}
+
+func normalizedDialectRequirement(d DialectRequirement) (DialectRequirement, bool) {
+	d.Kind = strings.ToLower(strings.TrimSpace(d.Kind))
+	d.Dialect = strings.ToLower(strings.TrimSpace(d.Dialect))
+	d.Implementor = strings.ToLower(strings.TrimSpace(d.Implementor))
+	return d, d.Kind != "" && d.Dialect != ""
 }
 
 func normalizeDialectRequirements(in []DialectRequirement) []DialectRequirement {
@@ -100,23 +101,14 @@ func normalizeDialectRequirements(in []DialectRequirement) []DialectRequirement 
 	if dialectRequirementsCanonical(in) {
 		return slices.Clone(in)
 	}
-	seen := make(map[string]DialectRequirement, len(in))
+	out := make([]DialectRequirement, 0, len(in))
 	for _, d := range in {
-		key := dialectKey(d)
-		if key == "" {
-			continue
+		if nd, ok := normalizedDialectRequirement(d); ok {
+			out = append(out, nd)
 		}
-		d.Kind = strings.ToLower(strings.TrimSpace(d.Kind))
-		d.Dialect = strings.ToLower(strings.TrimSpace(d.Dialect))
-		d.Implementor = strings.ToLower(strings.TrimSpace(d.Implementor))
-		seen[key] = d
-	}
-	out := make([]DialectRequirement, 0, len(seen))
-	for _, d := range seen {
-		out = append(out, d)
 	}
 	slices.SortFunc(out, compareDialectRequirement)
-	return out
+	return slices.Compact(out)
 }
 
 func compareDialectRequirement(a, b DialectRequirement) int {
@@ -146,53 +138,51 @@ func dialectRequirementsCanonical(in []DialectRequirement) bool {
 	return true
 }
 
+func normalizedExtensionRequirement(e ExtensionRequirement) (ExtensionRequirement, bool) {
+	e.Namespace = strings.TrimSpace(e.Namespace)
+	e.Type = strings.ToLower(strings.TrimSpace(e.Type))
+	e.Implementor = strings.ToLower(strings.TrimSpace(e.Implementor))
+	return e, e.Namespace != "" && e.Type != ""
+}
+
+func compareExtensionRequirement(a, b ExtensionRequirement) int {
+	if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Type, b.Type); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Implementor, b.Implementor)
+}
+
 func normalizeExtensionRequirements(in []ExtensionRequirement) []ExtensionRequirement {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]ExtensionRequirement, len(in))
+	out := make([]ExtensionRequirement, 0, len(in))
 	for _, e := range in {
-		key := extensionKey(e)
-		if key == "" {
-			continue
+		if ne, ok := normalizedExtensionRequirement(e); ok {
+			out = append(out, ne)
 		}
-		e.Namespace = strings.TrimSpace(e.Namespace)
-		e.Type = strings.ToLower(strings.TrimSpace(e.Type))
-		e.Implementor = strings.ToLower(strings.TrimSpace(e.Implementor))
-		seen[key] = e
 	}
-	out := make([]ExtensionRequirement, 0, len(seen))
-	for _, e := range seen {
-		out = append(out, e)
-	}
-	slices.SortFunc(out, func(a, b ExtensionRequirement) int {
-		if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.Type, b.Type); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Implementor, b.Implementor)
-	})
-	return out
+	slices.SortFunc(out, compareExtensionRequirement)
+	return slices.Compact(out)
 }
 
 func dialectKey(d DialectRequirement) string {
-	kind := strings.ToLower(strings.TrimSpace(d.Kind))
-	dialect := strings.ToLower(strings.TrimSpace(d.Dialect))
-	if kind == "" || dialect == "" {
+	d, ok := normalizedDialectRequirement(d)
+	if !ok {
 		return ""
 	}
-	return kind + "\x00" + dialect + "\x00" + strings.ToLower(strings.TrimSpace(d.Implementor))
+	return d.Kind + "\x00" + d.Dialect + "\x00" + d.Implementor
 }
 
 func extensionKey(e ExtensionRequirement) string {
-	ns := strings.TrimSpace(e.Namespace)
-	typ := strings.ToLower(strings.TrimSpace(e.Type))
-	if ns == "" || typ == "" {
+	e, ok := normalizedExtensionRequirement(e)
+	if !ok {
 		return ""
 	}
-	return ns + "\x00" + typ + "\x00" + strings.ToLower(strings.TrimSpace(e.Implementor))
+	return e.Namespace + "\x00" + e.Type + "\x00" + e.Implementor
 }
 
 // DeriveExtensionNamespace deterministically derives the namespace of a
@@ -228,124 +218,187 @@ func extensionRequirementFromContentPart(e *ExtensionContentPart) ExtensionRequi
 	}
 }
 
+const requirementLinearDedupeLimit = 8
+
+type uniqueRequirement[T comparable] struct {
+	seen    map[T]struct{}
+	ordered bool
+}
+
+func (u *uniqueRequirement[T]) add(dst *[]T, item T, compare func(T, T) int) {
+	if u.seen == nil {
+		if len(*dst) < requirementLinearDedupeLimit {
+			if slices.Contains(*dst, item) {
+				return
+			}
+			*dst = append(*dst, item)
+			return
+		}
+		// Sorted inputs stay set-free while appends remain strictly ordered.
+		if !u.ordered && slices.IsSortedFunc(*dst, compare) {
+			u.ordered = true
+		}
+		if u.ordered {
+			order := compare((*dst)[len(*dst)-1], item)
+			if order < 0 {
+				*dst = append(*dst, item)
+				return
+			}
+			if order == 0 {
+				return
+			}
+		}
+		u.seen = make(map[T]struct{}, len(*dst))
+		for _, existing := range *dst {
+			u.seen[existing] = struct{}{}
+		}
+	}
+	if _, ok := u.seen[item]; ok {
+		return
+	}
+	u.seen[item] = struct{}{}
+	*dst = append(*dst, item)
+}
+
+type requirementBuilder struct {
+	req                   ProtocolRequirements
+	extensionSeen         uniqueRequirement[ExtensionRequirement]
+	itemDialectSeen       uniqueRequirement[DialectRequirement]
+	reasoningDialectSeen  uniqueRequirement[DialectRequirement]
+	compactionDialectSeen uniqueRequirement[DialectRequirement]
+	sawExtensionCandidate bool
+	sawReasoningCandidate bool
+}
+
+func (b *requirementBuilder) addCapability(c Capability) {
+	b.req.Capabilities = appendUniqueCapability(b.req.Capabilities, c)
+}
+
+func (b *requirementBuilder) addExtension(e ExtensionRequirement) {
+	// Preserve the previous non-nil empty slice when every supplied extension
+	// identity is skipped during normalization.
+	b.sawExtensionCandidate = true
+	ne, ok := normalizedExtensionRequirement(e)
+	if !ok {
+		return
+	}
+	b.extensionSeen.add(&b.req.ExtensionTypes, ne, compareExtensionRequirement)
+}
+
+func (b *requirementBuilder) addDialect(dst *[]DialectRequirement, seen *uniqueRequirement[DialectRequirement], kind, dialect, implementor string) {
+	candidate, ok := normalizedDialectRequirement(DialectRequirement{
+		Kind:        kind,
+		Dialect:     dialect,
+		Implementor: implementor,
+	})
+	if !ok {
+		return
+	}
+	seen.add(dst, candidate, compareDialectRequirement)
+}
+
+// addItemDialect records item-level wire kinds. Content-part extensions
+// intentionally contribute only ExtensionTypes, not ItemDialects.
+func (b *requirementBuilder) addItemDialect(dialect, implementor string) {
+	b.addDialect(&b.req.ItemDialects, &b.itemDialectSeen, "item", dialect, implementor)
+}
+
+func (b *requirementBuilder) addCompactionDialect(dialect, implementor string) {
+	b.addDialect(&b.req.CompactionDialects, &b.compactionDialectSeen, "compaction", dialect, implementor)
+}
+
+func (b *requirementBuilder) addReasoningDialect(d ReasoningDialect) {
+	if d == "" {
+		return
+	}
+	// Preserve the previous non-nil empty slice when a non-empty raw dialect
+	// normalizes to empty and no valid reasoning dialect is derived.
+	b.sawReasoningCandidate = true
+	candidate, ok := normalizedDialectRequirement(DialectRequirement{
+		Kind:    "reasoning",
+		Dialect: string(NormalizeReasoningDialect(d)),
+	})
+	if !ok {
+		return
+	}
+	b.reasoningDialectSeen.add(&b.req.ReasoningDialects, candidate, compareDialectRequirement)
+}
+
 // DeriveProtocolRequirements derives complete protocol requirements from call shape.
 func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 	items := NormalizedItems(c)
-	req := ProtocolRequirements{
+	b := requirementBuilder{req: ProtocolRequirements{
 		Capabilities: requiredCapabilities(c, items),
-	}
-	addReasoningDialect := func(d ReasoningDialect) {
-		if d == "" {
-			return
-		}
-		candidate := DialectRequirement{
-			Kind:    "reasoning",
-			Dialect: string(NormalizeReasoningDialect(d)),
-		}
-		if slices.Contains(req.ReasoningDialects, candidate) {
-			return
-		}
-		req.ReasoningDialects = append(req.ReasoningDialects, candidate)
-	}
-	addItemDialect := func(dialect, implementor string) {
-		// Item dialects describe item-level wire kinds. Content-part extensions
-		// intentionally contribute only ExtensionTypes, not ItemDialects.
-		dialect = strings.ToLower(strings.TrimSpace(dialect))
-		if dialect == "" {
-			return
-		}
-		req.ItemDialects = append(req.ItemDialects, DialectRequirement{
-			Kind:        "item",
-			Dialect:     dialect,
-			Implementor: strings.ToLower(strings.TrimSpace(implementor)),
-		})
-	}
-	addCompactionDialect := func(d, implementor string) {
-		d = strings.ToLower(strings.TrimSpace(d))
-		if d == "" {
-			return
-		}
-		req.CompactionDialects = append(req.CompactionDialects, DialectRequirement{
-			Kind:        "compaction",
-			Dialect:     d,
-			Implementor: strings.ToLower(strings.TrimSpace(implementor)),
-		})
-	}
-	addExtension := func(ext *OpaqueExtension) {
-		if ext == nil {
-			return
-		}
-		req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
-		req.ExtensionTypes = append(req.ExtensionTypes, ExtensionRequirement{
-			Namespace:   ext.Namespace,
-			Type:        ext.Type,
-			Implementor: ext.Implementor,
-		})
-	}
+	}}
 
 	for _, item := range items {
 		switch item.Kind {
 		case ItemKindItemReference:
-			req.Capabilities = append(req.Capabilities, CapabilityItemReferences)
-			addItemDialect("item_reference", "")
+			b.addCapability(CapabilityItemReferences)
+			b.addItemDialect("item_reference", "")
 		case ItemKindCompaction:
-			req.Capabilities = append(req.Capabilities, CapabilityCompaction)
+			b.addCapability(CapabilityCompaction)
 			if item.Compaction != nil {
-				addCompactionDialect(item.Compaction.Dialect, item.Compaction.Implementor)
-				addItemDialect(item.Compaction.Dialect, item.Compaction.Implementor)
+				b.addCompactionDialect(item.Compaction.Dialect, item.Compaction.Implementor)
+				b.addItemDialect(item.Compaction.Dialect, item.Compaction.Implementor)
 			}
 		case ItemKindExtension:
-			addExtension(item.Extension)
 			if item.Extension != nil {
-				addItemDialect(item.Extension.Type, item.Extension.Implementor)
+				b.addCapability(CapabilityOpaqueExtensions)
+				b.addExtension(ExtensionRequirement{
+					Namespace:   item.Extension.Namespace,
+					Type:        item.Extension.Type,
+					Implementor: item.Extension.Implementor,
+				})
+				b.addItemDialect(item.Extension.Type, item.Extension.Implementor)
 			}
 		case ItemKindReasoning:
 			if item.Reasoning != nil && item.Reasoning.Reasoning != nil {
-				addReasoningDialect(item.Reasoning.Reasoning.Dialect)
-				addItemDialect(string(NormalizeReasoningDialect(item.Reasoning.Reasoning.Dialect)), "")
+				b.addReasoningDialect(item.Reasoning.Reasoning.Dialect)
+				b.addItemDialect(string(NormalizeReasoningDialect(item.Reasoning.Reasoning.Dialect)), "")
 			}
 		}
 		if item.Phase != "" {
-			req.Capabilities = append(req.Capabilities, CapabilityAssistantPhase)
+			b.addCapability(CapabilityAssistantPhase)
 		}
 		for _, cp := range item.Content {
 			switch cp.Kind {
 			case ContentPartVideoRef:
-				req.Capabilities = append(req.Capabilities, CapabilityVideoInput)
+				b.addCapability(CapabilityVideoInput)
 			case ContentPartReasoning:
 				if cp.Reasoning != nil {
-					addReasoningDialect(cp.Reasoning.Dialect)
+					b.addReasoningDialect(cp.Reasoning.Dialect)
 				}
 			case ContentPartAnnotation:
-				req.Capabilities = append(req.Capabilities, CapabilityAnnotations)
+				b.addCapability(CapabilityAnnotations)
 			case ContentPartAssistantRef:
-				req.Capabilities = append(req.Capabilities, CapabilityAssistantMediaRefs)
+				b.addCapability(CapabilityAssistantMediaRefs)
 			case ContentPartExtension:
-				req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
-				req.ExtensionTypes = append(req.ExtensionTypes, extensionRequirementFromContentPart(cp.Extension))
+				b.addCapability(CapabilityOpaqueExtensions)
+				b.addExtension(extensionRequirementFromContentPart(cp.Extension))
 			}
 		}
 		if item.ToolResult != nil {
 			for _, cp := range item.ToolResult.Parts {
 				if cp.Kind == ContentPartReasoning && cp.Reasoning != nil {
-					addReasoningDialect(cp.Reasoning.Dialect)
+					b.addReasoningDialect(cp.Reasoning.Dialect)
 				}
 				if cp.Kind == ContentPartExtension {
-					req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
-					req.ExtensionTypes = append(req.ExtensionTypes, extensionRequirementFromContentPart(cp.Extension))
+					b.addCapability(CapabilityOpaqueExtensions)
+					b.addExtension(extensionRequirementFromContentPart(cp.Extension))
 				}
 			}
 		}
 	}
 
-	return finishProtocolRequirements(c, req)
+	return b.finish(c)
 }
 
-// finishProtocolRequirements applies the tail requirements that depend only on
-// call-level fields, then normalizes.
-func finishProtocolRequirements(c Call, req ProtocolRequirements) ProtocolRequirements {
+// finish applies the tail requirements that depend only on call-level fields
+// and orders the builder's already-normalized, unique requirement slices.
+func (b *requirementBuilder) finish(c Call) ProtocolRequirements {
 	if c.HasItemAuthority() {
-		req.Capabilities = append(req.Capabilities, CapabilityOrderedItems)
+		b.addCapability(CapabilityOrderedItems)
 	}
 	keys := nonInternalExtensionKeys(c.Extensions)
 	slices.Sort(keys)
@@ -357,30 +410,52 @@ func finishProtocolRequirements(c Call, req ProtocolRequirements) ProtocolRequir
 		// An explicit Responses API storage opt-out has exact candidate support.
 		if c.Invocation.Operation != OperationOpenAIResponses || key != "openairesponses.store" ||
 			!bytes.Equal(bytes.Trim(raw, " \t\r\n"), []byte("false")) {
-			req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
+			b.addCapability(CapabilityOpaqueExtensions)
 		}
-		req.ExtensionTypes = append(req.ExtensionTypes, ExtensionRequirement{
+		b.addExtension(ExtensionRequirement{
 			Namespace: "call",
 			Type:      key,
 		})
 	}
 	for _, ext := range c.SemanticExtensions {
 		if isAutomaticCacheControlExtension(ext) {
-			req.Capabilities = append(req.Capabilities, CapabilityAutomaticCacheControl)
-			req.ExtensionTypes = append(req.ExtensionTypes, AutomaticCacheControlRequirement())
+			b.addCapability(CapabilityAutomaticCacheControl)
+			b.addExtension(AutomaticCacheControlRequirement())
 			continue
 		}
 		if isOrderedCacheBreakpointsExtension(ext) {
-			req.Capabilities = append(req.Capabilities, CapabilityOrderedCacheBreakpoints)
-			req.ExtensionTypes = append(req.ExtensionTypes, OrderedCacheBreakpointRequirement())
+			b.addCapability(CapabilityOrderedCacheBreakpoints)
+			b.addExtension(OrderedCacheBreakpointRequirement())
 			continue
 		}
-		req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
-		req.ExtensionTypes = append(req.ExtensionTypes, ExtensionRequirement{
+		b.addCapability(CapabilityOpaqueExtensions)
+		b.addExtension(ExtensionRequirement{
 			Namespace: ext.Namespace, Type: ext.Type, Implementor: ext.Implementor,
 		})
 	}
-	return NormalizeProtocolRequirements(req)
+	out := b.req
+	if len(out.Capabilities) == 0 {
+		out.Capabilities = nil
+	} else {
+		slices.Sort(out.Capabilities)
+	}
+	if len(out.ItemDialects) > 0 {
+		slices.SortFunc(out.ItemDialects, compareDialectRequirement)
+	}
+	if len(out.ReasoningDialects) > 0 {
+		slices.SortFunc(out.ReasoningDialects, compareDialectRequirement)
+	} else if b.sawReasoningCandidate {
+		out.ReasoningDialects = []DialectRequirement{}
+	}
+	if len(out.CompactionDialects) > 0 {
+		slices.SortFunc(out.CompactionDialects, compareDialectRequirement)
+	}
+	if len(out.ExtensionTypes) > 0 {
+		slices.SortFunc(out.ExtensionTypes, compareExtensionRequirement)
+	} else if b.sawExtensionCandidate {
+		out.ExtensionTypes = []ExtensionRequirement{}
+	}
+	return out
 }
 
 // DeriveCandidateRequirements derives admission requirements against the candidate target view.

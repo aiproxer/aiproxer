@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/internal/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/prefixreuse"
@@ -147,13 +148,13 @@ func parseChatMessageItemsScanned(raw jsoncodec.RawMessage, source int, fields c
 }
 
 func decodeChatFieldString(raw []byte) (string, error) {
-	var s string
 	if len(raw) == 0 || jsonpresence.IsJSONNull(raw) {
-		return s, nil
+		return "", nil
 	}
-	if fast, ok := fastJSONString(raw); ok {
+	if fast, ok := jsonshape.PlainJSONString(raw); ok {
 		return fast, nil
 	}
+	var s string
 	if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 		return "", fmt.Errorf("openailegacy: message json: %w", err)
 	}

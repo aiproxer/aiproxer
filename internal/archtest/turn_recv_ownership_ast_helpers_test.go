@@ -127,7 +127,7 @@ func turnRecvFieldCategory(name string) string {
 
 func turnRecvMethodResponsibility(name string) string {
 	switch {
-	case name == "Recv" || name == "Close":
+	case name == "Recv" || name == "Close" || name == "EventReady":
 		return "eventstream_control"
 	case name == "loadInner" || name == "storeInner" || name == "takeAndNilInner" || name == "lifecycleAttempt":
 		return "current_attempt_state"

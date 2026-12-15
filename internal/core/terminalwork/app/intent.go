@@ -135,6 +135,26 @@ func (s *IntentService) SetExecutablePending(b ExecutablePendingBinder) {
 	s.exec = b
 }
 
+// reserveAppendSlot reserves reconciler capacity before the append attempt
+// when the handoff is the process reconciler. Only Try-variant accepts use
+// it: non-Try accepts append first (a healthy store must not be gated on
+// recovery-queue capacity) and rely on Take's context-aware soft-capacity
+// transfer on the ambiguous path.
+func (s *IntentService) reserveAppendSlot(ctx context.Context) (context.Context, *appendSlot, error) {
+	r, ok := s.handoff.(*AmbiguousAppendReconciler)
+	if !ok || r == nil {
+		return ctx, nil, nil
+	}
+	slot, err := r.tryReserve()
+	if err != nil {
+		return ctx, nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, appendSlotKey{}, slot), slot, nil
+}
+
 // SettleFailureInput describes one failed provider settle for durable recovery.
 type SettleFailureInput struct {
 	RequestID  string
@@ -279,16 +299,15 @@ func (s *IntentService) acceptLeaseSetRelease(ctx context.Context, in LeaseSetRe
 			Message: "lease set release required",
 		},
 	}
-	if r, ok := s.handoff.(*AmbiguousAppendReconciler); bounded && ok && r != nil {
-		slot, err := r.tryReserve()
+	if bounded {
+		var slot *appendSlot
+		ctx, slot, err = s.reserveAppendSlot(ctx)
 		if err != nil {
 			return IntentRejected, err
 		}
-		defer slot.release()
-		if ctx == nil {
-			ctx = context.Background()
+		if slot != nil {
+			defer slot.release()
 		}
-		ctx = context.WithValue(ctx, appendSlotKey{}, slot)
 	}
 	return s.accept(ctx, rec)
 }
@@ -634,8 +653,10 @@ func (s *IntentService) replayLookupAmbiguous(ctx context.Context, rec terminalw
 
 func (s *IntentService) handoffAmbiguous(ctx context.Context, amb AmbiguousAppend) error {
 	if s != nil && s.handoff != nil {
-		// Take ignores request cancellation during queue-capacity wait so a
-		// possibly-committed ambiguous row cannot lose its only generation pin.
+		// Non-Try accepts append first: with a healthy store they never reach
+		// the reconciler. On an ambiguous outcome a canceled wait transfers
+		// into the reconciler's soft capacity instead of parking or dropping
+		// a possibly-committed row's only generation pin.
 		// On error (not-running / validation / conflict) Take releases the
 		// candidate because ownership was not transferred. Success means the
 		// reconciler owns the pin; return ErrDurablePending as today.

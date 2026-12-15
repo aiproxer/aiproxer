@@ -589,8 +589,8 @@ plugins:
       # catalog_enabled: true
       # catalog_fallback_path: ""  # optional override of connector-embedded catalog snapshot
       # catalog_codex_binary_path: ""  # optional; else `executable` / PATH
-      # Connector-specific fields (account_id, refresh_token, managed_oauth_*, transport,
-      # verbosity bumps, etc.) are documented by the connectors/codex artifact.
+      # Connector-specific fields (account_id, transport, verbosity bumps, etc.)
+      # are documented by the connectors/codex artifact.
     - id: openai-codex-app-server
       enabled: false
       config: {}
@@ -598,7 +598,9 @@ plugins:
       # executable: ""  # optional path to Codex CLI; else CODEX_BIN / PATH
       # default_workspace: ""
       # catalog_enabled: true
-      # stale_kill_delay_seconds: 0
+      # stale_kill_delay_seconds: 0 # disables stale kills (unset defaults to idle timeout or 5m)
+      # max_runtimes: 4
+      # claim_wait_seconds: 5
     # Experimental Cursor SDK (local-only; not in EssentialBackendBundle).
     # Operator guide: docs/cursor-sdk-backend.md
     # Example: config/examples/cursor-sdk-experimental.yaml

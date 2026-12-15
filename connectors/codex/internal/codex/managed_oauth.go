@@ -15,6 +15,16 @@ const (
 	selectionSessionAffinity = "session-affinity"
 )
 
+// Default finite bounds for session-affinity state when the operator enables
+// the strategy without setting TTL/MaxEntries (zero means unset for these
+// plain duration/int fields). Without them an affinity entry per distinct
+// conversation would accumulate forever. Values mirror the per-conversation
+// session-turn store (sessionTurnTTL/sessionTurnMaxEntries).
+const (
+	defaultSessionAffinityTTL        = time.Hour
+	defaultSessionAffinityMaxEntries = 1024
+)
+
 type affinityEntry struct {
 	accountIdx int
 	boundAt    time.Time
@@ -89,14 +99,24 @@ func newAccountStore(cfg Config) (*accountStore, error) {
 	if fallback <= 0 {
 		fallback = 60 * time.Second
 	}
+	affinityTTL := cfg.ManagedOAuthSessionAffinityTTL
+	affinityMax := cfg.ManagedOAuthSessionAffinityMaxEntries
+	if strategy == selectionSessionAffinity {
+		if affinityTTL <= 0 {
+			affinityTTL = defaultSessionAffinityTTL
+		}
+		if affinityMax <= 0 {
+			affinityMax = defaultSessionAffinityMaxEntries
+		}
+	}
 	return &accountStore{
 		pool:          pool,
 		meta:          meta,
 		strategy:      strategy,
 		rrIndex:       0,
 		fallback:      fallback,
-		affinityTTL:   cfg.ManagedOAuthSessionAffinityTTL,
-		affinityMax:   cfg.ManagedOAuthSessionAffinityMaxEntries,
+		affinityTTL:   affinityTTL,
+		affinityMax:   affinityMax,
 		affinity:      make(map[string]affinityEntry),
 		affinityOrder: []string{},
 		now:           time.Now,

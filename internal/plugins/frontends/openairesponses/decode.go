@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
+	sharedjson "github.com/aiproxer/aiproxer/internal/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
@@ -790,14 +791,18 @@ func parseContent(raw jsoncodec.RawMessage, role aipapi.Role) ([]aipapi.Part, er
 		return nil, errors.New("message content is required")
 	}
 	if raw[0] == '"' {
-		var s string
-		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
-			return nil, fmt.Errorf("openairesponses: message content string: %w", err)
+		text, ok := sharedjson.PlainJSONString(raw)
+		if !ok {
+			var s string
+			if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
+				return nil, fmt.Errorf("openairesponses: message content string: %w", err)
+			}
+			text = s
 		}
-		if strings.TrimSpace(s) == "" {
+		if strings.TrimSpace(text) == "" {
 			return nil, errors.New("message content string is empty")
 		}
-		return []aipapi.Part{aipapi.TextPart(s)}, nil
+		return []aipapi.Part{aipapi.TextPart(text)}, nil
 	}
 	if raw[0] != '[' {
 		return nil, errors.New("message content must be a string or array")

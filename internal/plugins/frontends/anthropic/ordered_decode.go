@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/internal/jsonshape"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
@@ -133,6 +134,12 @@ func parseAnthropicItemMessage(raw jsoncodec.RawMessage, source int) ([]aipapi.I
 func parseAnthropicItemContent(raw jsoncodec.RawMessage, role aipapi.Role) ([]aipapi.Item, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return nil, errors.New("anthropic: message content is required")
+	}
+	if text, ok := jsonshape.PlainJSONString(raw); ok {
+		if strings.TrimSpace(text) == "" {
+			return nil, errors.New("anthropic: empty text content")
+		}
+		return []aipapi.Item{anthropicContentItem(role, []aipapi.Part{aipapi.TextPart(text)})}, nil
 	}
 	var text string
 	if err := jsoncodec.UnmarshalValidated(raw, &text); err == nil {
