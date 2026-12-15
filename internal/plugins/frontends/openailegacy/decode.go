@@ -311,14 +311,18 @@ func parseChatContentArena(raw jsoncodec.RawMessage, arena *chatFieldArena) ([]a
 		return nil, errors.New("message content is required")
 	}
 	if raw[0] == '"' {
-		var s string
-		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
-			return nil, fmt.Errorf("openailegacy: message content string: %w", err)
+		text, ok := jsonshape.PlainJSONString(raw)
+		if !ok {
+			var s string
+			if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
+				return nil, fmt.Errorf("openailegacy: message content string: %w", err)
+			}
+			text = s
 		}
-		if strings.TrimSpace(s) == "" {
+		if strings.TrimSpace(text) == "" {
 			return nil, errEmptyChatContent
 		}
-		return []aipapi.Part{aipapi.TextPart(s)}, nil
+		return []aipapi.Part{aipapi.TextPart(text)}, nil
 	}
 	if raw[0] != '[' {
 		return nil, errors.New("message content must be a string or array")
@@ -358,7 +362,7 @@ func parseChatContentBlockFields(fields []objField, preserveWhitespace bool) (ai
 		return aipapi.Part{}, frontendpipe.DecodeFieldError("content.type is required")
 	}
 	var typRaw []byte
-	if inner, isFast := fastJSONStringInner(tRaw); isFast {
+	if inner, isFast := jsonshape.PlainJSONStringInner(tRaw); isFast {
 		typRaw = bytes.TrimSpace(inner)
 	} else {
 		var typ string
@@ -371,7 +375,7 @@ func parseChatContentBlockFields(fields []objField, preserveWhitespace bool) (ai
 	case "text":
 		var s string
 		if textRaw, ok := fieldSpan(fields, "text"); ok {
-			if fast, fok := fastJSONString(textRaw); fok {
+			if fast, fok := jsonshape.PlainJSONString(textRaw); fok {
 				s = fast
 			} else if err := jsoncodec.UnmarshalValidated(textRaw, &s); err != nil {
 				return aipapi.Part{}, fmt.Errorf("openailegacy: text block json: %w", err)

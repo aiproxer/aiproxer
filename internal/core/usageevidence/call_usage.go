@@ -108,8 +108,19 @@ type CallLegUsageRecord struct {
 	// remains unchanged and is still the only input to meter/charge semantics.
 	EconomicEvidenceVersion int                           `json:"economic_evidence_version,omitempty"`
 	EconomicDispositions    []EconomicEvidenceDisposition `json:"economic_dispositions,omitempty"`
-	OperatorRateRef         VersionRef
-	Workload                WorkloadIdentity
+	// LegUsage is the additive money-free disjoint usage carrier derived
+	// once at terminal record construction (Phase 2). Nil on records sealed
+	// before the carrier existed; those keep their historical fingerprint.
+	LegUsage *LegUsage `json:"leg_usage,omitempty"`
+	// CustomerChargeApplies is the additive, runtime-finalized charge flag
+	// (Phase 6, #3216): the runtime freezes its surfaced/committed
+	// classification at record construction into this explicit pointer so
+	// downstream charging never reinterprets Surfaced or Outcome. Nil on
+	// records sealed before the carrier existed; those keep their
+	// historical fingerprint and readers fall back to Surfaced.
+	CustomerChargeApplies *bool `json:"customer_charge_applies,omitempty"`
+	OperatorRateRef       VersionRef
+	Workload              WorkloadIdentity
 }
 
 func CallUsageKey(callID BillingCallID) (string, error) {
@@ -415,6 +426,13 @@ func (l CallLegUsageRecord) SemanticFingerprint() (string, error) {
 			}
 		}
 	}
+	writeLegUsage(&c, l.LegUsage)
+	if l.CustomerChargeApplies != nil {
+		// Additive: a nil carrier leaves the pre-image byte-for-byte
+		// identical so legacy records keep their stored fingerprints.
+		c.string("customer-charge-applies")
+		c.boolean(*l.CustomerChargeApplies)
+	}
 	if l.AttemptSeq > 0 {
 		c.u64(uint64(l.AttemptSeq))
 	}
@@ -613,6 +631,9 @@ func (l CallLegUsageRecord) validate() error {
 		return err
 	}
 	if err := validateEconomicEvidenceDispositions(l); err != nil {
+		return err
+	}
+	if err := validateLegUsage(l.LegUsage); err != nil {
 		return err
 	}
 	seenRefs := make(map[string]struct{}, len(l.ObservationRefs))

@@ -47,14 +47,6 @@ Symlinked account files inside the managed-OAuth storage directory are skipped d
 | `experimental_websocket` | Required opt-in for `transport: auto` or `transport: websocket` |
 | `websocket_fallback_cooldown_seconds` | Auto-mode cooldown after a pre-output WebSocket failure (default 300) |
 | `models` | Static model inventory (inline or file), same shape as other backends |
-| `managed_oauth_enabled` | Load OAuth accounts from JSON files in `managed_oauth_storage_path` |
-| `managed_oauth_storage_path` | Directory of `*.json` account files |
-| `managed_oauth_accounts` | Account ids to use; empty or `all` uses every valid file |
-| `managed_oauth_selection_strategy` | `first-available` (default), `round-robin`, or `session-affinity` |
-| `managed_oauth_session_affinity_ttl_seconds` | Evict session→account bindings after this many seconds (0 = no TTL) |
-| `managed_oauth_session_affinity_max_entries` | Max in-memory session affinity entries (0 = unlimited) |
-| `managed_oauth_allow_auth_json_fallback` | Fall back to `auth_json_path` / default auth.json when no usable managed accounts |
-| `rate_limit_fallback_seconds` | 429 cooldown when `Retry-After` is missing (default 60) |
 | `gpt55_downgrade_disabled` | Disable the free-plan `gpt-5.5` downgrade recovery |
 | `gpt55_downgrade_source_model` | Source model for downgrade detection (default `gpt-5.5`) |
 | `gpt55_downgrade_target_model` | Target model for free-plan downgrade (default `gpt-5.4`) |
@@ -63,6 +55,11 @@ Symlinked account files inside the managed-OAuth storage directory are skipped d
 | `early_session_verbosity_bump_turns` | Number of leading per-conversation turns bumped to `high` verbosity (default `5`) |
 | `mid_session_verbosity_bump_disabled` | Disable the periodic mid-session verbosity bump (default `false`; set `true` to opt out) |
 | `mid_session_verbosity_bump_frequency` | Force `high` on every Nth turn after the early window (default `10`; must be greater than `early_session_verbosity_bump_turns` when the mid-session bump is enabled) |
+
+The managed-OAuth account settings (`managed_oauth_*`) and `rate_limit_fallback_seconds`
+are internal to `codex.Config` in this tree, not connector YAML fields; the strict
+decoder rejects those keys. Internal callers that select `session-affinity` get
+finite defaults of a 1h affinity TTL and a 1024-entry cap when unset.
 
 Without `models`, the connector advertises the Codex model catalog owned by the
 external `connectors/codex` module (`connectors/codex/internal/catalog`). When

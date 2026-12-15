@@ -183,6 +183,11 @@ func (l CallLegUsageRecord) Clone() CallLegUsageRecord {
 	out.ObservationRefs = append([]metering.ObservationRef(nil), l.ObservationRefs...)
 	out.EvidenceConflicts = append([]EvidenceConflict(nil), l.EvidenceConflicts...)
 	out.EconomicDispositions = append([]EconomicEvidenceDisposition(nil), l.EconomicDispositions...)
+	out.LegUsage = l.LegUsage.clone()
+	if l.CustomerChargeApplies != nil {
+		charge := *l.CustomerChargeApplies
+		out.CustomerChargeApplies = &charge
+	}
 	return out
 }
 

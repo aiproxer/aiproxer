@@ -303,12 +303,13 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 		model = "gpt-4o-mini"
 	}
 	opts = defaultEncodeOptions(opts)
+	stream, lateFilter := opts.streamingLateReasoning(ctx, es)
 	return writeStreamSSECore(ctx, w, model, opts.CompletionID, opts.CreatedAt, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
 		sessionwire.WriteResponseCarriers(w, call)
-	}, opts.orderReasoning(es))
+	}, stream, lateFilter)
 }
 
-func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream) error {
+func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream, lateFilter *lateReasoningFilter) error {
 	// The encoder owns cleanup until PumpSSE takes over.
 	closeBeforePump := true
 	defer func() {
@@ -326,6 +327,11 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid s
 	if !ok {
 		return fmt.Errorf("openailegacy: ResponseWriter is not a Flusher")
 	}
+	// Already-buffered events coalesce into one flush per batch: every
+	// per-event Flush below goes through the batch, and the pump flushes
+	// once at each batch end (immediately when a single event is ready).
+	batch, batchCtx := frontendpipe.NewFlushBatch(ctx, fl)
+	fl = batch
 
 	var st streamChunkState
 	st.chunk.ID = cid
@@ -359,7 +365,10 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid s
 	sawTool := false
 
 	closeBeforePump = false
-	return frontendpipe.PumpSSEWithFailure(ctx, w, es, fmt.Errorf("openailegacy: stream ended without response_finished"), func(ev aipapi.Event) (bool, error) {
+	return frontendpipe.PumpSSEWithFailure(batchCtx, w, es, fmt.Errorf("openailegacy: stream ended without response_finished"), func(ev aipapi.Event) (bool, error) {
+		if lateFilter != nil && !lateFilter.keep(ctx, ev) {
+			return false, nil
+		}
 		switch ev.Kind {
 		case aipapi.EventResponseStarted, aipapi.EventMessageStarted:
 		case aipapi.EventUsageDelta:

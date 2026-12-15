@@ -37,16 +37,15 @@ type Config struct {
 	// YAML are rejected in ParseConfigYAML. The account identity is
 	// nonsecret operator configuration; the token arrives via Configure
 	// secrets only.
-	AccountID                                string                     `yaml:"account_id"`
-	Models                                   []string                   `yaml:"models"`
-	Executable                               string                     `yaml:"executable"`
-	Model                                    string                     `yaml:"model"`
-	ExtraArgs                                []string                   `yaml:"extra_args"`
-	DefaultWorkspace                         string                     `yaml:"default_workspace"`
-	ConfigOverrides                          []string                   `yaml:"config_overrides"`
-	DefaultVerbosity                         string                     `yaml:"default_verbosity"`
-	IdleTimeoutS                             float64                    `yaml:"idle_timeout_seconds"`
-	StaleKillDelayS                          float64                    `yaml:"stale_kill_delay_seconds"`
+	AccountID                                string   `yaml:"account_id"`
+	Models                                   []string `yaml:"models"`
+	Executable                               string   `yaml:"executable"`
+	Model                                    string   `yaml:"model"`
+	ExtraArgs                                []string `yaml:"extra_args"`
+	DefaultWorkspace                         string   `yaml:"default_workspace"`
+	ConfigOverrides                          []string `yaml:"config_overrides"`
+	DefaultVerbosity                         string   `yaml:"default_verbosity"`
+	acp.PoolSettings                         `yaml:",inline"`
 	CatalogEnabled                           *bool                      `yaml:"catalog_enabled"`
 	CatalogFallbackPath                      string                     `yaml:"catalog_fallback_path"`
 	CatalogCodexBinary                       string                     `yaml:"catalog_codex_binary_path"`
@@ -264,20 +263,12 @@ func (c Config) toAppServer(cat *catalog.Catalog, src catalog.Source, cache *acp
 		DefaultVerbosity:   verbosity,
 		ExeCache:           cache,
 	}
-	// The pool timers go through the same converting boundary as the HTTP
-	// transport: the runtime pool reads a non-positive timer as disabled, so an
-	// unrepresentable operator bound must fail the configuration rather than
-	// silently become no bound at all.
-	idleTimeout, err := acp.TimerDuration("idle_timeout_seconds", c.IdleTimeoutS)
-	if err != nil {
+	// The shared pool settings go through the same converting boundary as
+	// the HTTP transport: an unrepresentable operator bound must fail the
+	// configuration rather than silently become no bound at all.
+	if err := c.Resolve(&cfg.ConnectorConfig); err != nil {
 		return appserver.Config{}, fmt.Errorf("codex connector: %w", err)
 	}
-	staleKillDelay, err := acp.TimerDuration("stale_kill_delay_seconds", c.StaleKillDelayS)
-	if err != nil {
-		return appserver.Config{}, fmt.Errorf("codex connector: %w", err)
-	}
-	cfg.IdleTimeout = idleTimeout
-	cfg.StaleKillDelay = staleKillDelay
 	return cfg, nil
 }
 

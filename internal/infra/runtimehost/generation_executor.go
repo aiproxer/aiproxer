@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -30,20 +30,11 @@ type ExecutorProvider interface {
 // via the active generation executor's shared lifecycle (req 16.13).
 type GenerationExecutor struct {
 	manager *Manager
-	clock   func() time.Time
 }
 
 // NewGenerationExecutor returns a stable delegating ExecutorView backed by m.
 func NewGenerationExecutor(m *Manager) *GenerationExecutor {
 	return &GenerationExecutor{manager: m}
-}
-
-// SetWallClock installs an optional wall-clock callback for response metadata.
-func (e *GenerationExecutor) SetWallClock(clock func() time.Time) {
-	if e == nil {
-		return
-	}
-	e.clock = clock
 }
 
 var _ aipsdk.ExecutorView = (*GenerationExecutor)(nil)
@@ -93,7 +84,9 @@ func (e *GenerationExecutor) execute(run func(aipsdk.ExecutorView) (aipapi.Event
 		_ = stream.Close()
 		return nil, fmt.Errorf("%w: pin transfer failed", ErrNoActiveExecutor)
 	}
-	return &pinnedEventStream{inner: stream, pin: pin}, nil
+	pinned := &pinnedEventStream{inner: stream}
+	pinned.pin.Store(pin)
+	return pinned, nil
 }
 
 // CancelALeg acquires the current generation and delegates cancellation so the
@@ -105,19 +98,15 @@ func (e *GenerationExecutor) CancelALeg(ctx context.Context, req aipapi.ALegCanc
 	return err
 }
 
-// WallClock returns the optional wall-clock callback.
+// WallClock returns nil: the generation facade installs no wall clock.
 func (e *GenerationExecutor) WallClock() func() time.Time {
-	if e == nil {
-		return nil
-	}
-	return e.clock
+	return nil
 }
 
 // pinnedEventStream retains a generation pin until Recv hits EOF/error or Close.
 type pinnedEventStream struct {
 	inner aipapi.EventStream
-	pin   *Pin
-	once  sync.Once
+	pin   atomic.Pointer[Pin]
 }
 
 func (s *pinnedEventStream) Recv(ctx context.Context) (aipapi.Event, error) {
@@ -132,6 +121,16 @@ func (s *pinnedEventStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	return ev, err
 }
 
+// EventReady forwards the readiness peek without releasing the pin (a peek
+// delivers nothing); hiding it here would disable executor coalescing in production.
+func (s *pinnedEventStream) EventReady(ctx context.Context) bool {
+	if s == nil || s.inner == nil || ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	peeker, ok := s.inner.(interface{ EventReady(context.Context) bool })
+	return ok && peeker.EventReady(ctx)
+}
+
 func (s *pinnedEventStream) Close() error {
 	defer s.release()
 	if s != nil && s.inner != nil {
@@ -144,10 +143,10 @@ func (s *pinnedEventStream) release() {
 	if s == nil {
 		return
 	}
-	s.once.Do(func() {
-		if s.pin != nil {
-			s.pin.Release()
-			s.pin = nil
-		}
-	})
+	// Detach atomically so a retained completed stream cannot keep its
+	// generation reachable; Pin.Release is itself CAS-idempotent, so
+	// concurrent Recv/Close releases stay safe without a once guard.
+	if pin := s.pin.Swap(nil); pin != nil {
+		pin.Release()
+	}
 }

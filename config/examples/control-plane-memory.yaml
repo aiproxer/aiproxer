@@ -29,6 +29,7 @@ control_plane:
   store: memory
   recording_policy: best_effort
   redaction_default: standard
+  # max_retained_events: 10000  # memory store cap; 0 selects the default
 
 plugins:
   frontends:

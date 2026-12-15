@@ -562,6 +562,17 @@ func (a *attemptSession) takeDeferredTerminalWork() (deferredTerminalWork, bool)
 
 // isWithholding reports whether this attempt accepted a steer outcome. It is a
 // read-only query for the correction rails and the receive loop.
+// hasDeferredTerminalWork reports whether a terminal transition is still
+// pending its post-drain handling, without consuming it.
+func (a *attemptSession) hasDeferredTerminalWork() bool {
+	if a == nil {
+		return false
+	}
+	a.withholdMu.Lock()
+	defer a.withholdMu.Unlock()
+	return a.hasDeferredError
+}
+
 func (a *attemptSession) isWithholding() bool {
 	return a != nil && a.withholding.Load()
 }

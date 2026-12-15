@@ -20,6 +20,14 @@ import (
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 )
 
+// defaultMaxRetainedEvents bounds the retained window of the memory store.
+// 10_000 matches the sibling bounded in-memory defaults: continuation
+// DefaultStorageLimits.MaxRecords, controlplane
+// DefaultMeteringDrainMaxFacts, and the metering journalstore cap. Without
+// it the append-only memory store retained one row (and one bySource entry)
+// per recorded event for the life of the process.
+const defaultMaxRetainedEvents = 10_000
+
 // MemoryConfig configures an in-memory control-plane event store.
 type MemoryConfig struct {
 	// StoreID is the stable store identifier embedded in assigned EventIDs.
@@ -34,6 +42,20 @@ type MemoryConfig struct {
 	// Page.Unsupported rather than silently widening the query (requirement
 	// 2.5, 8.6, 9.4). Empty means all documented filters are supported.
 	UnsupportedFilters []string
+	// MaxRetainedEvents caps the events retained in memory; the oldest
+	// events are evicted past the cap. Zero or negative selects
+	// defaultMaxRetainedEvents. Evicted events leave every query view and
+	// the source-key index, so a replay of an evicted SourceEventKey is
+	// stored as a new event. ApplyRetention marking is unaffected:
+	// expired/redacted events inside the retained window remain queryable
+	// with their lifecycle state. Deployments that must keep full history
+	// use the durable (sqlite/postgres) store.
+	MaxRetainedEvents int
+	// OnEvict, when non-nil, is called synchronously after an append that
+	// evicted events, without the store lock held, with the number of events
+	// the compaction dropped. It must be cheap and non-blocking; it may call
+	// back into the store.
+	OnEvict func(evicted int)
 }
 
 // MemoryStore is the in-memory control-plane event store. It is safe for
@@ -49,13 +71,17 @@ type MemoryStore struct {
 	unsupportedFields map[string]struct{}
 
 	seq      int64
-	bySource map[string]int64
+	bySource map[string]sourceKeyRef
 	events   []storedEvent
+}
+
+type sourceKeyRef struct {
+	seq        int64
+	recordedAt time.Time
 }
 
 type storedEvent struct {
 	event   cp.Event
-	seq     int64
 	expired bool
 }
 
@@ -76,6 +102,11 @@ func NewMemoryStore(cfg MemoryConfig) (*MemoryStore, error) {
 	if maxPageSize < def {
 		return nil, fmt.Errorf("ledgerstore: max page size %d < default %d", maxPageSize, def)
 	}
+	maxRetainedEvents := cfg.MaxRetainedEvents
+	if maxRetainedEvents <= 0 {
+		maxRetainedEvents = defaultMaxRetainedEvents
+	}
+	cfg.MaxRetainedEvents = maxRetainedEvents
 	unsup := make(map[string]struct{}, len(cfg.UnsupportedFilters))
 	for _, f := range cfg.UnsupportedFilters {
 		unsup[f] = struct{}{}
@@ -85,7 +116,7 @@ func NewMemoryStore(cfg MemoryConfig) (*MemoryStore, error) {
 		defaultPageSize:   def,
 		maxPageSize:       maxPageSize,
 		unsupportedFields: unsup,
-		bySource:          make(map[string]int64),
+		bySource:          make(map[string]sourceKeyRef),
 	}, nil
 }
 
@@ -103,48 +134,72 @@ func (s *MemoryStore) Append(ctx context.Context, ev cp.Event) (cp.RecordResult,
 		return cp.RecordResult{}, fmt.Errorf("%w: %v", controlplane.ErrUnsafeEvidence, err)
 	}
 
+	res, evicted := s.appendLocked(ev)
+	if evicted > 0 && s.cfg.OnEvict != nil {
+		s.cfg.OnEvict(evicted)
+	}
+	return res, nil
+}
+
+// appendLocked records one validated event under the write lock and returns
+// the record result plus the number of events compaction evicted (0 when
+// none). The caller notifies OnEvict after this returns so the hook runs
+// without the lock held.
+func (s *MemoryStore) appendLocked(ev cp.Event) (cp.RecordResult, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if ev.SourceEventKey != "" {
-		if existingSeq, ok := s.bySource[ev.SourceEventKey]; ok {
-			existing := s.lookupBySeqLocked(existingSeq)
+		if existing, ok := s.bySource[ev.SourceEventKey]; ok {
 			return cp.RecordResult{
-				ID:         cp.EventID{StoreID: s.cfg.StoreID, Sequence: existingSeq},
+				ID:         cp.EventID{StoreID: s.cfg.StoreID, Sequence: existing.seq},
 				Dedupe:     cp.DedupeDuplicate,
-				RecordedAt: existing.recordedAt(),
-			}, nil
+				RecordedAt: existing.recordedAt,
+			}, 0
 		}
 	}
 
 	s.seq++
 	seq := s.seq
 	ev.ID = cp.EventID{StoreID: s.cfg.StoreID, Sequence: seq}
-	if ev.RecordedAt.IsZero() {
-		ev.RecordedAt = ev.OccurredAt
-	}
-	if ev.RecordedAt.Before(ev.OccurredAt) {
-		ev.RecordedAt = ev.OccurredAt
-	}
-	s.events = append(s.events, storedEvent{event: ev, seq: seq})
+	s.events = append(s.events, storedEvent{event: ev})
 	if ev.SourceEventKey != "" {
-		s.bySource[ev.SourceEventKey] = seq
+		s.bySource[ev.SourceEventKey] = sourceKeyRef{seq: seq, recordedAt: ev.RecordedAt}
+	}
+	evicted := 0
+	if len(s.events) > s.cfg.MaxRetainedEvents {
+		evicted = s.evictOldestLocked()
 	}
 	return cp.RecordResult{
 		ID:         ev.ID,
 		Dedupe:     cp.DedupeInserted,
 		RecordedAt: ev.RecordedAt,
-	}, nil
+	}, evicted
 }
 
-func (s *MemoryStore) lookupBySeqLocked(seq int64) storedEvent {
-	// Sequence numbers are contiguous and 1-based (s.seq only increments and
-	// s.events is append-only; retention marks in place), so the event with seq
-	// lives at index seq-1. Fall back to zero for an out-of-range lookup.
-	if seq <= 0 || seq > int64(len(s.events)) {
-		return storedEvent{}
+// evictOldestLocked drops the oldest events down to half the retention cap
+// and rebuilds the source-key index from the retained window. Evicting half
+// the cap at a time makes the O(cap) rebuild O(1) amortized per append. It
+// returns the number of dropped events. Caller holds s.mu.
+func (s *MemoryStore) evictOldestLocked() int {
+	keep := s.cfg.MaxRetainedEvents / 2
+	if keep < 1 {
+		keep = 1
 	}
-	return s.events[seq-1]
+	evict := len(s.events) - keep
+	copy(s.events, s.events[evict:])
+	clear(s.events[keep:len(s.events)])
+	s.events = s.events[:keep]
+	clear(s.bySource)
+	for _, retained := range s.events {
+		if key := retained.event.SourceEventKey; key != "" {
+			s.bySource[key] = sourceKeyRef{
+				seq:        retained.event.ID.Sequence,
+				recordedAt: retained.event.RecordedAt,
+			}
+		}
+	}
+	return evict
 }
 
 // ---- queries ----
@@ -174,7 +229,7 @@ func (s *MemoryStore) Events(ctx context.Context, q cp.EventQuery) (cp.Page[cp.E
 		if !commonFiltersMatch(q.Common, ev, s.unsupportedFields) {
 			continue
 		}
-		matched = append(matched, sequenced[cp.Event]{row: applyQueryVisibility(ev, visibility), seq: se.seq})
+		matched = append(matched, sequenced[cp.Event]{row: applyQueryVisibility(ev, visibility), seq: ev.ID.Sequence})
 	}
 	s.mu.RUnlock()
 	sortSeq(matched)
@@ -226,7 +281,7 @@ func (s *MemoryStore) Attempts(ctx context.Context, q cp.AttemptQuery) (cp.Page[
 		if q.Surfaced != "" && !isUnsupportedField(s.unsupportedFields, fields.AttemptSurfaced) && string(ev.Attempt().Surfaced) != q.Surfaced {
 			continue
 		}
-		rows = append(rows, sequenced[cp.AttemptRow]{row: attemptRowFromEvent(ev), seq: se.seq})
+		rows = append(rows, sequenced[cp.AttemptRow]{row: attemptRowFromEvent(ev), seq: ev.ID.Sequence})
 	}
 	s.mu.RUnlock()
 	sortSeq(rows)
@@ -260,7 +315,7 @@ func (s *MemoryStore) Usage(ctx context.Context, q cp.UsageQuery) (cp.Page[cp.Us
 		if !usageDetailMatchesQuery(ev.Usage(), q, s.unsupportedFields) {
 			continue
 		}
-		rows = append(rows, sequenced[cp.UsageRow]{row: usageRowFromEvent(ev), seq: se.seq})
+		rows = append(rows, sequenced[cp.UsageRow]{row: usageRowFromEvent(ev), seq: ev.ID.Sequence})
 	}
 	s.mu.RUnlock()
 	sortSeq(rows)
@@ -290,16 +345,17 @@ func (s *MemoryStore) UsageAggregate(ctx context.Context, q cp.UsageAggregateQue
 			continue
 		}
 		key, a := aggregateRow(q.GroupBy, ev)
+		seq := ev.ID.Sequence
 		if existing, ok := aggMap[key]; ok {
 			mergeAggregate(existing, ev.Usage())
-			if se.seq > seqFor[key] {
-				seqFor[key] = se.seq
+			if seq > seqFor[key] {
+				seqFor[key] = seq
 			}
 			continue
 		}
 		aggMap[key] = a
 		order = append(order, key)
-		seqFor[key] = se.seq
+		seqFor[key] = seq
 	}
 	s.mu.RUnlock()
 
@@ -339,7 +395,7 @@ func (s *MemoryStore) PolicyAudit(ctx context.Context, q cp.EvidenceQuery) (cp.P
 		if !commonFiltersMatch(q.Common, ev, s.unsupportedFields) {
 			continue
 		}
-		rows = append(rows, sequenced[cp.PolicyAuditRow]{row: policyAuditRowFromEvent(ev), seq: se.seq})
+		rows = append(rows, sequenced[cp.PolicyAuditRow]{row: policyAuditRowFromEvent(ev), seq: ev.ID.Sequence})
 	}
 	s.mu.RUnlock()
 	sortSeq(rows)
@@ -413,13 +469,6 @@ func (s *MemoryStore) CheckReadiness(ctx context.Context) error {
 var _ controlplane.Store = (*MemoryStore)(nil)
 
 // ---- helpers ----
-
-func (e storedEvent) recordedAt() time.Time {
-	if !e.event.RecordedAt.IsZero() {
-		return e.event.RecordedAt
-	}
-	return e.event.OccurredAt
-}
 
 func clearDetail(ev *cp.Event) {
 	ev.Detail = nil

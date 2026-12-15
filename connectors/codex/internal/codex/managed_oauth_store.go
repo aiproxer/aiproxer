@@ -3,6 +3,7 @@ package codex
 import (
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 	"time"
 )
@@ -88,11 +89,14 @@ func (s *accountStore) evictExpiredAffinityLocked(now time.Time) {
 	if s.affinityTTL <= 0 {
 		return
 	}
-	for session, entry := range s.affinity {
-		if !s.affinityFresh(entry, now) {
-			delete(s.affinity, session)
-			s.removeAffinityOrderLocked(session)
+	// Entries keep bind order while live, so expired entries are a prefix.
+	for len(s.affinityOrder) > 0 {
+		oldest := s.affinityOrder[0]
+		entry, ok := s.affinity[oldest]
+		if ok && s.affinityFresh(entry, now) {
+			break
 		}
+		s.popOldestAffinityLocked()
 	}
 }
 
@@ -109,16 +113,21 @@ func (s *accountStore) enforceAffinityMaxLocked() {
 		return
 	}
 	for len(s.affinity) >= s.affinityMax && len(s.affinityOrder) > 0 {
-		oldest := s.affinityOrder[0]
-		s.affinityOrder = s.affinityOrder[1:]
-		delete(s.affinity, oldest)
+		s.popOldestAffinityLocked()
 	}
+}
+
+func (s *accountStore) popOldestAffinityLocked() {
+	oldest := s.affinityOrder[0]
+	clear(s.affinityOrder[:1])
+	s.affinityOrder = s.affinityOrder[1:]
+	delete(s.affinity, oldest)
 }
 
 func (s *accountStore) removeAffinityOrderLocked(session string) {
 	for i, key := range s.affinityOrder {
 		if key == session {
-			s.affinityOrder = append(s.affinityOrder[:i], s.affinityOrder[i+1:]...)
+			s.affinityOrder = slices.Delete(s.affinityOrder, i, i+1)
 			return
 		}
 	}

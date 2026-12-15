@@ -919,6 +919,7 @@ func (p *RuntimePool) enforceBound(keep RuntimeKey, need int) {
 		// until those turns finish.
 		return
 	}
+	p.log.Debug("acp: idle runtime evicted for capacity", "key", victim.key, "max_runtimes", max)
 	p.retireAsync(victim.key, victim.rt, victim.detached, victim.done, true)
 }
 

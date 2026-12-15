@@ -73,7 +73,12 @@ func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.Ev
 		return pumpSSEDirect(ctx, w, fl, wheel, owned, eofWithoutDone, handle, &delivered{completed: &completed, terminalStatus: &terminalStatus, terminalSuccess: &terminalSuccess})
 	}
 	es = owned
-
+	// Legacy path: no flush batching. The keepalive reader goroutine wraps
+	// es upstream of this loop and cannot report buffered readiness
+	// safely (its Recv may already hold the next event in flight), so
+	// StreamEventReady is always false here and a batch loop would be dead
+	// code. The dialect's FlushBatch, when attached, never enters a batch
+	// on this path, so its Flush passes straight through per event.
 	for {
 		var ev aipapi.Event
 		ev, err = es.Recv(ctx)
@@ -127,6 +132,18 @@ func (s *onceCloseStream) Close() error {
 	return s.err
 }
 
+// EventReady forwards the readiness peek to the wrapped stream without
+// touching the once-close state: a peek consumes nothing. Forwarding is
+// a direct assertion like every other wrapper; the pump's top-level
+// StreamEventReady call owns the single panic-recovery boundary.
+func (s *onceCloseStream) EventReady(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	peeker, ok := s.EventStream.(eventReadyStream)
+	return ok && peeker.EventReady(ctx)
+}
+
 // pumpSSEDirect is the goroutine-free pump used when a timer wheel is
 // attached to ctx. This goroutine blocks in Recv; cancellation reaches a
 // ctx-ignoring inner Recv through the single AfterFunc close (Close is the
@@ -134,12 +151,13 @@ func (s *onceCloseStream) Close() error {
 // whatever the aborted read returns. A failed keepalive write closes the
 // owned stream the same way, so a dead peer terminates the pump instead of
 // retrying every tick while Recv stays blocked. Activity is stamped (Touch)
-// under writeMu only after a write completes — after handle or the
-// inner-warning comment — so a slow handle cannot be followed by an
-// immediate keepalive and none can slip between a terminal handle and
-// Release. The wheel slot is released before return and Release waits out
-// any in-flight keepalive write, so nothing writes after the terminal event
-// or after deferred stream Close.
+// under writeMu only after downstream bytes actually reach the flusher —
+// after handle on the batchless path, after the inner-warning comment, or
+// after endBatch's underlying flush — so a slow handle or slow batch flush
+// cannot be followed by an immediate keepalive and none can slip between a
+// terminal handle and Release. The wheel slot is released before return and
+// Release waits out any in-flight keepalive write, so nothing writes after
+// the terminal event or after deferred stream Close.
 func pumpSSEDirect(ctx context.Context, w http.ResponseWriter, fl http.Flusher, wheel *stream.TimerWheel, owned aipapi.EventStream, eofWithoutDone error, handle func(aipapi.Event) (done bool, err error), out *delivered) error {
 	if ctx == nil {
 		return aipapi.ErrNilContext
@@ -171,47 +189,103 @@ func pumpSSEDirect(ctx context.Context, w http.ResponseWriter, fl http.Flusher, 
 	stopAbort := context.AfterFunc(ctx, func() { _ = owned.Close() })
 	defer stopAbort()
 
+	batch := FlushBatchFromContext(ctx)
+	// recvErr maps a batch Recv failure exactly as the blocking-first-event
+	// path does: caller cancellation wins, then the EOF-shaped endings.
+	recvErr := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, io.EOF) {
+			if eofWithoutDone != nil {
+				return eofWithoutDone
+			}
+			return fmt.Errorf("stream: ended without terminal event")
+		}
+		return err
+	}
+	endBatch := func() {
+		if batch == nil {
+			return
+		}
+		writeMu.Lock()
+		if batch.endBatch() {
+			slot.Touch()
+		}
+		writeMu.Unlock()
+	}
+
 	for {
 		ev, err := pumpRecv(ctx, owned)
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if errors.Is(err, io.EOF) {
-				if eofWithoutDone != nil {
-					return eofWithoutDone
-				}
-				return fmt.Errorf("stream: ended without terminal event")
-			}
-			return err
+			return recvErr(err)
 		}
-		if ev.Kind == aipapi.EventWarning && ev.WarningCode == stream.KeepaliveEventCode {
+		batch.beginBatch()
+		var batchErr error
+		stop := false
+		for count := 1; ; {
+			if ev.Kind == aipapi.EventWarning && ev.WarningCode == stream.KeepaliveEventCode {
+				writeMu.Lock()
+				_, werr := io.WriteString(w, ": keepalive\n\n")
+				if werr == nil {
+					if batch != nil {
+						batch.Flush()
+					} else {
+						fl.Flush()
+						slot.Touch()
+					}
+				}
+				writeMu.Unlock()
+				if werr != nil {
+					batchErr = werr
+				}
+				break
+			}
+			if ev.Kind == aipapi.EventError {
+				batchErr = aipapi.NewStreamError(ev.ErrorCode, ev.ErrorMessage)
+				break
+			}
 			writeMu.Lock()
-			_, werr := io.WriteString(w, ": keepalive\n\n")
-			if werr == nil {
-				fl.Flush()
+			if batch != nil {
+				batch.beginEvent()
+			}
+			done, herr := handle(ev)
+			// Activity is downstream output, not handler success: a handle
+			// call that emitted nothing (e.g. an encoder-dropped late
+			// reasoning delta) must not reset the keepalive deadline, or
+			// a sustained zero-output phase starves keepalives entirely.
+			// With a batch attached, only an event that requested a flush
+			// counts here (endBatch additionally stamps after the underlying
+			// flush completes); without one, handle success keeps the
+			// pre-existing meaning for dialects that never filter.
+			if herr == nil && (batch == nil || batch.eventWrote()) {
 				slot.Touch()
 			}
+			*out.completed = done && herr == nil
+			*out.terminalSuccess = *out.completed && ev.Kind == aipapi.EventResponseFinished
+			*out.terminalStatus = ev.ResponseStatus
 			writeMu.Unlock()
-			if werr != nil {
-				return werr
+			if done || herr != nil {
+				batchErr = herr
+				stop = true
+				break
 			}
-			continue
+			if batch == nil || count >= maxFlushBatchEvents || !StreamEventReady(ctx, owned) {
+				break
+			}
+			count++
+			ev, err = pumpRecv(ctx, owned)
+			if err != nil {
+				batchErr = recvErr(err)
+				break
+			}
 		}
-		if ev.Kind == aipapi.EventError {
-			return aipapi.NewStreamError(ev.ErrorCode, ev.ErrorMessage)
+		endBatch()
+		if batchErr != nil {
+			return batchErr
 		}
-		writeMu.Lock()
-		done, herr := handle(ev)
-		if herr == nil {
-			slot.Touch()
-		}
-		*out.completed = done && herr == nil
-		*out.terminalSuccess = *out.completed && ev.Kind == aipapi.EventResponseFinished
-		*out.terminalStatus = ev.ResponseStatus
-		writeMu.Unlock()
-		if done || herr != nil {
-			return herr
+		if stop {
+			return nil
 		}
 	}
 }

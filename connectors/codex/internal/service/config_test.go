@@ -326,7 +326,7 @@ func TestServiceConfig_RejectsUnrepresentableTimers(t *testing.T) {
 	t.Parallel()
 
 	httpKnobs := []string{"websocket_fallback_cooldown_seconds"}
-	appServerKnobs := []string{"idle_timeout_seconds", "stale_kill_delay_seconds"}
+	appServerKnobs := []string{"idle_timeout_seconds", "stale_kill_delay_seconds", "claim_wait_seconds"}
 	for _, value := range []string{"1e10", "1e-10", ".inf", "-.inf", ".nan"} {
 		for _, knob := range httpKnobs {
 			cfg, err := ParseConfigYAML(FactoryKindHTTP, []byte(knob+": "+value+"\n"))
@@ -354,7 +354,7 @@ func TestServiceConfig_RejectsUnrepresentableTimers(t *testing.T) {
 func TestServiceConfig_KeepsRepresentableTimers(t *testing.T) {
 	t.Parallel()
 
-	cfg, err := ParseConfigYAML(FactoryKindAppServer, []byte("idle_timeout_seconds: 1.5\nstale_kill_delay_seconds: 0.2\n"))
+	cfg, err := ParseConfigYAML(FactoryKindAppServer, []byte("idle_timeout_seconds: 1.5\nstale_kill_delay_seconds: 0.2\nmax_runtimes: 7\nclaim_wait_seconds: 2.5\n"))
 	if err != nil {
 		t.Fatalf("representable app-server timers rejected: %v", err)
 	}
@@ -364,6 +364,9 @@ func TestServiceConfig_KeepsRepresentableTimers(t *testing.T) {
 	}
 	if converted.IdleTimeout != 1500*time.Millisecond || converted.StaleKillDelay != 200*time.Millisecond {
 		t.Fatalf("timers = %v/%v, want 1.5s/0.2s", converted.IdleTimeout, converted.StaleKillDelay)
+	}
+	if converted.MaxRuntimes != 7 || converted.ClaimWait != 2500*time.Millisecond {
+		t.Fatalf("pool bounds = %d/%v, want 7/2.5s", converted.MaxRuntimes, converted.ClaimWait)
 	}
 
 	httpCfg, err := ParseConfigYAML(FactoryKindHTTP, []byte("websocket_fallback_cooldown_seconds: 45.5\n"))

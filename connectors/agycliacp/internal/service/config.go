@@ -16,14 +16,13 @@ type Config struct {
 	Model               string   `yaml:"model"`
 	ExtraArgs           []string `yaml:"extra_args"`
 	DefaultWorkspace    string   `yaml:"default_workspace"`
-	IdleTimeoutS        float64  `yaml:"idle_timeout_seconds"`
-	StaleKillDelayS     float64  `yaml:"stale_kill_delay_seconds"`
-	WrapperExecutable   string   `yaml:"wrapper_executable"`
-	WrapperAutoDownload *bool    `yaml:"wrapper_auto_download"`
-	WrapperCacheDir     string   `yaml:"wrapper_cache_dir"`
-	AGYBinary           string   `yaml:"agy_binary"`
-	SkipPermissions     *bool    `yaml:"skip_permissions"`
-	TimeoutSeconds      int      `yaml:"timeout_seconds"`
+	acp.PoolSettings    `yaml:",inline"`
+	WrapperExecutable   string `yaml:"wrapper_executable"`
+	WrapperAutoDownload *bool  `yaml:"wrapper_auto_download"`
+	WrapperCacheDir     string `yaml:"wrapper_cache_dir"`
+	AGYBinary           string `yaml:"agy_binary"`
+	SkipPermissions     *bool  `yaml:"skip_permissions"`
+	TimeoutSeconds      int    `yaml:"timeout_seconds"`
 }
 
 func ParseConfigYAML(raw []byte) (Config, error) {
@@ -37,19 +36,10 @@ func ParseConfigYAML(raw []byte) (Config, error) {
 }
 
 // toProduct resolves the operator configuration into the product configuration.
-// The pool timers are converted through acp.TimerDuration, which rejects a
-// value whose duration does not fit: the runtime pool reads a non-positive
-// timer as disabled, so an unrepresentable bound must fail the configuration
-// instead of silently disabling it.
+// The shared pool settings are converted through acp.PoolSettings.Resolve,
+// which rejects a value a time.Duration cannot carry rather than silently
+// turning it into no bound at all.
 func (c Config) toProduct() (product.Config, error) {
-	idleTimeout, err := acp.TimerDuration("idle_timeout_seconds", c.IdleTimeoutS)
-	if err != nil {
-		return product.Config{}, fmt.Errorf("agycliacp: %w", err)
-	}
-	staleKillDelay, err := acp.TimerDuration("stale_kill_delay_seconds", c.StaleKillDelayS)
-	if err != nil {
-		return product.Config{}, fmt.Errorf("agycliacp: %w", err)
-	}
 	pc := product.Config{
 		ConnectorConfig: acp.ConnectorConfig{
 			Executable: strings.TrimSpace(c.Executable), Model: strings.TrimSpace(c.Model),
@@ -62,8 +52,9 @@ func (c Config) toProduct() (product.Config, error) {
 		TimeoutSeconds:      c.TimeoutSeconds,
 		SkipPermissions:     true,
 	}
-	pc.IdleTimeout = idleTimeout
-	pc.StaleKillDelay = staleKillDelay
+	if err := c.Resolve(&pc.ConnectorConfig); err != nil {
+		return product.Config{}, fmt.Errorf("agycliacp: %w", err)
+	}
 	if pc.TimeoutSeconds <= 0 {
 		pc.TimeoutSeconds = product.DefaultTimeoutSeconds
 	}

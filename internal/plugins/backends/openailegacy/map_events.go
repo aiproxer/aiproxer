@@ -213,6 +213,48 @@ func (s *chatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	}
 }
 
+// EventReady reports whether the following Recv provably returns a
+// canonical event without reading the body again. It consumes nothing and
+// never reads. A pending front guarantees delivery directly. A buffered wire
+// frame alone does not: the custom-tool projection may hold its events, and
+// empty-delta or finish-only frames yield zero events, either of which would
+// send Recv back to a blocking body read. The frame path therefore accepts
+// only frames that guarantee an event: the first chunk (handleChunk always
+// emits ResponseStarted or surfaces its parse error), or a plain non-empty
+// text delta. A [DONE] frame is deliberately refused: consuming it calls
+// finish and closes the response body synchronously before the terminal
+// event returns, and an arbitrary Close may block while already-written batch
+// bytes wait for the next flush. Everything else reports false and the pump
+// keeps per-event flushing.
+func (s *chatStream) EventReady(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.terminalEmitted {
+		return false
+	}
+	if s.pending.Len() > 0 {
+		return true
+	}
+	if s.source == nil || len(s.customTools.names) > 0 {
+		return false
+	}
+	data, ok := s.source.bufferedFrameData()
+	if !ok {
+		return false
+	}
+	if bytes.HasPrefix(data, []byte("[DONE]")) {
+		return false
+	}
+	if !s.sawResp {
+		return true
+	}
+	text, scanned := scanPlainChatDelta(data)
+	return scanned && text != ""
+}
+
 func (s *chatStream) handleChunk(ch leanChatChunk) error {
 	// Decode the deferred usage value before mutating any stream state so a
 	// malformed "usage" fails the chunk atomically, like an SDK decode
@@ -470,9 +512,21 @@ type leanChatToolCall struct {
 // partial events at EOF are dropped, terminal errors stay sticky, and the
 // body closes on termination. Decoding targets leanChatChunk via jsoncodec
 // (which falls back to stdlib errors) instead of the SDK chunk type.
+// maxLeanLineBytes bounds one SSE line, matching the scanner buffer cap
+// this source used before it read lines through a buffered reader.
+const maxLeanLineBytes = bufio.MaxScanTokenSize << 9
+
+// leanReaderSize is the buffered-reader window the readiness peek can
+// inspect without reading. It must hold several typical chat SSE frames
+// so a burst already delivered by the transport peeks as one batch;
+// the bufio default (4 KiB) would cap coalescing at a handful of frames.
+const leanReaderSize = 32 << 10
+
 type leanSSESource struct {
 	rc        io.ReadCloser
-	scn       *bufio.Scanner
+	br        *bufio.Reader
+	line      []byte
+	eofSeen   bool
 	err       error
 	done      bool
 	closeOnce sync.Once
@@ -482,10 +536,113 @@ type leanSSESource struct {
 func newLeanSSESource(body io.ReadCloser, initErr error) *leanSSESource {
 	s := &leanSSESource{rc: body, err: initErr}
 	if body != nil {
-		s.scn = bufio.NewScanner(body)
-		s.scn.Buffer(nil, bufio.MaxScanTokenSize<<9)
+		s.br = bufio.NewReaderSize(body, leanReaderSize)
 	}
 	return s
+}
+
+// trimLeanLineEnd mirrors bufio.ScanLines: one trailing newline (already
+// split away in the buffered path) and one trailing carriage return.
+func trimLeanLineEnd(line []byte) []byte {
+	line = bytes.TrimSuffix(line, []byte("\n"))
+	return bytes.TrimSuffix(line, []byte("\r"))
+}
+
+// readLine returns the next line without its terminator, mirroring
+// bufio.Scanner token semantics: a final unterminated line is returned
+// once, lines over maxLeanLineBytes fail with bufio.ErrTooLong, and other
+// read errors surface verbatim. The returned slice is valid until the next
+// readLine call; callers consume it immediately.
+func (s *leanSSESource) readLine() ([]byte, bool, error) {
+	if s.eofSeen {
+		return nil, false, nil
+	}
+	for {
+		frag, err := s.br.ReadSlice('\n')
+		if err == nil && len(s.line) == 0 {
+			return trimLeanLineEnd(frag), true, nil
+		}
+		s.line = append(s.line, frag...)
+		switch err {
+		case nil:
+			if len(s.line) > maxLeanLineBytes {
+				return nil, false, bufio.ErrTooLong
+			}
+			line := trimLeanLineEnd(s.line)
+			s.line = s.line[:0]
+			return line, true, nil
+		case bufio.ErrBufferFull:
+			if len(s.line) >= maxLeanLineBytes {
+				return nil, false, bufio.ErrTooLong
+			}
+			continue
+		case io.EOF:
+			s.eofSeen = true
+			if len(s.line) == 0 {
+				return nil, false, nil
+			}
+			if len(s.line) > maxLeanLineBytes {
+				return nil, false, bufio.ErrTooLong
+			}
+			line := trimLeanLineEnd(s.line)
+			s.line = s.line[:0]
+			return line, true, nil
+		default:
+			return nil, false, err
+		}
+	}
+}
+
+// frameReady reports whether the buffered bytes already hold one complete
+// SSE frame (a data line terminated by a blank line). It never reads: the
+// peek covers exactly the bytes already buffered, so a following nextFrame
+// cannot block on the body.
+func (s *leanSSESource) frameReady() bool {
+	_, ok := s.bufferedFrameData()
+	return ok
+}
+
+// bufferedFrameData returns the joined data payload of the first complete
+// SSE frame already buffered, mirroring nextFrame's dispatch (blank-line
+// termination, multi-line data joined with newlines, leading space after
+// the colon stripped). It never reads: an incomplete frame at the buffer
+// edge reports false so a following nextFrame remains the only reader.
+func (s *leanSSESource) bufferedFrameData() ([]byte, bool) {
+	if s.done || s.err != nil || s.br == nil {
+		return nil, false
+	}
+	n := s.br.Buffered()
+	if n == 0 {
+		return nil, false
+	}
+	b, err := s.br.Peek(n)
+	if err != nil {
+		return nil, false
+	}
+	var data []byte
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			return nil, false
+		}
+		line := trimLeanLineEnd(b[:i])
+		b = b[i+1:]
+		if len(line) == 0 {
+			if len(data) > 0 {
+				return data, true
+			}
+			continue
+		}
+		name, value, _ := bytes.Cut(line, []byte(":"))
+		if len(value) > 0 && value[0] == ' ' {
+			value = value[1:]
+		}
+		if string(name) == "data" {
+			data = append(data, value...)
+			data = append(data, '\n')
+		}
+	}
+	return nil, false
 }
 
 func (s *leanSSESource) finish(err error) (leanChatChunk, bool, error) {
@@ -525,8 +682,15 @@ func (s *leanSSESource) nextFrame() (data []byte, eventName string, ok bool, err
 		_, _, _ = s.finish(nil)
 		return nil, "", false, nil
 	}
-	for s.scn.Scan() {
-		txt := s.scn.Bytes()
+	for {
+		txt, tokOK, lerr := s.readLine()
+		if lerr != nil {
+			_, _, _ = s.finish(lerr)
+			return nil, "", false, lerr
+		}
+		if !tokOK {
+			break
+		}
 		if len(txt) == 0 {
 			if len(data) == 0 {
 				eventName = ""
@@ -551,10 +715,6 @@ func (s *leanSSESource) nextFrame() (data []byte, eventName string, ok bool, err
 			data = append(data, value...)
 			data = append(data, '\n')
 		}
-	}
-	if err := s.scn.Err(); err != nil {
-		_, _, _ = s.finish(err)
-		return nil, "", false, err
 	}
 	_, _, _ = s.finish(nil)
 	return nil, "", false, nil

@@ -3,6 +3,7 @@ package repair
 import (
 	"context"
 	"math"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -534,35 +535,39 @@ func scanJSONString(data []byte, i int) (string, int, bool) {
 }
 
 func decodeJSONString(raw []byte) (string, bool) {
-	buf := make([]byte, 0, len(raw))
+	var buf strings.Builder
+	buf.Grow(len(raw))
+	runStart := 0
 	for i := 0; i < len(raw); {
 		c := raw[i]
 		if c != '\\' {
-			buf = append(buf, c)
 			i++
 			continue
 		}
 		if i+1 >= len(raw) {
 			return "", false
 		}
+		if i > runStart {
+			buf.Write(raw[runStart:i])
+		}
 		switch raw[i+1] {
 		case '"', '\\', '/':
-			buf = append(buf, raw[i+1])
+			buf.WriteByte(raw[i+1])
 			i += 2
 		case 'b':
-			buf = append(buf, '\b')
+			buf.WriteByte('\b')
 			i += 2
 		case 'f':
-			buf = append(buf, '\f')
+			buf.WriteByte('\f')
 			i += 2
 		case 'n':
-			buf = append(buf, '\n')
+			buf.WriteByte('\n')
 			i += 2
 		case 'r':
-			buf = append(buf, '\r')
+			buf.WriteByte('\r')
 			i += 2
 		case 't':
-			buf = append(buf, '\t')
+			buf.WriteByte('\t')
 			i += 2
 		case 'u':
 			if i+5 >= len(raw) {
@@ -576,24 +581,31 @@ func decodeJSONString(raw []byte) (string, bool) {
 			if 0xD800 <= r && r <= 0xDBFF {
 				if i+5 < len(raw) && raw[i] == '\\' && raw[i+1] == 'u' {
 					if r2, ok2 := parseJSONHex4(raw[i+2 : i+6]); ok2 && 0xDC00 <= r2 && r2 <= 0xDFFF {
-						buf = utf8.AppendRune(buf, utf16.DecodeRune(r, r2))
+						buf.WriteRune(utf16.DecodeRune(r, r2))
 						i += 6
+						runStart = i
 						continue
 					}
 				}
-				buf = utf8.AppendRune(buf, utf8.RuneError)
+				buf.WriteRune(utf8.RuneError)
+				runStart = i
 				continue
 			}
 			if 0xDC00 <= r && r <= 0xDFFF {
-				buf = utf8.AppendRune(buf, utf8.RuneError)
+				buf.WriteRune(utf8.RuneError)
+				runStart = i
 				continue
 			}
-			buf = utf8.AppendRune(buf, r)
+			buf.WriteRune(r)
 		default:
 			return "", false
 		}
+		runStart = i
 	}
-	return string(buf), true
+	if runStart < len(raw) {
+		buf.Write(raw[runStart:])
+	}
+	return buf.String(), true
 }
 
 func parseJSONHex4(b []byte) (rune, bool) {

@@ -302,10 +302,7 @@ func newCursorBackend(spec *cursorSpec, workspace acp.WorkspacePolicy, cfg Confi
 	backendCfg := acp.SubprocessBackendConfig{
 		Protocol:  acp.NewACPProtocol(spec, nil),
 		Workspace: workspace,
-		Pool: acp.RuntimePoolConfig{
-			IdleTimeout:    cfg.IdleTimeout,
-			StaleKillDelay: cfg.StaleKillDelay,
-		},
+		Pool:      acp.BoundedPoolConfig(cfg.ConnectorConfig),
 	}
 	if starter != nil {
 		backendCfg.ProcessStarter = starter

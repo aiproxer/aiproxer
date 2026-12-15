@@ -90,7 +90,7 @@ func buildControlPlaneRuntime(in controlPlaneBuildInput) (*controlPlaneRuntime, 
 		State: cp.CapabilityReady, RecordingPolicy: policy,
 	})
 
-	store, closer, storeErr := buildControlPlaneStore(startupCtx, in.Cfg, in.StoreOverride, in.PostgresPools, in.DualPlaneMigrator)
+	store, closer, storeErr := buildControlPlaneStore(startupCtx, in.Cfg, in.Log, in.StoreOverride, in.PostgresPools, in.DualPlaneMigrator)
 	if storeErr != nil {
 		if in.Log != nil && storeErr != nil {
 			in.Log.WarnContext(startupCtx, "runtimebundle: control plane store unavailable",
@@ -174,7 +174,7 @@ func closeControlPlaneStoreOnFailure(primary error, closer func() error) error {
 	return primary
 }
 
-func buildControlPlaneStore(ctx context.Context, cfg *config.Config, override controlplane.Store, pools *db.PoolRegistry, migrator *dualPlaneMigrator) (controlplane.Store, func() error, error) {
+func buildControlPlaneStore(ctx context.Context, cfg *config.Config, log *slog.Logger, override controlplane.Store, pools *db.PoolRegistry, migrator *dualPlaneMigrator) (controlplane.Store, func() error, error) {
 	if override != nil {
 		var closer func() error
 		if c, ok := override.(interface{ Close() error }); ok {
@@ -189,7 +189,16 @@ func buildControlPlaneStore(ctx context.Context, cfg *config.Config, override co
 	}
 	switch store {
 	case "memory":
-		mem, err := ledgerstore.NewMemoryStore(ledgerstore.MemoryConfig{StoreID: controlPlaneStoreID})
+		memCfg := ledgerstore.MemoryConfig{
+			StoreID:           controlPlaneStoreID,
+			MaxRetainedEvents: cpCfg.MaxRetainedEvents,
+		}
+		if log != nil {
+			memCfg.OnEvict = func(evicted int) {
+				log.Warn("control plane memory store evicted oldest events", "store_id", memCfg.StoreID, "evicted", evicted)
+			}
+		}
+		mem, err := ledgerstore.NewMemoryStore(memCfg)
 		if err != nil {
 			return nil, nil, fmt.Errorf("runtimebundle: control plane memory store: %w", err)
 		}
