@@ -41,7 +41,7 @@ func TestHybridExternal_OrderedResultsSerializeInOriginalOrder(t *testing.T) {
 			h := Handler{hybridExternal: true}
 			d, err := h.spec().Decode(frontendpipe.DecodeContext{Ctx: t.Context(), Body: body, RouteSelector: "external:model"})
 			require.NoError(t, err)
-			require.Nil(t, d.Call.Messages)
+			require.True(t, d.Call.HasItemAuthority())
 			require.NotEmpty(t, d.Call.Items)
 			require.NoError(t, d.Call.Validate())
 			adapted, err := aipapi.AdaptCallForCandidate(*d.Call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
@@ -52,7 +52,7 @@ func TestHybridExternal_OrderedResultsSerializeInOriginalOrder(t *testing.T) {
 			require.NoError(t, err)
 			want := `[{"role":"user","content":"q"},{"role":"assistant","content":"checking","tool_calls":[{"id":"c","type":"function","function":{"name":"work","arguments":"{\"x\":1}"}}]},` + tt.want[1:len(tt.want)-1] + `,{"role":"user","content":"next source message"}]`
 			require.JSONEq(t, want, string(wire))
-			require.Nil(t, d.Call.Messages)
+			require.True(t, d.Call.HasItemAuthority())
 		})
 	}
 }

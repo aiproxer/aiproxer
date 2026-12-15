@@ -178,9 +178,14 @@ func TestCandidateAttemptTransform_invokedWithMetaMutationObservedByOpen(t *test
 	openedCall := gotCall
 	gotMu.Unlock()
 	hasMarker := false
-	for _, msg := range openedCall.Instructions {
-		if strings.Contains(textOf(msg), attemptTransformMarker) {
-			hasMarker = true
+	for _, item := range aipapi.NormalizedItems(openedCall) {
+		for _, cp := range item.Content {
+			if strings.Contains(cp.Text, attemptTransformMarker) {
+				hasMarker = true
+				break
+			}
+		}
+		if hasMarker {
 			break
 		}
 	}
@@ -429,9 +434,11 @@ func TestCandidateAttemptTransform_sequentialAttemptsStartFromImmutableBaseline(
 	}
 	countMarker := func(c aipapi.Call) int {
 		n := 0
-		for _, msg := range c.Instructions {
-			if strings.Contains(textOf(msg), attemptTransformMarker) {
-				n++
+		for _, item := range aipapi.NormalizedItems(c) {
+			for _, cp := range item.Content {
+				if strings.Contains(cp.Text, attemptTransformMarker) {
+					n++
+				}
 			}
 		}
 		return n

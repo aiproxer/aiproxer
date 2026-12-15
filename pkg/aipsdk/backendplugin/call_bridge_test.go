@@ -3,7 +3,6 @@ package backendplugin_test
 import (
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	backendpluginv1 "github.com/aiproxer/aiproxer/api/backendplugin/v1"
@@ -12,14 +11,15 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func invocationWithParts(parts ...backendplugin.Part) backendplugin.Invocation {
+func invocationWithParts(parts ...backendplugin.InvocationContentPart) backendplugin.Invocation {
 	return backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg",
 		CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: parts,
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser,
+			Content: parts,
 		}},
+		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
 }
 
@@ -37,15 +37,12 @@ func TestCallFromInvocation_UnsupportedPartKindFailsClosed(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := backendplugin.CallFromInvocation(invocationWithParts(backendplugin.Part{Kind: tc.kind}))
+			_, err := backendplugin.CallFromInvocation(invocationWithParts(backendplugin.InvocationContentPart{Kind: tc.kind}))
 			if err == nil {
 				t.Fatalf("kind %q: expected explicit error, got nil (part silently dropped)", tc.kind)
 			}
-			if !errors.Is(err, backendplugin.ErrUnsupportedPartKind) {
-				t.Fatalf("kind %q: errors.Is(err, ErrUnsupportedPartKind)=false: %v", tc.kind, err)
-			}
-			if !strings.Contains(err.Error(), string(tc.kind)) {
-				t.Fatalf("kind %q: error must name the offending kind, got %q", tc.kind, err.Error())
+			if !errors.Is(err, backendplugin.ErrInvalidInvocation) {
+				t.Fatalf("kind %q: errors.Is(err, ErrInvalidInvocation)=false: %v", tc.kind, err)
 			}
 		})
 	}
@@ -55,20 +52,24 @@ func TestCallFromInvocation_UnsupportedPartKindFailsClosed(t *testing.T) {
 func TestCallFromInvocation_JSONPartMapped(t *testing.T) {
 	t.Parallel()
 	payload := []byte(`{"key":"value"}`)
-	inv := invocationWithParts(backendplugin.Part{
-		Kind:         backendplugin.PartKindJSON,
-		ToolArgsJSON: backendplugin.RawJSONFromBytes(payload),
+	payloadText := string(payload)
+	inv := invocationWithParts(backendplugin.InvocationContentPart{
+		Kind: backendplugin.PartKindJSON,
+		Text: &payloadText,
 	})
 	call, err := backendplugin.CallFromInvocation(inv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := call.Messages[0].Parts
-	if len(parts) != 1 || parts[0].Kind != aipapi.PartJSON {
+	if !call.HasItemAuthority() || len(call.Items) != 1 {
+		t.Fatalf("call=%+v, want one item-authority item and no legacy messages", call)
+	}
+	parts := call.Items[0].Content
+	if len(parts) != 1 || parts[0].Kind != aipapi.ContentPartJSON {
 		t.Fatalf("parts=%+v, want one json part", parts)
 	}
-	if string(parts[0].Content) != string(payload) {
-		t.Fatalf("content=%q, want %q", parts[0].Content, payload)
+	if parts[0].Text != string(payload) {
+		t.Fatalf("content=%q, want %q", parts[0].Text, payload)
 	}
 }
 
@@ -76,7 +77,7 @@ func TestCallFromInvocation_JSONPartMapped(t *testing.T) {
 // invalid canonical part.
 func TestCallFromInvocation_JSONPartRequiresContent(t *testing.T) {
 	t.Parallel()
-	_, err := backendplugin.CallFromInvocation(invocationWithParts(backendplugin.Part{Kind: backendplugin.PartKindJSON}))
+	_, err := backendplugin.CallFromInvocation(invocationWithParts(backendplugin.InvocationContentPart{Kind: backendplugin.PartKindJSON}))
 	if err == nil {
 		t.Fatal("expected explicit error for json part without content, got nil")
 	}

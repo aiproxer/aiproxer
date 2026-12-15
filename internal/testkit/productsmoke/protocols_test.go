@@ -160,7 +160,7 @@ func testOpenAILegacyStream(t *testing.T) {
 			Models:  []modelWiring{{Canonical: smokeCanonical, Native: smokeNative}},
 		}},
 	})
-	wire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, smokeRequestBody(true))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, smokeRequestBody(true))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkOpenAIStream(wire, smokeScript(), h.evidence.redact); err != nil {
 		failf(t, failures, "openai-legacy stream: %v", err)
@@ -188,7 +188,7 @@ func testOpenAILegacyCollect(t *testing.T) {
 			Models:  []modelWiring{{Canonical: smokeCanonical, Native: smokeNative}},
 		}},
 	})
-	wire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, smokeRequestBody(false))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, smokeRequestBody(false))
 	failures := failureContext{sut: h, provider: provider, wire: wire}
 	if err := checkOpenAICollect(wire, smokeScript(), h.evidence.redact); err != nil {
 		failf(t, failures, "openai-legacy collect: %v", err)

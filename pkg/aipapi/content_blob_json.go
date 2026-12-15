@@ -21,7 +21,6 @@ func MarshalCallJSON(c *Call) ([]byte, error) {
 	// are read-only and keep their original JSON presence.
 	inline := *c
 	inline.Instructions = cloneBlobMessageParts(c.Instructions)
-	inline.Messages = cloneBlobMessageParts(c.Messages)
 	inline.Items = slices.Clone(c.Items)
 	for i, item := range c.Items {
 		inline.Items[i].Content = slices.Clone(item.Content)

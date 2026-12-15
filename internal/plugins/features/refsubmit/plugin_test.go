@@ -12,7 +12,7 @@ import (
 func TestSubmitHook_setsExtension(t *testing.T) {
 	t.Parallel()
 	h := NewSubmitHook(Config{Marker: "probe"})
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	_, err := h.Handle(context.Background(), call, &sdk.SubmitMeta{TraceID: "t"})
 	if err != nil {
 		t.Fatal(err)

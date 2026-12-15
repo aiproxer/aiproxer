@@ -39,7 +39,9 @@ type provenanceService struct {
 
 func (s *provenanceService) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: backendplugin.ProtocolMajorV1,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
+		ProtocolMinor: backendplugin.ProtocolMinorOrderedItems,
+		Features:      []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		PluginID:      "test-prov",
 		Version:       "0.1.0",
 		Factories: []backendplugin.FactoryDescriptor{{

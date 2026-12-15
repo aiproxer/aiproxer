@@ -13,7 +13,7 @@ var toolchainVersion = regexp.MustCompile(`go1\.[0-9]+\.[0-9]+`)
 // toolchainRecommendationFiles are the places that tell a developer, a doctor
 // or an acceptance run which Go toolchain to use.
 var toolchainRecommendationFiles = []string{
-	"scripts/cache-affinity-process-e2e.py",
+	"tools/cache-affinity-process-e2e/main.go",
 	"scripts/dev-setup.sh",
 	"scripts/go-dev-guard.sh",
 	"docs/testing/cache-affinity-process-e2e.md",

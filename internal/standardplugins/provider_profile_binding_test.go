@@ -162,7 +162,7 @@ func TestBuildProviderProfileBackend_certifiesExecutableMapping(t *testing.T) {
 		t.Fatalf("model mapping=%+v", models.Models)
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationOpenAIResponses,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
@@ -246,7 +246,7 @@ func TestBuildProviderProfileBackend_anthropicV1ModelsQuirkUsesProfilePath(t *te
 	}
 
 	call := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{DeliveryMode: aipapi.DeliveryModeNonStreaming, TransportMode: aipapi.TransportModeNonStreaming},
 	}
 	stream, err := backend.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic-profile-instance", Model: "claude-profile"}})
@@ -372,14 +372,7 @@ func TestProviderProfile_ProductionRegistryPath_PreservesCapabilityCeilingAndZer
 	}
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:      aipapi.PartImageRef,
-				ImageRef:  "https://example.com/test.png",
-				ImageMIME: "image/png",
-			}},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/test.png", ImageMIME: "image/png"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "groq-instance", Model: "groq-model"},
@@ -393,8 +386,8 @@ func TestProviderProfile_ProductionRegistryPath_PreservesCapabilityCeilingAndZer
 	ex := runtime.TestExecutor()
 	ex.Backends = map[string]execbackend.Backend{"groq-instance": backend}
 	callWithRoute := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "groq-instance:groq-model"},
-		Messages: call.Messages,
+		Route: aipapi.RouteIntent{Selector: "groq-instance:groq-model"},
+		Items: call.Items,
 	}
 	_, execErr := ex.Execute(context.Background(), callWithRoute)
 	if execErr == nil {
@@ -507,7 +500,7 @@ func testProviderProfileSafeHeadersAndCacheKey(t *testing.T, family providerprof
 	}
 	call := aipapi.Call{
 		PromptCacheKey: key,
-		Messages:       []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:          []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     op,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
@@ -908,14 +901,7 @@ func TestProviderProfile_YAMLMetadataStripping_PreservesCapabilityCeiling(t *tes
 	ex.Backends = map[string]execbackend.Backend{"groq-strip-test": backend}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "groq-strip-test:llama-3.3-70b"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:      aipapi.PartImageRef,
-				ImageRef:  "https://example.com/test.png",
-				ImageMIME: "image/png",
-			}},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/test.png", ImageMIME: "image/png"}}}},
 	}
 	_, execErr := ex.Execute(context.Background(), call)
 	if execErr == nil {

@@ -286,6 +286,15 @@ type attemptSession struct {
 	producedReasoning bool
 	toolOutputCallIDs map[string]struct{}
 
+	// Fast-rail eligibility (executor_recv_fastrail.go): computed once per
+	// attempt at Prepare (attempt open) from the actual pipeline wiring, or
+	// lazily by the receive loop on its first evaluation for a session that
+	// never passed through Prepare. Written before the session is published
+	// to Recv or by the single Recv goroutine thereafter; read only by Recv.
+	fastRailMask     uint32
+	fastRailComputed bool
+	fastRailDisabled bool
+
 	emitBackendEgressFn func(context.Context, string, metering.AttemptOutcome, metering.SurfacedState, aipapi.Event)
 	appendBillingLegFn  func(context.Context, b2bua.BLegRecord, routing.Primary, time.Time, time.Time, usageevidence.LegOutcome)
 	now                 func() time.Time
@@ -1414,6 +1423,11 @@ func (r *readyAttempt) Prepare(ctx context.Context, facts recvTurnFacts, p *resp
 	views, viewsOK := facts.viewsFor(pCtx)
 	err := p.openFinalStreamObservation(pCtx, facts, sess, views, viewsOK, committed)
 	completed = true
+	if err == nil {
+		// Attempt-open fast-rail eligibility: snapshot the actual wiring now
+		// that final observation is opened and before the session publishes.
+		sess.computeFastRailEligibility(p, facts)
+	}
 
 	r.mu.Lock()
 	r.opInFlight = false

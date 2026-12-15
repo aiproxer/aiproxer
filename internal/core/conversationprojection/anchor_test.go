@@ -158,17 +158,16 @@ func TestMessageAnchor_RepeatedIdenticalMessagesAndOccurrenceOrdinals(t *testing
 func TestMessageAnchor_CallAnchorsEquivalence(t *testing.T) {
 	t.Parallel()
 
-	// Legacy call
-	legacyCall := aipapi.Call{
-		Instructions: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "System prompt"}}},
-		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Hello"}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Hi there!"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Hello"}}},
-		},
+	// Enveloped call: instructions envelope plus enveloped items.
+	instructions := []aipapi.Message{
+		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "System prompt"}}},
 	}
+	legacyMsgs := []aipapi.Message{
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Hello"}}},
+		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Hi there!"}}},
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Hello"}}},
+	}
+	legacyCall := itemsCallFromMessages(instructions, legacyMsgs...)
 
 	// Item authority call with exact same semantic messages
 	itemCall := aipapi.Call{
@@ -188,8 +187,8 @@ func TestMessageAnchor_CallAnchorsEquivalence(t *testing.T) {
 
 	require.Len(t, legacyAnchors, 4)
 	require.Len(t, itemAnchors, 4)
-	assert.Equal(t, legacyAnchors, itemAnchors, "legacy and item call anchors must match exactly")
-	envelopeCall := aipapi.Call{Instructions: legacyCall.Instructions, Items: itemCall.Items[1:]}
+	assert.Equal(t, legacyAnchors, itemAnchors, "enveloped and item call anchors must match exactly")
+	envelopeCall := aipapi.Call{Instructions: instructions, Items: itemCall.Items[1:]}
 	envelopeAnchors, err := conversationprojection.ComputeCallAnchors(envelopeCall)
 	require.NoError(t, err)
 	assert.Equal(t, legacyAnchors, envelopeAnchors, "explicit envelope participates in the same occurrence domain")
@@ -273,7 +272,7 @@ func TestMessageAnchor_EnvelopeReassertionUsesExistingRegionLineage(t *testing.T
 				assert.Equal(t, "steering", reasserted.Instructions[1].Parts[0].Text)
 				assert.Equal(t, "You are concise.", reasserted.Items[0].Content[0].Text, "do not carry to the now-first exact history duplicate")
 			}
-			require.NoError(t, conversationprojection.VerifyAdaptationPreservesProjection(reasserted, reasserted, snap, finalEvidence.Provenance))
+			require.NoError(t, conversationprojection.VerifyOrderedProjection(reasserted, snap, finalEvidence.Provenance))
 		})
 	}
 }

@@ -2,6 +2,7 @@ package reasoningpreservation_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func TestAttemptTransform_observeDoesNotMutate(t *testing.T) {
 	if dec.Kind != request.AttemptContinue {
 		t.Fatalf("dec=%+v", dec)
 	}
-	if !reflectDeepEqualMessages(before.Messages, call.Messages) {
+	if !reflect.DeepEqual(before.Items, call.Items) {
 		t.Fatal("observe must not mutate")
 	}
 }
@@ -133,21 +134,4 @@ state:
 	if len(snap) != 1 {
 		t.Fatalf("success_released must persist one artifact, got %d", len(snap))
 	}
-}
-
-func reflectDeepEqualMessages(a, b []aipapi.Message) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Role != b[i].Role || len(a[i].Parts) != len(b[i].Parts) {
-			return false
-		}
-		for j := range a[i].Parts {
-			if a[i].Parts[j].Kind != b[i].Parts[j].Kind || a[i].Parts[j].Text != b[i].Parts[j].Text {
-				return false
-			}
-		}
-	}
-	return true
 }

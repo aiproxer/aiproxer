@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
@@ -72,6 +74,12 @@ type DecodeOptions struct {
 	// syntaxValidated marks body as the unchanged bytes of a completed ingress
 	// scan, so decode can skip validating them again.
 	syntaxValidated bool
+	// scannedModelRaw is the raw JSON value of the top-level model member the
+	// ingress scan recorded, materialized by the pipe for this decode.
+	// scannedModelKnown reports scan evidence: a nil slice with true means
+	// the member is absent; false keeps the historical whole-body read.
+	scannedModelRaw   []byte
+	scannedModelKnown bool
 	// EmptySystemMessages is the operator policy for an inline `role: system`
 	// message whose content array is empty. Empty means [EmptySystemMessagesServe].
 	EmptySystemMessages string
@@ -148,7 +156,11 @@ type wireCreate struct {
 	Tools         jsoncodec.RawMessage   `json:"tools"`
 	ToolChoice    jsoncodec.RawMessage   `json:"tool_choice"`
 	OutputConfig  jsoncodec.RawMessage   `json:"output_config"`
-	CacheControl  wireCacheControl       `json:"cache_control"`
+	// RawMessage keeps wireCreate eligible for the goccy fast path; the
+	// previous wireCacheControl UnmarshalJSON disqualified the whole struct
+	// to encoding/json. parseTopLevelCacheControl restores its validation
+	// and duplicate-occurrence semantics after the typed decode.
+	CacheControl jsoncodec.RawMessage `json:"cache_control"`
 }
 
 // DecodeMessageRequest maps Anthropic Messages JSON into a canonical call.
@@ -169,17 +181,35 @@ func decodeMessageRequest(body []byte, opts DecodeOptions, validCarrier func() b
 	if err := unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("anthropic: invalid json: %w", err)
 	}
+	var cacheTTL aipapi.AutomaticCacheTTL
+	if len(w.CacheControl) > 0 {
+		ttl, err := parseTopLevelCacheControl(body)
+		if err != nil {
+			return nil, fmt.Errorf("anthropic: invalid json: %w", err)
+		}
+		cacheTTL = ttl
+	}
 	topK, thinking, err := parseGenerationControls(w, opts.AnthropicVersion)
 	if err != nil {
 		return nil, err
 	}
-	modelBody := routeselect.ModelFromBody
-	if opts.syntaxValidated {
-		modelBody = routeselect.ModelFromValidatedBody
-	}
-	model, err := modelBody(body)
-	if err != nil {
-		return nil, fmt.Errorf("anthropic: invalid json: %w", err)
+	var model string
+	if opts.scannedModelKnown {
+		if opts.scannedModelRaw != nil {
+			model, err = routeselect.ModelFromValue(opts.scannedModelRaw)
+			if err != nil {
+				return nil, fmt.Errorf("anthropic: invalid json: %w", err)
+			}
+		}
+	} else {
+		modelBody := routeselect.ModelFromBody
+		if opts.syntaxValidated {
+			modelBody = routeselect.ModelFromValidatedBody
+		}
+		model, err = modelBody(body)
+		if err != nil {
+			return nil, fmt.Errorf("anthropic: invalid json: %w", err)
+		}
 	}
 	if model == "" {
 		return nil, errors.New("anthropic: model is required")
@@ -287,8 +317,8 @@ func decodeMessageRequest(body []byte, opts DecodeOptions, validCarrier func() b
 	if err := sessionwire.ApplyWorkspaceHint(call, opts.Headers, opts.HTTPHeaders); err != nil {
 		return nil, fmt.Errorf("anthropic: %w", err)
 	}
-	if w.CacheControl.ttl != "" {
-		ext, err := aipapi.NewAutomaticCacheControl(w.CacheControl.ttl)
+	if cacheTTL != "" {
+		ext, err := aipapi.NewAutomaticCacheControl(cacheTTL)
 		if err != nil {
 			return nil, fmt.Errorf("anthropic: cache_control: %w", err)
 		}
@@ -315,21 +345,106 @@ func decodeMessageRequest(body []byte, opts DecodeOptions, validCarrier func() b
 	}, nil
 }
 
-type wireCacheControl struct {
-	ttl  aipapi.AutomaticCacheTTL
-	seen bool
+// parseTopLevelCacheControl validates the top-level cache_control
+// directive with the historical occurrence semantics of the previous
+// custom UnmarshalJSON: the first occurrence (exact or case-folded
+// spelling) is parsed, and a second occurrence is a duplication error.
+// When the bounded shape scan cannot scan the body, the token-walk
+// fallback preserves the same occurrence semantics; the last-wins typed
+// value is never silently accepted in their place.
+func parseTopLevelCacheControl(body []byte) (aipapi.AutomaticCacheTTL, error) {
+	raw, count, ok := scannedCacheControl(body)
+	if !ok {
+		var err error
+		raw, count, err = walkCacheControlOccurrences(body)
+		if err != nil {
+			return "", err
+		}
+	}
+	if count == 0 {
+		return "", errors.New("anthropic: cache_control has an invalid field")
+	}
+	ttl, err := parseAutomaticCacheControl(raw)
+	if err != nil {
+		return "", err
+	}
+	if count > 1 {
+		return "", errors.New("anthropic: cache_control is duplicated")
+	}
+	return ttl, nil
 }
 
-func (w *wireCacheControl) UnmarshalJSON(raw []byte) error {
-	if w.seen {
-		return errors.New("anthropic: cache_control is duplicated")
+// walkCacheControlOccurrences is the occurrence-preserving fallback for
+// bodies the bounded shape scanner cannot scan (for example nesting beyond
+// the envelope depth limit). It tokenizes with the streaming decoder, so
+// it preserves first-occurrence and duplicate semantics exactly where the
+// scanner cannot; it only runs when a cache_control member is present.
+func walkCacheControlOccurrences(body []byte) (jsoncodec.RawMessage, int, error) {
+	dec := jsoncodec.NewDecoder(bytes.NewReader(body))
+	token, err := dec.Token()
+	if err != nil {
+		return nil, 0, err
 	}
-	w.seen = true
-	ttl, err := parseAutomaticCacheControl(raw)
-	if err == nil {
-		w.ttl = ttl
+	if delim, ok := token.(jsoncodec.Delim); !ok || delim != '{' {
+		return nil, 0, errors.New("anthropic: cache_control has an invalid field")
 	}
-	return err
+	var first jsoncodec.RawMessage
+	count := 0
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return nil, 0, err
+		}
+		key, _ := token.(string)
+		var value jsoncodec.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, 0, err
+		}
+		if strings.EqualFold(key, cacheControlWireKey) {
+			count++
+			if count == 1 {
+				first = value
+			}
+		}
+	}
+	return first, count, nil
+}
+
+// scannedCacheControl returns the first top-level cache_control value span
+// and the folded occurrence count. ok is false when the scan is unusable;
+// callers then fall back to the typed decode's raw value.
+func scannedCacheControl(body []byte) (jsoncodec.RawMessage, int, bool) {
+	var first jsonshape.Span
+	count := 0
+	handler := jsonshape.EventHandlerFunc(func(e jsonshape.Event) error {
+		if !e.TopLevel || !strings.EqualFold(e.Key, cacheControlWireKey) {
+			return nil
+		}
+		switch e.Type {
+		case jsonshape.EventString, jsonshape.EventNumber, jsonshape.EventTrue, jsonshape.EventFalse, jsonshape.EventNull, jsonshape.EventObjectEnd, jsonshape.EventArrayEnd:
+			count++
+			if count == 1 {
+				first = e.Span
+			}
+		}
+		return nil
+	})
+	// The occurrence scan must not lose duplicate/first-value semantics on
+	// deeply nested but typed-decodable bodies, so depth is raised to the
+	// streaming decoder's own nesting bound; anything still unscannable
+	// falls back to walkCacheControlOccurrences.
+	limits := jsonshape.Limits{MaxBytes: int64(len(body)), MaxDepth: 10000}.Normalized(jsonshape.RequestEnvelopeLimits())
+	scanner := jsonshape.NewScanner(context.Background(), limits, jsonshape.WithEventHandler(handler))
+	if err := scanner.Feed(body); err != nil {
+		return nil, 0, false
+	}
+	if _, err := scanner.Finish(); err != nil {
+		return nil, 0, false
+	}
+	if count == 0 || first.Offset < 0 || first.Length <= 0 || first.Offset+first.Length > int64(len(body)) {
+		return nil, 0, false
+	}
+	return body[first.Offset : first.Offset+first.Length : first.Offset+first.Length], count, true
 }
 
 func parseAutomaticCacheControl(raw jsoncodec.RawMessage) (aipapi.AutomaticCacheTTL, error) {
@@ -644,11 +759,10 @@ func parseTextBlock(blk jsoncodec.RawMessage) (aipapi.Part, error) {
 	if err := jsoncodec.UnmarshalValidated(blk, &s); err != nil {
 		return aipapi.Part{}, err
 	}
-	t := strings.TrimSpace(s.Text)
-	if t == "" {
+	if strings.TrimSpace(s.Text) == "" {
 		return aipapi.Part{}, errors.New("anthropic: text block requires text")
 	}
-	return aipapi.TextPart(t), nil
+	return aipapi.TextPart(s.Text), nil
 }
 
 func parseContentBlock(blk jsoncodec.RawMessage) (aipapi.Part, error) {

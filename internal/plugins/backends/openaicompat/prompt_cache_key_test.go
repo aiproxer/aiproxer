@@ -35,7 +35,10 @@ func testPromptCacheKeyParams[P any](t *testing.T, build func(*aipapi.Call, rout
 		{"conflict", "client-key", "other-key", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := aipapi.Call{PromptCacheKey: tc.legacy}
+			call := aipapi.Call{
+				PromptCacheKey: tc.legacy,
+				Items:          []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+			}
 			if tc.semantic != "" {
 				data, _ := json.Marshal(tc.semantic)
 				call.SemanticExtensions = []aipapi.SemanticExtension{{

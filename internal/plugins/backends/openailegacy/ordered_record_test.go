@@ -83,7 +83,7 @@ func TestOrderedChatRecordReplay(t *testing.T) {
 			resumed, _, err := aipcont.MaterializeCall(t.Context(), aipcont.MaterializeInput{Store: reopened, Scope: owner, StartID: id}, active)
 			require.NoError(t, err)
 			require.NoError(t, resumed.Validate())
-			require.Empty(t, resumed.Messages)
+			require.True(t, resumed.HasItemAuthority())
 			require.Equal(t, active.Instructions, resumed.Instructions)
 			// Proxy metadata is deliberately not persisted; message boundaries/names/content are.
 			expected := aipapi.CloneCall(*parent)

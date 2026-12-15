@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 // capacitySession owns one growing history. A worker keeps the session until
 // the next delta would exceed the plan's maximum body; a reset starts a new
 // isolated session id and base body.
 type capacitySession struct {
-	plan       *CapacityPlan
-	shape      CapacityShape
+	plan       *capacity.CapacityPlan
+	shape      capacity.CapacityShape
 	baseID     string
 	generation int
 	maxBody    int64
@@ -45,7 +47,7 @@ type capacityDeltaSizes struct {
 	User       int
 }
 
-func newCapacitySession(plan *CapacityPlan, shape CapacityShape, worker, epoch int) *capacitySession {
+func newCapacitySession(plan *capacity.CapacityPlan, shape capacity.CapacityShape, worker, epoch int) *capacitySession {
 	return &capacitySession{
 		plan:    plan,
 		shape:   shape,

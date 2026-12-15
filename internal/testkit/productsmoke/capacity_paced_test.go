@@ -12,6 +12,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 // Paced tiers hold every stream live at once instead of issuing closed-loop
@@ -278,6 +282,7 @@ type pacedStreamSample struct {
 	BadSequence    int
 	Status         int
 	ErrorClass     string
+	ErrorBody      string
 	RequestSize    int64
 	SampledOffsets []pacedEventOffset
 }
@@ -341,9 +346,9 @@ func (h *pacedMillisecondHistogram) add(d time.Duration) {
 	h.buckets[ms]++
 }
 
-func (h *pacedMillisecondHistogram) percentiles() CapacityPercentiles {
+func (h *pacedMillisecondHistogram) percentiles() capacity.CapacityPercentiles {
 	if h.count == 0 {
-		return CapacityPercentiles{}
+		return capacity.CapacityPercentiles{}
 	}
 	at := func(p float64) float64 {
 		threshold := int64(math.Ceil(p * float64(h.count)))
@@ -356,7 +361,7 @@ func (h *pacedMillisecondHistogram) percentiles() CapacityPercentiles {
 		}
 		return float64(pacedHistogramMaxMs + 1)
 	}
-	return CapacityPercentiles{
+	return capacity.CapacityPercentiles{
 		Count:         int(h.count),
 		P50:           at(0.50),
 		P75:           at(0.75),
@@ -381,7 +386,7 @@ func (l *pacedLiveHistogram) add(d time.Duration) {
 	l.mu.Unlock()
 }
 
-func (l *pacedLiveHistogram) percentiles() CapacityPercentiles {
+func (l *pacedLiveHistogram) percentiles() capacity.CapacityPercentiles {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.h.percentiles()
@@ -396,7 +401,7 @@ type pacedAggregator struct {
 	tier          int
 	phase         string
 	start         time.Time
-	plan          *CapacityPlan
+	plan          *capacity.CapacityPlan
 	pairedSource  map[pacedPairKey]int64
 	pairedOffsets map[pacedPairKey]int64
 	pairedDiffs   []float64
@@ -413,6 +418,7 @@ type pacedAggregator struct {
 	statusCounts map[int]int
 	shapeCounts  map[string]int
 	errorClasses map[string]int
+	errorBodies  map[string]int
 
 	expectedEvents int64
 	receivedEvents int64
@@ -435,7 +441,7 @@ type pacedAggregator struct {
 	phaseDuration    time.Duration
 }
 
-func newPacedAggregator(tier int, phase string, start time.Time, plan *CapacityPlan, _ *bufio.Writer, pairedSource map[pacedPairKey]int64) *pacedAggregator {
+func newPacedAggregator(tier int, phase string, start time.Time, plan *capacity.CapacityPlan, _ *bufio.Writer, pairedSource map[pacedPairKey]int64) *pacedAggregator {
 	stride := int64(1)
 	if expected := int64(tier) * int64(plan.Output.ChunkEvents); expected > pacedPairSampleTarget {
 		stride = (expected + pacedPairSampleTarget - 1) / pacedPairSampleTarget
@@ -450,6 +456,7 @@ func newPacedAggregator(tier int, phase string, start time.Time, plan *CapacityP
 		statusCounts: map[int]int{},
 		shapeCounts:  map[string]int{},
 		errorClasses: map[string]int{},
+		errorBodies:  map[string]int{},
 		ttftByKey:    map[capacitySampleKey]capacityControlSample{},
 	}
 	if phase == "proxy" {
@@ -524,12 +531,15 @@ func (a *pacedAggregator) add(sample pacedStreamSample) {
 	default:
 		a.errors++
 		a.errorClasses[sample.ErrorClass]++
+		if sample.ErrorBody != "" {
+			a.errorBodies[sample.ErrorBody]++
+		}
 	}
 }
 
-func capacityPercentilesFromFloats(values []float64) CapacityPercentiles {
+func capacityPercentilesFromFloats(values []float64) capacity.CapacityPercentiles {
 	if len(values) == 0 {
-		return CapacityPercentiles{}
+		return capacity.CapacityPercentiles{}
 	}
 	sorted := slices.Clone(values)
 	slices.Sort(sorted)
@@ -538,16 +548,16 @@ func capacityPercentilesFromFloats(values []float64) CapacityPercentiles {
 		idx = max(0, min(idx, len(sorted)-1))
 		return sorted[idx]
 	}
-	return CapacityPercentiles{
+	return capacity.CapacityPercentiles{
 		Count: len(sorted),
 		P50:   at(0.50), P75: at(0.75), P90: at(0.90), P95: at(0.95), P99: at(0.99),
 		Max: sorted[len(sorted)-1],
 	}
 }
 
-func (a *pacedAggregator) finish(duration time.Duration, upstream CapacityUpstreamSnapshot, resources []CapacityResourceSample, notes []string) CapacityTierResult {
-	result := CapacityTierResult{
-		Scenario:              CapacityScenarioPaced,
+func (a *pacedAggregator) finish(duration time.Duration, upstream capacity.CapacityUpstreamSnapshot, resources []capacity.CapacityResourceSample, notes []string) capacity.CapacityTierResult {
+	result := capacity.CapacityTierResult{
+		Scenario:              capacity.CapacityScenarioPaced,
 		Concurrency:           a.tier,
 		Requests:              a.submitted,
 		Completed:             a.completed,
@@ -591,7 +601,7 @@ func (a *pacedAggregator) finish(duration time.Duration, upstream CapacityUpstre
 			deliveryRatio = float64(a.receivedEvents) * (derived + pacedRampAllowance).Seconds() / (float64(a.expectedEvents) * phaseDuration.Seconds())
 		}
 	}
-	paced := &CapacityPacedSummary{
+	paced := &capacity.CapacityPacedSummary{
 		StreamsAttempted:            a.tier,
 		StreamsOpened:               a.opened,
 		StreamsCompleted:            a.completed,
@@ -621,6 +631,9 @@ func (a *pacedAggregator) finish(duration time.Duration, upstream CapacityUpstre
 	}
 	if len(a.errorClasses) > 0 {
 		paced.ErrorClasses = a.errorClasses
+	}
+	if len(a.errorBodies) > 0 {
+		paced.ErrorBodies = a.errorBodies
 	}
 	if len(a.pairedDiffs) > 0 {
 		added := capacityPercentilesFromFloats(a.pairedDiffs)
@@ -707,7 +720,7 @@ func pacedStepMean(samples []pacedUpstreamSample, windowStart, windowEnd time.Ti
 	return area / windowEnd.Sub(windowStart).Seconds()
 }
 
-func classifyPacedTier(proxy, control CapacityTierResult) string {
+func classifyPacedTier(proxy, control capacity.CapacityTierResult) string {
 	if proxy.Paced == nil || control.Paced == nil {
 		return pacedVerdictUnmeasured
 	}
@@ -718,7 +731,7 @@ func classifyPacedTier(proxy, control CapacityTierResult) string {
 	if attempted <= 0 {
 		return pacedVerdictUnmeasured
 	}
-	attained := func(r CapacityTierResult) bool {
+	attained := func(r capacity.CapacityTierResult) bool {
 		if r.Paced == nil || r.Errors != 0 || int64(r.Completed) < attempted ||
 			int64(r.Paced.StreamsCompleted) < attempted || r.AchievedConcurrency < attempted {
 			return false
@@ -736,7 +749,7 @@ func classifyPacedTier(proxy, control CapacityTierResult) string {
 	return pacedVerdictMeasured
 }
 
-func executePacedPhase(t *testing.T, ctx context.Context, plan *CapacityPlan, concurrency int, baseURL string, direct bool, agg *pacedAggregator, upstream *capacityUpstream) time.Duration {
+func executePacedPhase(t *testing.T, ctx context.Context, plan *capacity.CapacityPlan, concurrency int, baseURL string, direct bool, agg *pacedAggregator, upstream *capacityUpstream) time.Duration {
 	t.Helper()
 	client := newCapacityClient(t, plan, baseURL, concurrency, direct, 1)
 	gauge := &pacedLiveGauge{}
@@ -793,7 +806,7 @@ func executePacedPhase(t *testing.T, ctx context.Context, plan *CapacityPlan, co
 	return agg.phaseDuration
 }
 
-func runPacedStream(ctx context.Context, client *capacityClient, plan *CapacityPlan, stream int, agg *pacedAggregator, gauge *pacedLiveGauge) pacedStreamSample {
+func runPacedStream(ctx context.Context, client *capacityClient, plan *capacity.CapacityPlan, stream int, agg *pacedAggregator, gauge *pacedLiveGauge) pacedStreamSample {
 	name := client.pick(stream, 0)
 	body, ok := client.bodies[name]
 	sample := pacedStreamSample{
@@ -839,7 +852,12 @@ func runPacedStream(ctx context.Context, client *capacityClient, plan *CapacityP
 	}
 	sample.Status = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if body, err := io.ReadAll(io.LimitReader(resp.Body, 512)); err == nil && len(body) > 0 {
+			sample.ErrorBody = string(body)
+			if ra := resp.Header.Get("Retry-After"); ra != "" {
+				sample.ErrorBody = "Retry-After: " + ra + "\n" + sample.ErrorBody
+			}
+		}
 		_ = resp.Body.Close()
 		sample.Total = time.Since(start)
 		sample.ErrorClass = fmt.Sprintf("http_%d", resp.StatusCode)
@@ -894,6 +912,59 @@ func parseCapacityGoroutineCount(firstLine string) (int, error) {
 	return n, nil
 }
 
+const capacityProfileOutEnv = "AIP_CAPACITY_PPROF_OUT"
+
+// capacityProfileFetchMinTimeout is the floor timeout for one profile
+// fetch. It is a var (not a const) solely so the call-site wiring test can
+// scale it down instead of waiting out the real 180s bound; test code
+// restores it afterwards.
+var capacityProfileFetchMinTimeout = 180 * time.Second
+
+// capacityProfileClientTimeout bounds one profile fetch: at least the
+// previous 180s bound, extended to the caller's remaining deadline when
+// that budget is longer (e.g. the HOLD-tier CPU profile's 480s window
+// plus margin, #3143), so the client timeout cannot cut a profile the
+// caller already budgeted for.
+func capacityProfileClientTimeout(ctx context.Context) time.Duration {
+	timeout := capacityProfileFetchMinTimeout
+	if ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			if remaining := time.Until(deadline); remaining > timeout {
+				timeout = remaining
+			}
+		}
+	}
+	return timeout
+}
+
+func capacityProfileOutDir() string {
+	return strings.TrimSpace(os.Getenv(capacityProfileOutEnv))
+}
+
+// fetchCapacityProfileFile downloads one binary pprof profile (path is the
+// profile name under the pprof prefix, query appended verbatim) to disk.
+// It is only used when AIP_CAPACITY_PPROF_OUT names an artifact directory;
+// failures are reported to the caller, never silently swallowed there.
+func fetchCapacityProfileFile(ctx context.Context, baseURL, prefix, path, query, dest string) error {
+	url := strings.TrimRight(baseURL, "/") + strings.TrimRight(prefix, "/") + path + query
+	client := &http.Client{Timeout: capacityProfileClientTimeout(ctx), Transport: &http.Transport{Proxy: nil, DisableCompression: true}}
+	defer client.CloseIdleConnections()
+	resp, err := capacityProfileGet(ctx, client, url)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	f, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 func fetchCapacityGoroutineCount(ctx context.Context, baseURL, prefix string) (int, error) {
 	if strings.TrimSpace(prefix) == "" {
 		return 0, fmt.Errorf("pprof endpoint is disabled")
@@ -913,7 +984,7 @@ func fetchCapacityGoroutineCount(ctx context.Context, baseURL, prefix string) (i
 	return parseCapacityGoroutineCount(strings.TrimSpace(line))
 }
 
-func runPacedTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *CapacityPlan, concurrency int, pprofPath string, _ *bufio.Writer, resourcesTSV *bufio.Writer) CapacityTierResult {
+func runPacedTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *capacity.CapacityPlan, concurrency int, pprofPath string, _ *bufio.Writer, resourcesTSV *bufio.Writer) capacity.CapacityTierResult {
 	t.Helper()
 	pid := h.cmd.Process.Pid
 	pprofStart, pprofStartErr := fetchCapacityPprof(t.Context(), h.BaseURL(), pprofPath, false)
@@ -927,7 +998,7 @@ func runPacedTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *Capaci
 	phaseTimeout := window + time.Duration(plan.Load.DrainSeconds)*time.Second + 15*time.Second
 
 	proxyAgg := newPacedAggregator(concurrency, "proxy", time.Now(), plan, nil, nil)
-	var resources []CapacityResourceSample
+	var resources []capacity.CapacityResourceSample
 	stopResources := make(chan struct{})
 	resourcesDone := make(chan struct{})
 	go func() {
@@ -951,6 +1022,46 @@ func runPacedTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *Capaci
 			}
 		}
 	}()
+	profileDir := capacityProfileOutDir()
+	profileTierDir := ""
+	if profileDir != "" && strings.TrimSpace(pprofPath) != "" {
+		profileTierDir = filepath.Join(profileDir, fmt.Sprintf("tier-%d", concurrency))
+		if err := os.MkdirAll(profileTierDir, 0o755); err != nil {
+			t.Logf("capacity: profile dir %s: %v", profileTierDir, err)
+			profileTierDir = ""
+		}
+	}
+	if profileTierDir != "" {
+		bg := t.Context()
+		if err := fetchCapacityProfileFile(bg, h.BaseURL(), pprofPath, "/heap", "", filepath.Join(profileTierDir, "heap-before.prof")); err != nil {
+			t.Logf("capacity: heap-before profile: %v", err)
+		}
+		if err := fetchCapacityProfileFile(bg, h.BaseURL(), pprofPath, "/goroutine", "", filepath.Join(profileTierDir, "goroutine-before.prof")); err != nil {
+			t.Logf("capacity: goroutine-before profile: %v", err)
+		}
+		cpuSeconds := max(5, int(window.Seconds()*4/5))
+		go func() {
+			ctx, cancel := context.WithTimeout(bg, time.Duration(cpuSeconds)*time.Second+30*time.Second)
+			defer cancel()
+			query := fmt.Sprintf("?seconds=%d", cpuSeconds)
+			if err := fetchCapacityProfileFile(ctx, h.BaseURL(), pprofPath, "/profile", query, filepath.Join(profileTierDir, "cpu.prof")); err != nil {
+				t.Logf("capacity: cpu profile: %v", err)
+			}
+		}()
+		go func() {
+			timer := time.NewTimer(window / 2)
+			defer timer.Stop()
+			<-timer.C
+			ctx, cancel := context.WithTimeout(bg, 60*time.Second)
+			defer cancel()
+			if err := fetchCapacityProfileFile(ctx, h.BaseURL(), pprofPath, "/heap", "", filepath.Join(profileTierDir, "heap-mid.prof")); err != nil {
+				t.Logf("capacity: heap-mid profile: %v", err)
+			}
+			if err := fetchCapacityProfileFile(ctx, h.BaseURL(), pprofPath, "/goroutine", "", filepath.Join(profileTierDir, "goroutine-mid.prof")); err != nil {
+				t.Logf("capacity: goroutine-mid profile: %v", err)
+			}
+		}()
+	}
 	proxyCtx, proxyCancel := context.WithTimeout(t.Context(), phaseTimeout)
 	start := time.Now()
 	proxyAgg.start = start
@@ -968,6 +1079,15 @@ func runPacedTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *Capaci
 	cpuOK = cpuOK && cpuEndOK
 	pprofEnd, pprofEndErr := fetchCapacityPprof(t.Context(), h.BaseURL(), pprofPath, true)
 	goroutinesEnd, goroutinesEndErr := fetchCapacityGoroutineCount(t.Context(), h.BaseURL(), pprofPath)
+	if profileTierDir != "" {
+		bg := t.Context()
+		if err := fetchCapacityProfileFile(bg, h.BaseURL(), pprofPath, "/heap", "", filepath.Join(profileTierDir, "heap-after.prof")); err != nil {
+			t.Logf("capacity: heap-after profile: %v", err)
+		}
+		if err := fetchCapacityProfileFile(bg, h.BaseURL(), pprofPath, "/goroutine", "", filepath.Join(profileTierDir, "goroutine-after.prof")); err != nil {
+			t.Logf("capacity: goroutine-after profile: %v", err)
+		}
+	}
 
 	result := proxyAgg.finish(end.Sub(start), proxyUpstream, resources, nil)
 	result.Workload = plan.Workload
@@ -1003,7 +1123,7 @@ func runPacedTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *Capaci
 		result.Paced.ProxyAddedPerEventPairs = controlResult.Paced.ProxyAddedPerEventPairs
 		result.Paced.ProxyAddedPerEventTruncated = proxyAgg.pairedDropped > 0 || controlResult.Paced.ProxyAddedPerEventTruncated
 	}
-	result.Control = &CapacityControl{
+	result.Control = &capacity.CapacityControl{
 		Requests:  controlResult.Requests,
 		Completed: controlResult.Completed,
 		Errors:    controlResult.Errors,
@@ -1040,17 +1160,17 @@ func runPacedTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *Capaci
 
 // --- tests ---
 
-func pacedTestPlan(frontend string, intervalMs, chunkEvents int) *CapacityPlan {
-	plan := minimalCapacityPlan()
+func pacedTestPlan(frontend string, intervalMs, chunkEvents int) *capacity.CapacityPlan {
+	plan := capacity.MinimalCapacityPlan()
 	plan.Frontend = frontend
-	plan.Scenario = CapacityScenarioPaced
-	plan.Paced = &CapacityPaced{EventIntervalMs: intervalMs, DeltaTextBytes: 40}
-	plan.Shapes = []CapacityShape{{
+	plan.Scenario = capacity.CapacityScenarioPaced
+	plan.Paced = &capacity.CapacityPaced{EventIntervalMs: intervalMs, DeltaTextBytes: 40}
+	plan.Shapes = []capacity.CapacityShape{{
 		Name: "small", BodyBytes: 4096, HistoryMessages: 2,
 		SystemBytes: 512, ToolResultBytes: 0, ToolCount: 1,
 	}}
-	plan.Mix = []CapacityMix{{Shape: "small", Weight: 1}}
-	plan.Output = CapacityOutput{
+	plan.Mix = []capacity.CapacityMix{{Shape: "small", Weight: 1}}
+	plan.Output = capacity.CapacityOutput{
 		Tokens: chunkEvents, ChunkEvents: chunkEvents,
 		TTFTms: 5, BetweenEventsMs: intervalMs,
 	}
@@ -1083,20 +1203,20 @@ func TestCapacityPlanPaced(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		mutate func(*CapacityPlan)
+		mutate func(*capacity.CapacityPlan)
 		want   string
 	}{
-		{"zero interval", func(p *CapacityPlan) { p.Paced.EventIntervalMs = 0 }, "event_interval_ms"},
-		{"short delta", func(p *CapacityPlan) { p.Paced.DeltaTextBytes = 8 }, "delta_text_bytes"},
-		{"session", func(p *CapacityPlan) {
-			p.Workload = CapacityWorkloadSession
-			p.Session = &CapacitySession{}
+		{"zero interval", func(p *capacity.CapacityPlan) { p.Paced.EventIntervalMs = 0 }, "event_interval_ms"},
+		{"short delta", func(p *capacity.CapacityPlan) { p.Paced.DeltaTextBytes = 8 }, "delta_text_bytes"},
+		{"session", func(p *capacity.CapacityPlan) {
+			p.Workload = capacity.CapacityWorkloadSession
+			p.Session = &capacity.CapacitySession{}
 		}, "cold workload"},
-		{"fixed work", func(p *CapacityPlan) { p.Load.TurnsPerWorker = 3 }, "turns_per_worker"},
-		{"warmup", func(p *CapacityPlan) { p.Load.WarmupSeconds = 1 }, "warmup_seconds"},
-		{"zero chunk events", func(p *CapacityPlan) { p.Output.ChunkEvents = 0 }, "chunk_events"},
-		{"paced block without scenario", func(p *CapacityPlan) { p.Scenario = "" }, "requires scenario"},
-		{"unknown scenario", func(p *CapacityPlan) { p.Scenario = "bogus" }, "scenario"},
+		{"fixed work", func(p *capacity.CapacityPlan) { p.Load.TurnsPerWorker = 3 }, "turns_per_worker"},
+		{"warmup", func(p *capacity.CapacityPlan) { p.Load.WarmupSeconds = 1 }, "warmup_seconds"},
+		{"zero chunk events", func(p *capacity.CapacityPlan) { p.Output.ChunkEvents = 0 }, "chunk_events"},
+		{"paced block without scenario", func(p *capacity.CapacityPlan) { p.Scenario = "" }, "requires scenario"},
+		{"unknown scenario", func(p *capacity.CapacityPlan) { p.Scenario = "bogus" }, "scenario"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1297,7 +1417,7 @@ func TestPacedHistogram_OverflowBeyondSupportedRangeIsCounted(t *testing.T) {
 	if !strings.Contains(string(encoded), `"overflow_count":2`) {
 		t.Fatalf("overflow percentiles JSON = %s, want overflow_count=2", encoded)
 	}
-	short, err := json.Marshal(CapacityPercentiles{Count: 1, P50: 10})
+	short, err := json.Marshal(capacity.CapacityPercentiles{Count: 1, P50: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1314,7 +1434,7 @@ func TestPacedAggregator_FinishReportsElapsedOverflow(t *testing.T) {
 	}
 	agg.elapsedLive.add(901 * time.Second)
 	agg.elapsedLive.add(950 * time.Second)
-	result := agg.finish(time.Second, CapacityUpstreamSnapshot{}, nil, nil)
+	result := agg.finish(time.Second, capacity.CapacityUpstreamSnapshot{}, nil, nil)
 	if result.Paced == nil {
 		t.Fatal("finish returned no paced summary")
 	}
@@ -1338,7 +1458,7 @@ func TestPacedAggregator_PairsSampledPerEventOffsets(t *testing.T) {
 	control := newPacedAggregator(2, "control", time.Now(), plan, nil, proxy.pairedOffsets)
 	control.add(sample(40*time.Millisecond, 50*time.Millisecond))
 	// Proxy seq 2 has no control counterpart and must be excluded.
-	result := control.finish(time.Second, CapacityUpstreamSnapshot{}, nil, nil)
+	result := control.finish(time.Second, capacity.CapacityUpstreamSnapshot{}, nil, nil)
 	if result.Paced == nil || result.Paced.ProxyAddedPerEventPairs != 2 {
 		t.Fatalf("paired result = %+v", result.Paced)
 	}
@@ -1443,11 +1563,11 @@ func TestPacedRun_CancellationIsCountedAndCleanedUp(t *testing.T) {
 }
 
 func TestClassifyPacedTier_AttributesShortfall(t *testing.T) {
-	mk := func(completed, errs, achieved int, class string) CapacityTierResult {
-		r := CapacityTierResult{
+	mk := func(completed, errs, achieved int, class string) capacity.CapacityTierResult {
+		r := capacity.CapacityTierResult{
 			Concurrency: 8, Completed: completed, Errors: errs,
 			AchievedConcurrency: int64(achieved),
-			Paced: &CapacityPacedSummary{
+			Paced: &capacity.CapacityPacedSummary{
 				StreamsAttempted: 8, StreamsCompleted: completed,
 				DeliveryRateRatio: 1, SteadyConcurrencyMean: 8, SteadyUpstreamMean: 8,
 			},
@@ -1459,7 +1579,7 @@ func TestClassifyPacedTier_AttributesShortfall(t *testing.T) {
 	}
 	cases := []struct {
 		name           string
-		proxy, control CapacityTierResult
+		proxy, control capacity.CapacityTierResult
 		want           string
 	}{
 		{"measured", mk(8, 0, 8, ""), mk(8, 0, 8, ""), pacedVerdictMeasured},

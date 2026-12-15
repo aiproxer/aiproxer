@@ -1,0 +1,28 @@
+{
+  "id": "gemini-text-terminal",
+  "doc": "https://ai.google.dev/api/generate-content \u2014 streamGenerateContent returns SSE data chunks of GenerateContentResponse; the terminal chunk carries candidates[0].finishReason STOP and usageMetadata",
+  "frontend": "gemini",
+  "backend_kind": "gemini",
+  "backend_base_suffix": "",
+  "client_path": "/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse",
+  "client_body": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Say hello in a few words."
+          }
+        ]
+      }
+    ],
+    "generationConfig": {}
+  },
+  "backend_env": {
+    "GEMINI_API_KEY": "acceptance-test-key"
+  },
+  "discovery_model": "gemini-2.0-flash",
+  "upstream_status": 200,
+  "upstream_content_type": "text/event-stream",
+  "upstream_body": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello \"}],\"role\":\"model\"},\"index\":0}],\"modelVersion\":\"gemini-2.0-flash\"}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"world\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"modelVersion\":\"gemini-2.0-flash\",\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":7,\"totalTokenCount\":18}}\n\n"
+}

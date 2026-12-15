@@ -24,6 +24,7 @@ func scalarDenseJSON(size int) ([]byte, int) {
 }
 
 func TestJSONScalarMappingRepair_SemanticsAndRawRanges(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`[9007199254740993,-0,1.2300e+04,true,false,null,"\u0061ccepted-secret"] trailing ignored`,
 		`{"z":false,"a":0,"a":1.00e-02,"nested":[null,true]}`,
@@ -92,6 +93,7 @@ func canonicalScalarMappingTokens(value any, out *[]string) {
 }
 
 func TestJSONScalarMappingRepair_OuterValidationRejectsMalformedFirstValue(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{`[01]`, `[1e]`, `[truefalse]`, `{"a":nul}`, `[-]`, `[1,]`, `{"a":false`, strings.Repeat("[", 10001) + "0" + strings.Repeat("]", 10001)} {
 		if _, err := decodedJSONOccurrenceMappings([]byte(raw)); err == nil {
 			t.Fatal("outer validation accepted malformed or over-depth first value")
@@ -100,6 +102,7 @@ func TestJSONScalarMappingRepair_OuterValidationRejectsMalformedFirstValue(t *te
 }
 
 func TestJSONScalarMappingRepair_NearLimitBetterLeaksRedaction(t *testing.T) {
+	t.Parallel()
 	raw, scalars := scalarDenseJSON(DefaultScanMaxBytes)
 	if !json.Valid(raw) || len(raw) > DefaultScanMaxBytes || len(raw) < DefaultScanMaxBytes-128 || scalars < 100000 {
 		t.Fatal("near-limit scalar-dense fixture invalid")
@@ -151,6 +154,7 @@ func scalarMappingRepairGuard(tb testing.TB) (sdk.Guard, sdk.Services) {
 }
 
 func TestJSONScalarMappingRepair_UnsupportedScalarsAndKeysBlock(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{`[true,"safe"]`, `{"12345678901234567890":"safe"}`, `[12345678901234567890,"safe"]`} {
 		secret := "12345678901234567890"
 		if strings.Contains(raw, "true") {

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -502,9 +503,19 @@ func (s *Store) AppendTranscript(ctx context.Context, item domain.TranscriptItem
 	if !row.rec.Policy.TranscriptEnabled {
 		return domain.ErrTranscriptDisabled
 	}
+	// Allocation at MaxInt64 must fail before charging, never wrap to MinInt64.
+	if item.Seq <= row.transcriptMaxSeq && row.transcriptMaxSeq == math.MaxInt64 {
+		return domain.ErrSeqOverflow
+	}
 	fields := evidenceStrings{(*string)(&item.SessionID), (*string)(&item.TurnID), &item.EventKind, &item.PayloadRef}
 	if s.itemCapReachedLocked(row) || !s.chargeEvidenceLocked(row, transcriptRowBytes+fields.bytes()) {
 		return domain.ErrEvidenceRetentionLimit
+	}
+	// Allocate in-lock when the caller did not supply a fresh seq (zero, stale,
+	// or duplicate), matching the durable adapters' in-transaction allocation.
+	// An explicit seq above the current maximum is honored verbatim.
+	if item.Seq <= row.transcriptMaxSeq {
+		item.Seq = row.transcriptMaxSeq + 1
 	}
 	fields.clone()
 	row.transcript = append(row.transcript, item)
@@ -520,6 +531,9 @@ func (s *Store) NextTranscriptSeq(ctx context.Context, id domain.SessionID) (int
 	row, ok := s.byID[id]
 	if !ok {
 		return 0, domain.ErrSessionNotFound
+	}
+	if row.transcriptMaxSeq == math.MaxInt64 {
+		return 0, domain.ErrSeqOverflow
 	}
 	return row.transcriptMaxSeq + 1, nil
 }
@@ -584,13 +598,16 @@ func (s *Store) NextAuditSeq(ctx context.Context, id domain.SessionID) (int64, e
 	if !ok {
 		return 0, domain.ErrSessionNotFound
 	}
-	return nextAuditSeqLocked(row), nil
+	return nextAuditSeqLocked(row)
 }
 
 // nextAuditSeqLocked returns the next audit sequence number for row.
 // Caller must hold s.mu.
-func nextAuditSeqLocked(row *sessionRow) int64 {
-	return row.auditMaxSeq + 1
+func nextAuditSeqLocked(row *sessionRow) (int64, error) {
+	if row.auditMaxSeq == math.MaxInt64 {
+		return 0, domain.ErrSeqOverflow
+	}
+	return row.auditMaxSeq + 1, nil
 }
 
 func (s *Store) AppendAudit(ctx context.Context, item domain.AuditItem) (err error) {
@@ -601,9 +618,16 @@ func (s *Store) AppendAudit(ctx context.Context, item domain.AuditItem) (err err
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
+	// Allocation at MaxInt64 must fail before charging, never wrap to MinInt64.
+	if item.Seq <= row.auditMaxSeq && row.auditMaxSeq == math.MaxInt64 {
+		return domain.ErrSeqOverflow
+	}
 	fields := evidenceStrings{(*string)(&item.SessionID), (*string)(&item.TurnID), &item.Action, &item.Result}
 	if s.itemCapReachedLocked(row) || !s.chargeEvidenceLocked(row, auditRowBytes+fields.bytes()) {
 		return domain.ErrEvidenceRetentionLimit
+	}
+	if item.Seq <= row.auditMaxSeq {
+		item.Seq = row.auditMaxSeq + 1
 	}
 	fields.clone()
 	row.audit = append(row.audit, item)

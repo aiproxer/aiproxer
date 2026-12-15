@@ -59,9 +59,9 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		Operation:        string(op),
 		DeliveryMode:     string(delivery),
 		TransportMode:    string(transport),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &msg}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &msg}},
 		}},
 	}
 	return &memStream{
@@ -814,9 +814,9 @@ func TestExecute_Tools_FailClosed(t *testing.T) {
 		Operation:        string(aipapi.OperationOpenAIChatCompletions),
 		DeliveryMode:     string(aipapi.DeliveryModeStreaming),
 		TransportMode:    string(aipapi.TransportModeStreaming),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &msg}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &msg}},
 		}},
 		Tools: []backendplugin.ToolDef{{
 			Name:           "weather_lookup",
@@ -848,6 +848,21 @@ func TestService_Describe(t *testing.T) {
 	desc, err := svc.Describe(context.Background())
 	if err != nil {
 		t.Fatalf("describe: %v", err)
+	}
+	if desc.ProtocolMajor != backendplugin.ProtocolMajorV2 || desc.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", desc.ProtocolMajor, desc.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range desc.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", desc.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", desc.Features)
 	}
 
 	if desc.PluginID != service.PluginID {

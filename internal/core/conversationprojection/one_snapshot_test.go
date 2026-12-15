@@ -27,7 +27,7 @@ func TestOneSnapshotNoPerCandidateIO(t *testing.T) {
 	// Build worst-case snapshot: 64 overlays 256 KiB + 4096 tags is not needed for per-candidate, but we test with 64.
 	snap := benchSnapshot64Overlays256KiB()
 	reader := &oneSnapshotReader{snap: snap}
-	base := benchCallWithMessages(10)
+	base := benchCallWithItems(10)
 
 	// Simulate runtime: one snapshot per logical turn.
 	s, err := reader.Snapshot(context.Background(), "a-leg-1")
@@ -66,7 +66,7 @@ func TestOneSnapshotNoPerCandidateIO_4096Tags(t *testing.T) {
 	t.Parallel()
 	snap := benchSnapshot4096Tags()
 	reader := &oneSnapshotReader{snap: snap}
-	base := benchCallWithMessages(20)
+	base := benchCallWithItems(20)
 	s, _ := reader.Snapshot(context.Background(), "a-leg")
 	require.Equal(t, int64(1), reader.count.Load())
 	_, _, err := conversationprojection.Project(base, s)

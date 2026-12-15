@@ -13,7 +13,7 @@ func contractBase(exec aipsdk.BackendExecutionClass) manifest.Manifest {
 	return manifest.Manifest{
 		Schema: manifest.SchemaV1, PluginID: "io.x.y", Version: "1", BuildID: "b",
 		Executable: "bin/x", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		ProtocolMajor: 1, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
+		ProtocolMajor: backendplugin.ProtocolMajorV2, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
 		Exports: []manifest.Export{{
 			Kind: "k", CredentialMode: backendplugin.CredentialModeStatic,
 			AccessScope: backendplugin.AccessScopeAny, ProcessSharing: backendplugin.ProcessSharingPerInstance,

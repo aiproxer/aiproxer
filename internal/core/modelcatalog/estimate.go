@@ -137,15 +137,12 @@ func canonicalMessageBytes(call aipapi.Call) int64 {
 	for _, m := range call.Instructions {
 		n = addSaturatingInt64(n, messageBytes(m))
 	}
-	for _, m := range call.Messages {
-		n = addSaturatingInt64(n, messageBytes(m))
-	}
 	return n
 }
 
 // canonicalItemBytes sizes item-authority content, not retained Go memory.
-// The item trajectory is the request content when Call.Items carries authority;
-// Instructions and Messages are empty then. Item.PayloadBytes is deliberately
+// The item trajectory is the request content when Call.Items carries authority.
+// Item.PayloadBytes is deliberately
 // NOT used here: it charges struct and slice storage, which is unrelated to the
 // bytes sent to the model and can falsely exceed a context limit for many small
 // items.

@@ -131,8 +131,8 @@ func TestIntegration_refclientMultimodalCanonicalParts(t *testing.T) {
 		t.Fatal("expected captured call")
 	}
 	call := testkit.MustAIPCall(t, v)
-	if len(call.Messages) != 0 || len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage {
-		t.Fatalf("expected one message item and no legacy messages, got items=%+v messages=%+v", call.Items, call.Messages)
+	if !call.HasItemAuthority() || len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage {
+		t.Fatalf("expected one message item under item authority, got items=%+v", call.Items)
 	}
 	content := call.Items[0].Content
 	if len(content) < 3 {

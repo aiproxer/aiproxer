@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func testPreOutputFallback(t *testing.T) {
 	fallback := newOpenAILegacyProvider(t, canary, fallbackAnswer)
 	h := startFailureSUT(t, canary, primary, fallback)
 
-	wire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
 	failures := failureContext{sut: h, provider: fallback, wire: wire}
 	writeFailureProviderLogs(h, primary, fallback)
 	if err := checkOpenAIStream(wire, fallbackAnswer, h.evidence.redact); err != nil {
@@ -156,7 +157,7 @@ func testPreOutputFallback(t *testing.T) {
 	primaryScript := failureScript(failurePrimaryContent,
 		fakeUsage{PromptTokens: 12, CompletionTokens: 4, TotalTokens: 16})
 	primary.SetScript(primaryScript)
-	followUp := doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
+	followUp := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
 	followUpFailures := failureContext{sut: h, provider: primary, wire: followUp}
 	if err := checkOpenAIStream(followUp, primaryScript, h.evidence.redact); err != nil {
 		failf(t, followUpFailures, "pre_output_fallback follow-up: %v", err)
@@ -186,7 +187,7 @@ func testPostOutputNoRetry(t *testing.T) {
 	fallback := newOpenAILegacyProvider(t, canary, fallbackAnswer)
 	h := startFailureSUT(t, canary, primary, fallback)
 
-	wire := doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
+	wire := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
 	failures := failureContext{sut: h, provider: primary, wire: wire}
 	writeFailureProviderLogs(h, primary, fallback)
 	if err := checkOpenAILegacyStreamError(wire, primaryScript.content(), h.evidence.redact); err != nil {
@@ -202,7 +203,7 @@ func testPostOutputNoRetry(t *testing.T) {
 
 	// The same process serves a new request after the stream failure.
 	primary.SetFault(faultNone, 0)
-	followUp := doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
+	followUp := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
 	followUpFailures := failureContext{sut: h, provider: primary, wire: followUp}
 	if err := checkOpenAIStream(followUp, primaryScript, h.evidence.redact); err != nil {
 		failf(t, followUpFailures, "post_output_no_retry follow-up: %v", err)
@@ -231,7 +232,11 @@ func testClientCancel(t *testing.T) {
 	fallback := newOpenAILegacyProvider(t, canary, fallbackAnswer)
 	h := startFailureSUT(t, canary, primary, fallback)
 
-	observed, err := cancelAfterFirstStreamEvent(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
+	// The sut wrapper records the cancelled exchange as a partial wire
+	// before returning, so no failf below can abort the journey with its
+	// observed bytes unscanned. The follow-up exchange below is complete
+	// and proves absence over a whole response.
+	observed, err := h.cancelAfterFirstStreamEvent(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
 	failures := failureContext{sut: h, provider: primary, wire: observed.wire}
 	writeFailureProviderLogs(h, primary, fallback)
 	if err != nil {
@@ -255,13 +260,12 @@ func testClientCancel(t *testing.T) {
 	if got := primary.RequestCount(); got != 1 {
 		failf(t, failures, "client_cancel: primary provider received %d request(s), want exactly the cancelled one", got)
 	}
-
 	// A new request through the same process must succeed.
 	primary.SetFault(faultNone, 0)
 	recoveryScript := failureScript(failureRecoveryContent,
 		fakeUsage{PromptTokens: 15, CompletionTokens: 8, TotalTokens: 23})
 	primary.SetScript(recoveryScript)
-	followUp := doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
+	followUp := h.doJSON(t.Context(), h.BaseURL()+openAIChatPath, failureRequestBody(true))
 	followUpFailures := failureContext{sut: h, provider: primary, wire: followUp}
 	if err := checkOpenAIStream(followUp, recoveryScript, h.evidence.redact); err != nil {
 		failf(t, followUpFailures, "client_cancel follow-up: %v", err)
@@ -279,6 +283,68 @@ func testClientCancel(t *testing.T) {
 	writeFailureProviderLogs(h, primary, fallback)
 	t.Logf("client cancel passed: provider observed cancellation %s after the client cancel; partial client transcript in %s",
 		cancelledAt.Sub(observed.cancelAt).Round(time.Millisecond), h.evidence.dir)
+}
+
+// TestSUTCancelAfterFirstStreamEventRecordsCancelledWire proves the
+// recording sut wrapper retains the cancelled exchange for the
+// cleanup-time canary proof before returning to journey code, so no
+// failf check in the journey can abort it unscanned: a canary in the
+// observed first frame must be reported, and a clean cancelled frame
+// must not trip the proof.
+func TestSUTCancelAfterFirstStreamEventRecordsCancelledWire(t *testing.T) {
+	t.Parallel()
+	newSUT := func(t *testing.T, firstEvent string) *sut {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", firstEvent)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		}))
+		t.Cleanup(server.Close)
+		return &sut{
+			addr:     strings.TrimPrefix(server.URL, "http://"),
+			evidence: &evidence{t: t, canary: testCanary},
+		}
+	}
+	cancelOnce := func(t *testing.T, h *sut) {
+		t.Helper()
+		observed, err := h.cancelAfterFirstStreamEvent(t.Context(), "http://"+h.addr+openAIChatPath, []byte(`{"stream":true}`))
+		if err != nil {
+			t.Fatalf("cancelAfterFirstStreamEvent: %v", err)
+		}
+		if observed.wire == nil || observed.firstEvent == "" {
+			t.Fatalf("cancelled exchange = %+v, want a captured first frame", observed)
+		}
+	}
+
+	t.Run("canary in cancelled frame is reported", func(t *testing.T) {
+		t.Parallel()
+		h := newSUT(t, "boom "+testCanary)
+		cancelOnce(t, h)
+		absence := h.canaryAbsenceErrors(false)
+		if absence == nil {
+			t.Fatal("canaryAbsenceErrors = nil, want the cancelled wire scanned")
+		}
+		if !strings.Contains(absence.Error(), "canary appeared") {
+			t.Fatalf("canaryAbsenceErrors = %q, want a canary-appeared error", absence)
+		}
+		if strings.Contains(absence.Error(), testCanary) {
+			t.Fatalf("canaryAbsenceErrors leaked the canary itself: %q", absence)
+		}
+	})
+
+	t.Run("clean cancelled frame stays silent", func(t *testing.T) {
+		t.Parallel()
+		h := newSUT(t, `{"choices":[{"delta":{"content":"hi"}}]}`)
+		cancelOnce(t, h)
+		if err := h.canaryAbsenceErrors(false); err != nil {
+			t.Fatalf("canaryAbsenceErrors = %v, want nil for a clean cancelled wire", err)
+		}
+	})
 }
 
 // checkOpenAILegacyStreamError proves the client stream ended with the OpenAI
@@ -368,14 +434,29 @@ type cancelledStream struct {
 	wire       *clientWire
 }
 
-// cancelAfterFirstStreamEvent posts a streaming request, reads until the first
+// cancelAfterFirstStreamEvent performs the cancelled-stream exchange and
+// records it as a deliberately partial wire for the cleanup-time canary
+// proof before returning, so no journey check after this call can abort
+// (failf is t.Fatalf) with the observed bytes unscanned: the proof scans
+// the bytes the client actually received without demanding absence from
+// the unread suffix. Journey code must use this spelling; the
+// package-level exchangeCancelAfterFirstStreamEvent does not record.
+func (h *sut) cancelAfterFirstStreamEvent(ctx context.Context, url string, body []byte) (cancelledStream, error) {
+	observed, err := exchangeCancelAfterFirstStreamEvent(ctx, url, body)
+	if observed.wire != nil {
+		h.recordWire(observed.wire, true)
+	}
+	return observed, err
+}
+
+// exchangeCancelAfterFirstStreamEvent posts a streaming request, reads until the first
 // dispatched SSE frame, then cancels the client context and closes the body. The
 // returned transcript keeps the request, the observed status and headers, every
 // byte read before the intentional cancellation, and any HTTP or read error, so a
 // failed journey can render the same client witness as an uncancelled one. The
 // deliberately stalled response is never drained to EOF: reading stops at the
 // first frame, and the capture is bounded by clientBodyLimit.
-func cancelAfterFirstStreamEvent(parent context.Context, url string, body []byte) (cancelledStream, error) {
+func exchangeCancelAfterFirstStreamEvent(parent context.Context, url string, body []byte) (cancelledStream, error) {
 	observed := cancelledStream{wire: &clientWire{Method: http.MethodPost, URL: url, RequestBody: body}}
 	ctx, cancel := context.WithTimeout(parent, cancelReadBound)
 	defer cancel()

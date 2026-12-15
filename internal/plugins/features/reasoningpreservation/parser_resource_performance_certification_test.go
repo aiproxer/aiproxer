@@ -205,7 +205,7 @@ func TestCertify_DisabledMode_NoSurrogateState(t *testing.T) {
 	require.NoError(t, obs.Observe(t.Context(), aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: "hello reasoning"}))
 	require.NoError(t, obs.Finish(t.Context(), response.OutcomeSuccessReleased))
 	xform := reasoningpreservation.NewAttemptTransform(cfg, store)
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "q"}}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}}}}
 	_, err = xform.HandleAttempt(t.Context(), call, request.AttemptMeta{
 		BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-disabled"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}},
 	}, request.Services{})
@@ -264,7 +264,7 @@ compression:
 	})
 	xformD := reasoningpreservation.NewAttemptTransform(disabledCfg, storeD)
 	xformS := reasoningpreservation.NewAttemptTransform(shadowCfg, storeS)
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "q"}}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}}}}
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-overhead"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}}
 	disabledAllocs := testing.AllocsPerRun(200, func() {
 		_, _ = xformD.HandleAttempt(t.Context(), call, meta, request.Services{})

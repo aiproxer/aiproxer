@@ -518,16 +518,6 @@ func TestCompact_UnsupportedSemanticsZeroNetwork(t *testing.T) {
 			wantErr: ErrUnrepresentable,
 		},
 		{
-			name: "conflicting_authority",
-			call: func() aipapi.Call {
-				c := itemAuthorityCompactCall()
-				c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("y")}}}
-				return c
-			}(),
-			cand:    routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}},
-			wantErr: aipapi.ErrInvalidCall,
-		},
-		{
 			name:    "unknown_operation",
 			call:    openResponsesCall(aipapi.Operation("example.unknown")),
 			wantErr: ErrOperationUnsupported,

@@ -227,7 +227,7 @@ func TestCodexCompanionStandardComposition_OrdinaryAttemptGetsTrustedMarker(t *t
 	if !observer {
 		t.Fatal("surfaced-winner observer must remain feature-owned")
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	_, err = transform.HandleAttempt(context.Background(), &call, request.AttemptMeta{
 		BackendID: "codex-process-instance", Model: "arbitrary-future-codex-model",
 		ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1}},

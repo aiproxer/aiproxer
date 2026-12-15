@@ -15,7 +15,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
-	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -72,7 +71,7 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 		}
 		notStored := false
 		dec.store = &notStored
-		dec.Call.Extensions[openaicontrols.ResponsesStore] = jsoncodec.RawMessage("false")
+		dec.Call.Extensions[responsesStoreFalseKey(h.Config.StrictStore)] = jsoncodec.RawMessage("false")
 		observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
 		diag.ReportProtocolDegradation(ctx, h.logger(), observer, diag.DegradedResponsesStoreWithoutPrincipal)
 		return nil
@@ -80,7 +79,7 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 	if owned && dec.store == nil && dec.previousResponseID == "" && h.Config.StatelessByDefault {
 		notStored := false
 		dec.store = &notStored
-		dec.Call.Extensions[openaicontrols.ResponsesStore] = jsoncodec.RawMessage("false")
+		dec.Call.Extensions[responsesStoreFalseKey(h.Config.StrictStore)] = jsoncodec.RawMessage("false")
 		observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
 		diag.ReportProtocolDegradation(ctx, h.logger(), observer, diag.DegradedResponsesStoreStatelessByDefault)
 		return nil
@@ -128,7 +127,6 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 		}
 		call := dec.Call
 		call.Items = append(trajectory.Items, newItems...)
-		call.Messages = nil
 		aipcont.MarkMaterialized(call)
 		if err := call.Validate(); err != nil {
 			return responseControlError{http.StatusBadRequest, "unsupported_parameter", "input", "Input conflicts with the previous response trajectory"}

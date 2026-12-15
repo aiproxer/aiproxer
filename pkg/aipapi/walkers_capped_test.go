@@ -6,22 +6,21 @@ import (
 
 // TestNormalizedItemsCapped_PrefixMatchesFull proves the bounded projection
 // pays only for the retained prefix: the first max entries equal the full
-// trajectory's prefix, for both legacy and item-authoritative calls.
+// trajectory's prefix.
 func TestNormalizedItemsCapped_PrefixMatchesFull(t *testing.T) {
 	t.Parallel()
-	legacy := Call{
-		Instructions: []Message{{Role: RoleSystem, Parts: []Part{TextPart("sys")}}},
-		Messages: []Message{
-			{Role: RoleUser, Parts: []Part{TextPart("a")}},
-			{Role: RoleUser, Parts: []Part{TextPart("b")}},
-			{Role: RoleUser, Parts: []Part{TextPart("c")}},
-		},
+	textItem := func(text string) Item {
+		return Item{Kind: ItemKindMessage, Role: RoleUser, Content: []ContentPart{{Kind: ContentPartText, Text: text}}}
 	}
-	full := NormalizedItems(legacy)
+	call := Call{
+		Instructions: []Message{{Role: RoleSystem, Parts: []Part{TextPart("sys")}}},
+		Items:        []Item{textItem("a"), textItem("b"), textItem("c")},
+	}
+	full := NormalizedItems(call)
 	if len(full) != 4 {
 		t.Fatalf("full=%d want 4", len(full))
 	}
-	capped := NormalizedItemsCapped(legacy, 2)
+	capped := NormalizedItemsCapped(call, 2)
 	if len(capped) != 2 {
 		t.Fatalf("capped=%d want 2", len(capped))
 	}
@@ -30,10 +29,10 @@ func TestNormalizedItemsCapped_PrefixMatchesFull(t *testing.T) {
 			t.Fatalf("capped[%d] diverges from full prefix", i)
 		}
 	}
-	if got := NormalizedItemsCapped(legacy, 0); len(got) != len(full) {
+	if got := NormalizedItemsCapped(call, 0); len(got) != len(full) {
 		t.Fatalf("non-positive max=%d want full %d", len(got), len(full))
 	}
-	if got := NormalizedItemsCapped(legacy, 100); len(got) != len(full) {
+	if got := NormalizedItemsCapped(call, 100); len(got) != len(full) {
 		t.Fatalf("overlarge max=%d want full %d", len(got), len(full))
 	}
 
@@ -48,7 +47,7 @@ func TestNormalizedItemsCapped_PrefixMatchesFull(t *testing.T) {
 	if got := NormalizedItemsCapped(items, 0); len(got) != 3 {
 		t.Fatalf("item uncapped=%d want 3", len(got))
 	}
-	items.Instructions = legacy.Instructions
+	items.Instructions = call.Instructions
 	for _, max := range []int{1, 2, 4, 100, 0} {
 		got := NormalizedItemsCapped(items, max)
 		wantLen := 4

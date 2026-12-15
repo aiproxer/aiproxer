@@ -79,7 +79,9 @@ func assessOmittedFinish(attempt *attemptSession, p *responsePipeline, ev aipapi
 		return omitFinishNotApplicable
 	}
 	started := make(map[string]struct{})
-	meaningfulContent := false
+	// Dropped text/default-kind events contribute their compact facts; the
+	// retained scan below still owns tool boundaries and seeded literals.
+	meaningfulContent := p.omitMeaningfulContent()
 	survivingTools := false
 	scan := func(events []aipapi.Event) {
 		for _, seen := range events {

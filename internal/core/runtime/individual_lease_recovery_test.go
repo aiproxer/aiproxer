@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -76,6 +77,62 @@ func queueRecoveryLease(t *testing.T, recovery *IndividualLeaseRecovery, provide
 	}
 	st.releaseBoundExecutable()
 	return gen
+}
+
+func TestIndividualLeaseRecovery_PendingCapShedsBeyondLimit(t *testing.T) {
+	recovery := &IndividualLeaseRecovery{
+		ctx: context.Background(), done: make(chan struct{}),
+		inFlight: make(chan struct{}, individualLeaseRetryLimit),
+	}
+	st := &requestAuthorityState{ExecutableGen: &snapshotgen.ExecutableGeneration{}}
+	coord := &authoritycoord.RequestCoordinator{Concurrency: &generationHandoffLease{}}
+
+	releases := make([]authority.LeaseRelease, individualLeasePendingLimit+1000)
+	for i := range releases {
+		releases[i] = authority.LeaseRelease{LeaseID: fmt.Sprintf("lease-%d", i), RequestID: "request"}
+	}
+	if !recovery.take(st, coord, releases) {
+		t.Fatal("take rejected the batch")
+	}
+	if len(recovery.pending) != individualLeasePendingLimit {
+		t.Fatalf("pending = %d, want cap %d (shed entries must not queue)", len(recovery.pending), individualLeasePendingLimit)
+	}
+	if got := st.executableReconciliations.Load(); got != individualLeasePendingLimit {
+		t.Fatalf("outstanding resolution holds = %d, want %d (shed entries must not hold)", got, individualLeasePendingLimit)
+	}
+}
+
+func TestIndividualLeaseRecovery_RequeueShedReleasesHold(t *testing.T) {
+	recovery := &IndividualLeaseRecovery{
+		ctx: context.Background(), done: make(chan struct{}),
+		inFlight: make(chan struct{}, individualLeaseRetryLimit),
+	}
+	st := &requestAuthorityState{ExecutableGen: &snapshotgen.ExecutableGeneration{}}
+	failing := &generationHandoffLease{releaseErr: errors.New("authority store unavailable")}
+	coord := &authoritycoord.RequestCoordinator{Concurrency: failing, CleanupTimeout: time.Hour}
+
+	queued := make([]authority.LeaseRelease, individualLeasePendingLimit)
+	for i := range queued {
+		queued[i] = authority.LeaseRelease{LeaseID: fmt.Sprintf("queued-%d", i), RequestID: "request"}
+	}
+	if !recovery.take(st, coord, queued) {
+		t.Fatal("take rejected the queued batch")
+	}
+	job := individualLeaseCleanup{
+		coord: coord, release: authority.LeaseRelease{LeaseID: "shed-me", RequestID: "request"},
+		resolved: st.holdExecutableResolution(),
+	}
+	// Mirror retry(): the job owns an in-flight slot for its duration.
+	recovery.inFlight <- struct{}{}
+	recovery.calls.Add(1)
+	recovery.recoverLease(job)
+
+	if len(recovery.pending) != individualLeasePendingLimit {
+		t.Fatalf("pending = %d, want cap %d (failed job must not requeue past the cap)", len(recovery.pending), individualLeasePendingLimit)
+	}
+	if got := st.executableReconciliations.Load(); got != individualLeasePendingLimit {
+		t.Fatalf("outstanding resolution holds = %d, want %d (shed job must release its hold)", got, individualLeasePendingLimit)
+	}
 }
 
 type stalledLeaseRecoveryProvider struct {

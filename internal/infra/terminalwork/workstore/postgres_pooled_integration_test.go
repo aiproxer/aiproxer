@@ -45,16 +45,16 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func TestPostgresPooled_Phase43Contracts(t *testing.T) {
+func TestPostgresPooled_WorkStoreContracts(t *testing.T) {
 	adminDSN, runtimeDSN := testkit.SkipUnlessPostgresPooled(t)
 	holdPooledWorkTestLock(t)
-	open := func(t *testing.T, storeID string) phase43Store {
+	open := func(t *testing.T, storeID string) contractStore {
 		t.Helper()
 		store, guard := openSharedPooledWorkStore(t, adminDSN, runtimeDSN, storeID)
 		t.Cleanup(func() { guard.AssertNoViolations(t) })
 		return store
 	}
-	runPhase43WorkStoreContracts(t, phase43Adapter{
+	runWorkStoreContracts(t, contractAdapter{
 		name:     "postgres-pooled",
 		open:     open,
 		openPeer: open,

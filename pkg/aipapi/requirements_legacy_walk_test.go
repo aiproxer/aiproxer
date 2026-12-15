@@ -3,7 +3,6 @@ package aipapi_test
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"runtime"
 	"slices"
@@ -12,88 +11,41 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// legacyProjectionBaseline reproduces the derivation the legacy path replaced.
-// The pre-optimization code took required capabilities from the legacy call and
-// then walked the projected item trajectory, appending the item-level
-// requirements it found. Reproducing both sources keeps the oracle faithful
-// instead of accepting either source alone.
-func legacyProjectionBaseline(t *testing.T, call aipapi.Call) aipapi.ProtocolRequirements {
-	t.Helper()
-	target := aipapi.OrderedItemProjectionTargetFromCaps(aipapi.NewBackendCaps(
-		aipapi.CapabilityOrderedItems,
-		aipapi.CapabilityOpaqueExtensions,
-	))
-	// Declare every call extension the fixture carries, so the projection
-	// reproduces requirement derivation instead of rejecting the fixture first.
-	for _, key := range slices.Sorted(maps.Keys(call.Extensions)) {
-		target.SupportedExtensions = append(target.SupportedExtensions, aipapi.ExtensionRequirement{
-			Namespace: "call", Type: key,
-		})
-	}
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(call, target)
-	if err != nil {
-		t.Fatalf("project legacy call: %v", err)
-	}
-	projected := call
-	projected.Items = items
-	projected.Messages = nil
-	projected.Instructions = nil
-	if !projected.HasItemAuthority() {
-		t.Fatal("projection must yield item authority")
-	}
-	itemReq := aipapi.DeriveProtocolRequirements(projected)
-	// Capabilities the item walk contributed on top of the shape-derived set.
-	projectedShape := aipapi.RequiredCapabilities(projected)
-	loopCaps := slices.DeleteFunc(slices.Clone(itemReq.Capabilities), func(c aipapi.Capability) bool {
-		return slices.Contains(projectedShape, c)
-	})
-	union := append(slices.Clone(aipapi.RequiredCapabilities(call)), loopCaps...)
-	return aipapi.NormalizeProtocolRequirements(aipapi.ProtocolRequirements{
-		Capabilities:       union,
-		ItemDialects:       itemReq.ItemDialects,
-		ReasoningDialects:  itemReq.ReasoningDialects,
-		CompactionDialects: itemReq.CompactionDialects,
-		ExtensionTypes:     itemReq.ExtensionTypes,
-	})
-}
-
-// legacyShapeCases builds legacy calls spanning the part kinds that can carry a
-// requirement plus kinds that carry none, in both message channels.
-func legacyShapeCases() []struct {
-	name string
-	call aipapi.Call
-} {
+// TestDeriveProtocolRequirements_ItemShapes pins reasoning-dialect derivation
+// across instruction and item channels for the part kinds that can carry a
+// requirement plus kinds that carry none.
+func TestDeriveProtocolRequirements_ItemShapes(t *testing.T) {
+	t.Parallel()
 	reasoning := func(dialect aipapi.ReasoningDialect) aipapi.Part {
 		return aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: dialect, Text: "plan"}}
 	}
 	build := func(instructions, messages []aipapi.Message) aipapi.Call {
-		return aipapi.Call{
-			Invocation:   aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions},
-			Instructions: instructions,
-			Messages:     messages,
-			Tools:        []aipapi.ToolDef{{Name: "shell"}},
-			Extensions:   map[string]json.RawMessage{"call.extra": json.RawMessage("1")},
-		}
+		call := envelopeCall(t, instructions, messages)
+		call.Invocation = aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}
+		call.Tools = []aipapi.ToolDef{{Name: "shell"}}
+		call.Extensions = map[string]json.RawMessage{"call.extra": json.RawMessage("1")}
+		return call
 	}
 	msg := func(role aipapi.Role, parts ...aipapi.Part) aipapi.Message {
 		return aipapi.Message{Role: role, Parts: parts}
 	}
-	return []struct {
+	cases := []struct {
 		name string
 		call aipapi.Call
+		want []string
 	}{
 		{name: "text only", call: build(nil, []aipapi.Message{msg(aipapi.RoleUser, aipapi.TextPart("hello"))})},
 		{name: "reasoning dialect in messages", call: build(nil, []aipapi.Message{
 			msg(aipapi.RoleUser, aipapi.TextPart("hello")),
 			msg(aipapi.RoleAssistant, reasoning("anthropic"), aipapi.TextPart("answer")),
-		})},
+		}), want: []string{"anthropic"}},
 		{name: "reasoning dialect in instructions", call: build(
 			[]aipapi.Message{msg(aipapi.RoleAssistant, reasoning("openai"))},
 			[]aipapi.Message{msg(aipapi.RoleUser, aipapi.TextPart("hello"))},
-		)},
+		), want: []string{"openai"}},
 		{name: "repeated reasoning dialect", call: build(nil, []aipapi.Message{
 			msg(aipapi.RoleAssistant, reasoning("openai"), reasoning("openai"), reasoning("anthropic")),
-		})},
+		}), want: []string{"anthropic", "openai"}},
 		{name: "non-reasoning part kinds", call: build(nil, []aipapi.Message{
 			msg(aipapi.RoleAssistant,
 				aipapi.Part{Kind: aipapi.PartRefusal, Text: "no"},
@@ -109,32 +61,29 @@ func legacyShapeCases() []struct {
 					Content: json.RawMessage(`[{"type":"text","text":"plan"}]`), ContentPresent: true,
 				},
 			}),
-		})},
+		}), want: []string{"openai"}},
 		{name: "tool result part", call: build(nil, []aipapi.Message{{
 			Role:  aipapi.RoleTool,
 			Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, Text: "ok", ToolCallID: "call_1"}},
 		}})},
-		{name: "large history", call: build(nil, legacyHistory(60, 8, 1).Messages)},
+		{name: "large history", call: build(nil, itemHistory(60, 8, 1)), want: []string{"anthropic"}},
 	}
-}
-
-// TestDeriveProtocolRequirements_LegacyWalkMatchesProjection pins the optimized
-// legacy walk against the item-projection derivation it replaces.
-func TestDeriveProtocolRequirements_LegacyWalkMatchesProjection(t *testing.T) {
-	t.Parallel()
-	for _, tc := range legacyShapeCases() {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.call.HasItemAuthority() {
-				t.Fatal("fixture must stay legacy (no item authority)")
+			if !tc.call.HasItemAuthority() {
+				t.Fatal("fixture must carry item authority")
 			}
-			want := legacyProjectionBaseline(t, tc.call)
 			got := aipapi.DeriveProtocolRequirements(tc.call)
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("legacy walk diverged from projection: got %+v want %+v", got, want)
+			if want := tc.want; want != nil {
+				if !reflect.DeepEqual(dialectsOf(got.ReasoningDialects), want) {
+					t.Fatalf("reasoning dialects = %v, want %v", dialectsOf(got.ReasoningDialects), want)
+				}
+			} else if len(got.ReasoningDialects) != 0 {
+				t.Fatalf("unexpected reasoning dialects: %+v", got.ReasoningDialects)
 			}
-			if slices.Contains(got.Capabilities, aipapi.CapabilityOrderedItems) {
-				t.Fatalf("legacy call must not require ordered items: %+v", got.Capabilities)
+			if !slices.Contains(got.Capabilities, aipapi.CapabilityOrderedItems) {
+				t.Fatalf("item call must require ordered items: %+v", got.Capabilities)
 			}
 			if again := aipapi.DeriveProtocolRequirements(tc.call); !reflect.DeepEqual(again, got) {
 				t.Fatalf("derivation is not stable: %+v vs %+v", again, got)
@@ -164,14 +113,11 @@ func TestDeriveProtocolRequirements_ItemAuthorityUnchanged(t *testing.T) {
 	}
 }
 
-// TestDeriveProtocolRequirements_LegacyWalkKeepsCallLevelRequirements proves the
-// legacy fast path still derives the call-level requirements that the item walk
-// contributed after its loop.
-func TestDeriveProtocolRequirements_LegacyWalkKeepsCallLevelRequirements(t *testing.T) {
+func TestDeriveProtocolRequirements_KeepsCallLevelRequirements(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Extensions: map[string]json.RawMessage{"call.extra": json.RawMessage("1")},
 		SemanticExtensions: []aipapi.SemanticExtension{
 			{Namespace: "vendor", Type: "trace"},
@@ -179,7 +125,7 @@ func TestDeriveProtocolRequirements_LegacyWalkKeepsCallLevelRequirements(t *test
 	}
 	got := aipapi.DeriveProtocolRequirements(call)
 	if !slices.Contains(got.Capabilities, aipapi.CapabilityOpaqueExtensions) {
-		t.Fatalf("legacy walk dropped opaque extensions: %+v", got.Capabilities)
+		t.Fatalf("derivation dropped opaque extensions: %+v", got.Capabilities)
 	}
 	var types []string
 	for _, ext := range got.ExtensionTypes {
@@ -190,12 +136,11 @@ func TestDeriveProtocolRequirements_LegacyWalkKeepsCallLevelRequirements(t *test
 	}
 }
 
-func TestDeriveProtocolRequirements_LegacyWalkDoesNotProjectTrajectory(t *testing.T) {
-	narrow := legacyHistory(100, 1, 1)
-	wide := legacyHistory(100, 20, 1)
-	narrowBytes := legacyDerivationBytesPerRun(narrow)
-	wideBytes := legacyDerivationBytesPerRun(wide)
-	// Allow a small margin for unrelated runtime allocations in TotalAlloc.
+func TestDeriveProtocolRequirements_DoesNotProjectTrajectory(t *testing.T) {
+	narrow := itemHistoryCall(100, 1, 1)
+	wide := itemHistoryCall(100, 20, 1)
+	narrowBytes := derivationBytesPerRun(narrow)
+	wideBytes := derivationBytesPerRun(wide)
 	const slack = 1024
 	if wideBytes > narrowBytes+slack {
 		t.Fatalf("derivation cost still follows total parts: 1 part=%d B/op, 20 parts=%d B/op",
@@ -203,7 +148,7 @@ func TestDeriveProtocolRequirements_LegacyWalkDoesNotProjectTrajectory(t *testin
 	}
 }
 
-func legacyDerivationBytesPerRun(call aipapi.Call) uint64 {
+func derivationBytesPerRun(call aipapi.Call) uint64 {
 	const runs = 100
 	aipapi.DeriveProtocolRequirements(call)
 	var before, after runtime.MemStats
@@ -215,9 +160,9 @@ func legacyDerivationBytesPerRun(call aipapi.Call) uint64 {
 	return (after.TotalAlloc - before.TotalAlloc) / runs
 }
 
-// legacyHistory builds a legacy call with reasoningParts reasoning parts per
+// itemHistory builds messages with reasoningParts reasoning parts per
 // message and the remainder text parts, mirroring a coding-agent history.
-func legacyHistory(messages, parts, reasoningParts int) aipapi.Call {
+func itemHistory(messages, parts, reasoningParts int) []aipapi.Message {
 	msgs := make([]aipapi.Message, 0, messages)
 	for range messages {
 		p := make([]aipapi.Part, 0, parts)
@@ -230,12 +175,27 @@ func legacyHistory(messages, parts, reasoningParts int) aipapi.Call {
 		}
 		role := aipapi.RoleUser
 		if reasoningParts > 0 {
-			// Reasoning parts are only legal on assistant messages.
 			role = aipapi.RoleAssistant
 		}
 		msgs = append(msgs, aipapi.Message{Role: role, Parts: p})
 	}
-	return aipapi.Call{Messages: msgs}
+	return msgs
+}
+
+func itemHistoryCall(messages, parts, reasoningParts int) aipapi.Call {
+	var items []aipapi.Item
+	for _, msg := range itemHistory(messages, parts, reasoningParts) {
+		content := make([]aipapi.ContentPart, 0, len(msg.Parts))
+		for _, p := range msg.Parts {
+			if p.Kind == aipapi.PartReasoning {
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: p.Reasoning})
+			} else {
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text})
+			}
+		}
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: msg.Role, Content: content})
+	}
+	return aipapi.Call{Items: items}
 }
 
 func dialectsOf(reqs []aipapi.DialectRequirement) []string {
@@ -246,12 +206,12 @@ func dialectsOf(reqs []aipapi.DialectRequirement) []string {
 	return out
 }
 
-// BenchmarkDeriveProtocolRequirementsLegacy measures attempt-admission derivation
-// on a legacy call, where the item projection was pure overhead.
-func BenchmarkDeriveProtocolRequirementsLegacy(b *testing.B) {
+// BenchmarkDeriveProtocolRequirementsItemHistory measures attempt-admission derivation
+// on an item-authority call.
+func BenchmarkDeriveProtocolRequirementsItemHistory(b *testing.B) {
 	for _, shape := range []struct{ messages, parts int }{{20, 4}, {100, 20}} {
 		b.Run(fmt.Sprintf("%dx%d", shape.messages, shape.parts), func(b *testing.B) {
-			call := legacyHistory(shape.messages, shape.parts, 1)
+			call := itemHistoryCall(shape.messages, shape.parts, 1)
 			b.ReportAllocs()
 			for b.Loop() {
 				_ = aipapi.DeriveProtocolRequirements(call)

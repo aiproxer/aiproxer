@@ -67,7 +67,7 @@ func customLegacyNode(t *testing.T, base, root string) yaml.Node {
 
 func customChatCall() aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,

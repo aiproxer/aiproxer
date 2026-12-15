@@ -692,9 +692,7 @@ func TestClassify_LocalRefusals(t *testing.T) {
 	t.Parallel()
 	temperature := 0.2
 	strictCall := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say hello.")}},
-		},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say hello."}}}},
 		Options: aipapi.GenerationOptions{Temperature: &temperature},
 	}
 	_, strictErr := responses.AdmitCall(
@@ -804,9 +802,7 @@ func TestClassify_LocalRefusals(t *testing.T) {
 func TestClassify_AdmitCallRefusalsAreClassified(t *testing.T) {
 	t.Parallel()
 	residualCall := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say hello.")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say hello."}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{{
 			Namespace:   "acme",
 			Type:        "beta",
@@ -831,7 +827,7 @@ func TestClassify_AdmitCallRefusalsAreClassified(t *testing.T) {
 	}
 
 	malformedCall := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser}},
 	}
 	_, malformedErr := responses.AdmitCall(
 		responses.ProjectInput{Call: malformedCall, Model: "gpt-6.1-codex"},
@@ -1382,9 +1378,7 @@ func TestClassify_ClassifiesTheProviderAnswerNotTheRequestShape(t *testing.T) {
 	t.Parallel()
 	maxTokens := 128
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say hello.")}},
-		},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say hello."}}}},
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxTokens},
 	}
 	admission, err := responses.AdmitCall(

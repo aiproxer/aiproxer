@@ -9,14 +9,56 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openaicompat: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openaicompat: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openaicompat: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("openaicompat: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
 func buildRequestBody(call aipapi.Call, model string, flavor Flavor, stream bool, hooks RequestHooks) ([]byte, error) {
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]any{
 		"model":  model,
 		"stream": stream,
 	}
 	switch flavor {
 	case FlavorChat:
-		msgs, err := chatMessages(call)
+		msgs, err := chatMessages(view)
 		if err != nil {
 			return nil, err
 		}
@@ -25,7 +67,7 @@ func buildRequestBody(call aipapi.Call, model string, flavor Flavor, stream bool
 			body["stream_options"] = map[string]any{"include_usage": true}
 		}
 	case FlavorResponses:
-		input, err := responsesInput(call)
+		input, err := responsesInput(view)
 		if err != nil {
 			return nil, err
 		}
@@ -83,9 +125,9 @@ func buildRequestBody(call aipapi.Call, model string, flavor Flavor, stream bool
 	return out, nil
 }
 
-func chatMessages(call aipapi.Call) ([]map[string]any, error) {
-	out := make([]map[string]any, 0, len(call.Instructions)+len(call.Messages))
-	for _, m := range call.Instructions {
+func chatMessages(view aipapi.LegacyProjectionResult) ([]map[string]any, error) {
+	out := make([]map[string]any, 0, len(view.Instructions)+len(view.Messages))
+	for _, m := range view.Instructions {
 		msg, err := chatMessage(m)
 		if err != nil {
 			return nil, err
@@ -95,7 +137,7 @@ func chatMessages(call aipapi.Call) ([]map[string]any, error) {
 		}
 		out = append(out, msg)
 	}
-	for _, m := range call.Messages {
+	for _, m := range view.Messages {
 		msg, err := chatMessage(m)
 		if err != nil {
 			return nil, err
@@ -121,10 +163,14 @@ func chatMessage(m aipapi.Message) (map[string]any, error) {
 				textParts = append(textParts, p.Text)
 			}
 		case aipapi.PartToolResult:
+			content := string(p.Content)
+			if len(p.Content) == 0 {
+				content = p.Text
+			}
 			return map[string]any{
 				"role":         "tool",
 				"tool_call_id": p.ToolCallID,
-				"content":      string(p.Content),
+				"content":      content,
 			}, nil
 		default:
 			return nil, unsupportedPartError(p.Kind)
@@ -136,9 +182,9 @@ func chatMessage(m aipapi.Message) (map[string]any, error) {
 	}, nil
 }
 
-func responsesInput(call aipapi.Call) ([]map[string]any, error) {
-	out := make([]map[string]any, 0, len(call.Messages))
-	for _, m := range call.Messages {
+func responsesInput(view aipapi.LegacyProjectionResult) ([]map[string]any, error) {
+	out := make([]map[string]any, 0, len(view.Messages))
+	for _, m := range view.Messages {
 		role := string(m.Role)
 		if role == "" {
 			role = "user"

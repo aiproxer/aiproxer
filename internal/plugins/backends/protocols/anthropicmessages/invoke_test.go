@@ -13,21 +13,37 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/anthropicmessages"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
+// orderedCall converts an ordinary legacy fixture to its ordered
+// item-authority equivalent via the production candidate adaptation, so
+// mapper tests exercise the ordered path at equal assertion strength.
+func orderedCall(t *testing.T, call aipapi.Call) aipapi.Call {
+	t.Helper()
+	target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	ordered, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
+	if err != nil {
+		t.Fatalf("adapt fixture to ordered: %v", err)
+	}
+	if !ordered.HasItemAuthority() {
+		t.Fatal("fixture must carry item authority after adaptation")
+	}
+	return ordered
+}
+
 func TestParamsForCall_textOnly(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "t1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		ID:    "t1",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Route: aipapi.RouteIntent{Selector: "anthropic:claude-3-5-haiku-20241022"},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "anthropic", Model: "claude-3-5-haiku-20241022"},
 		Key:     "anthropic:claude-3-5-haiku-20241022",
@@ -56,13 +72,11 @@ func TestParamsForCall_modelFromExtensions(t *testing.T) {
 	t.Parallel()
 	rawModel, _ := json.Marshal("claude-3-5-haiku-20241022")
 	call := aipapi.Call{
-		ID: "t2",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
-		}},
+		ID:         "t2",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		Extensions: map[string]json.RawMessage{"anthropic.model": rawModel},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
@@ -76,16 +90,10 @@ func TestParamsForCall_modelFromExtensions(t *testing.T) {
 func TestParamsForCall_multimodalParts(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "t3",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("describe"),
-				{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,AAA"},
-				aipapi.FilePart("data:application/pdf;base64,QUFB", "application/pdf", "minimal.pdf"),
-			},
-		}},
+		ID:    "t3",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,AAA"}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64,QUFB", FileMIME: "application/pdf", FileName: "minimal.pdf"}}}},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
@@ -101,33 +109,18 @@ func TestParamsForCall_multimodalParts(t *testing.T) {
 	}
 }
 
-func TestParamsForCall_emptyTextPartSkipped(t *testing.T) {
+func TestParamsForCall_emptyTextPartRejected(t *testing.T) {
 	t.Parallel()
+	// 2601-06A: the checked legacy projection rejects empty text parts at
+	// validation, matching the ordered authority; no tolerant legacy path
+	// remains in the mapper.
 	call := aipapi.Call{
-		ID: "empty-text",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart(""),
-				{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,AAA"},
-			},
-		}},
+		ID:    "empty-text",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: ""}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,AAA"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
-	p, err := anthropicmessages.ParamsForCall(&call, cand)
-	if err != nil {
-		t.Fatalf("empty text part should be skipped, not error: %v", err)
-	}
-	raw, err := json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(raw)
-	if strings.Contains(s, `"text":""`) {
-		t.Fatalf("empty text part should not appear as empty text block: %s", s)
-	}
-	if !strings.Contains(s, `"type":"image"`) {
-		t.Fatalf("image part should be present: %s", s)
+	if _, err := anthropicmessages.ParamsForCall(&call, cand); err == nil || !strings.Contains(err.Error(), "requires non-empty Text") {
+		t.Fatalf("empty text part must be rejected by checked projection, got: %v", err)
 	}
 }
 
@@ -136,15 +129,10 @@ func TestParamsForCall_fileRefUnsupportedScheme_rejected(t *testing.T) {
 	// Claude PDF support, URL-based PDF document describes an online reference.
 	// https://platform.claude.com/docs/en/build-with-claude/pdf-support#process-pdfs-with-claude
 	call := aipapi.Call{
-		ID: "bad-file-ref",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("x"),
-				aipapi.FilePart("file:///fixture.pdf", "application/pdf", "file.pdf"),
-			},
-		}},
+		ID:    "bad-file-ref",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}, {Kind: aipapi.ContentPartFileRef, FileRef: "file:///fixture.pdf", FileMIME: "application/pdf", FileName: "file.pdf"}}}},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	_, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err == nil {
@@ -159,11 +147,8 @@ func TestParamsForCall_toolsAndParallel(t *testing.T) {
 	t.Parallel()
 	parallel := false
 	call := aipapi.Call{
-		ID: "tools",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("use a tool")},
-		}},
+		ID:    "tools",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "use a tool"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "get_weather",
 			Description: "Weather lookup",
@@ -172,6 +157,7 @@ func TestParamsForCall_toolsAndParallel(t *testing.T) {
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
 		Options:    aipapi.GenerationOptions{ParallelToolCalls: &parallel},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
@@ -199,11 +185,9 @@ func TestParamsForCall_systemInstructions(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("You are concise.")},
 		}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
@@ -242,12 +226,9 @@ func TestParamsForCall_developerRoleCoercedToUserKeepingPosition(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("stable instruction")},
 		}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("A1")}},
-			{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("STEER-NOW")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "A1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "STEER-NOW"}}}},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
@@ -293,57 +274,42 @@ func TestParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 
 	cases := []struct {
 		name      string
-		role      aipapi.Role
-		parts     []aipapi.Part
-		leading   []aipapi.Message
+		items     []aipapi.Item
 		wantRole  string
 		wantError string
 	}{
 		{
 			name:     "user",
-			role:     aipapi.RoleUser,
-			parts:    []aipapi.Part{aipapi.TextPart("U")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U"}}}},
 			wantRole: "user",
 		},
 		{
 			name:     "assistant",
-			role:     aipapi.RoleAssistant,
-			parts:    []aipapi.Part{aipapi.TextPart("A")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "A"}}}},
 			wantRole: "assistant",
 		},
 		{
 			name:     "developer",
-			role:     aipapi.RoleDeveloper,
-			parts:    []aipapi.Part{aipapi.TextPart("D")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleDeveloper, MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "role-map-developer", Index: 0, Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleDeveloper}, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "D"}}}},
 			wantRole: "user",
 		},
 		{
-			name: "tool",
-			role: aipapi.RoleTool,
-			parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_role_map",
-				ToolName:   "bash",
-				Text:       "ok",
-			}},
+			name:     "tool",
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ID: "m1", Status: aipapi.ItemStatusCompleted, MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "role-map-tool", Index: 0, Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleTool, ToolCorrelationUnavailable: true}, ToolResult: &aipapi.ToolResultItem{CallID: "call_role_map", Name: "bash", Output: "ok"}}},
 			wantRole: "user",
 		},
 		{
-			// A mid-history system message stays in place as a system-role wire
-			// message: the vendor Messages API accepts it from the point it
-			// appears onward, so it is neither lifted nor coerced to user. It
-			// must follow a user message, so a leading user turn is supplied.
-			name:     "system mid-conversation stays system",
-			role:     aipapi.RoleSystem,
-			parts:    []aipapi.Part{aipapi.TextPart("S")},
-			leading:  []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U")}}},
+			name: "system mid-conversation stays system",
+			items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U"}}},
+				{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "S"}}},
+			},
 			wantRole: "system",
 		},
 		{
 			name:      "unknown role still rejected",
-			role:      aipapi.Role("bogus"),
-			parts:     []aipapi.Part{aipapi.TextPart("X")},
-			wantError: `unsupported message role "bogus"`,
+			items:     []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.Role("bogus"), Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "X"}}}},
+			wantError: `invalid role "bogus"`,
 		},
 	}
 
@@ -351,29 +317,29 @@ func TestParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			call := aipapi.Call{
-				ID:       "role-map-" + tc.name,
-				Messages: append(append([]aipapi.Message(nil), tc.leading...), aipapi.Message{Role: tc.role, Parts: tc.parts}),
+				ID:    "role-map-" + tc.name,
+				Items: tc.items,
 			}
 			cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 			p, err := anthropicmessages.ParamsForCall(&call, cand)
 			if tc.wantError != "" {
 				if err == nil {
-					t.Fatalf("canonical role %q must still fail, got params %+v", tc.role, p)
+					t.Fatalf("canonical role %q must still fail, got params %+v", tc.items[len(tc.items)-1].Role, p)
 				}
 				if !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("canonical role %q error %q, want it to contain %q", tc.role, err.Error(), tc.wantError)
+					t.Fatalf("canonical role %q error %q, want it to contain %q", tc.items[len(tc.items)-1].Role, err.Error(), tc.wantError)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("canonical role %q must be encodable, got error: %v", tc.role, err)
+				t.Fatalf("canonical role %q must be encodable, got error: %v", tc.wantRole, err)
 			}
-			if len(p.Messages) != 1+len(tc.leading) {
-				t.Fatalf("canonical role %q produced %d wire messages, want %d", tc.role, len(p.Messages), 1+len(tc.leading))
+			if len(p.Messages) != len(tc.items) {
+				t.Fatalf("canonical role %q produced %d wire messages, want %d", tc.wantRole, len(p.Messages), len(tc.items))
 			}
 			last := p.Messages[len(p.Messages)-1]
 			if got := string(last.Role); got != tc.wantRole {
-				t.Fatalf("canonical role %q mapped to wire role %q, want %q", tc.role, got, tc.wantRole)
+				t.Fatalf("canonical role %q mapped to wire role %q, want %q", tc.wantRole, got, tc.wantRole)
 			}
 		})
 	}
@@ -414,29 +380,10 @@ func TestUpstreamError_returnsAPIError(t *testing.T) {
 func TestParamsForCall_mergesMultipleToolResults(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "multi-tool",
-		Messages: []aipapi.Message{
-			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("run commands")},
-			},
-			{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "bash", Content: json.RawMessage(`{"command":"git status"}`)},
-					{Kind: aipapi.PartJSON, ToolCallID: "call_2", ToolName: "bash", Content: json.RawMessage(`{"command":"git diff"}`)},
-				},
-			},
-			{
-				Role:  aipapi.RoleTool,
-				Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1", Text: "clean"}},
-			},
-			{
-				Role:  aipapi.RoleTool,
-				Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_2", Text: "diff clean"}},
-			},
-		},
+		ID:    "multi-tool",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "run commands"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "bash", Arguments: string(json.RawMessage(`{"command":"git status"}`))}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_2", Name: "bash", Arguments: string(json.RawMessage(`{"command":"git diff"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Output: "clean"}}, {Kind: aipapi.ItemKindToolResult, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_2", Output: "diff clean"}}},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "qwen3.8-max"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
@@ -459,42 +406,39 @@ func TestParamsForCall_toolResultText(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name string
-		part aipapi.Part
-		want string
+		name   string
+		result aipapi.ToolResultItem
+		want   string
 	}{
 		{
-			name: "encoded text",
-			part: aipapi.Part{Content: json.RawMessage(`"{\"available\":true}"`)},
-			want: `{"available":true}`,
+			name:   "encoded text",
+			result: aipapi.ToolResultItem{Output: string(json.RawMessage(`"{\"available\":true}"`)), RawOutput: true},
+			want:   `{"available":true}`,
 		},
 		{
-			name: "structured result",
-			part: aipapi.Part{Content: json.RawMessage(`{"available": true}`)},
-			want: `{"available": true}`,
+			name:   "structured result",
+			result: aipapi.ToolResultItem{Output: string(json.RawMessage(`{"available": true}`)), RawOutput: true},
+			want:   `{"available": true}`,
 		},
 		{
-			name: "native text",
-			part: aipapi.Part{Text: "in stock"},
-			want: "in stock",
+			name:   "native text",
+			result: aipapi.ToolResultItem{Output: "in stock"},
+			want:   "in stock",
 		},
 		{
-			name: "empty encoded text",
-			part: aipapi.Part{Content: json.RawMessage(`""`)},
+			name:   "empty encoded text",
+			result: aipapi.ToolResultItem{Output: string(json.RawMessage(`""`)), RawOutput: true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			toolResult := tc.part
-			toolResult.Kind = aipapi.PartToolResult
-			toolResult.ToolCallID = "toolu_inventory"
-			call := &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Check the inventory.")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartJSON, ToolCallID: "toolu_inventory", ToolName: "lookup", Content: json.RawMessage(`{}`)},
-				}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{toolResult}},
+			result := tc.result
+			result.CallID = "toolu_inventory"
+			call := &aipapi.Call{Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Check the inventory."}}},
+				{Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "toolu_inventory", Name: "lookup", Arguments: string(json.RawMessage(`{}`))}},
+				{Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &result},
 			}}
 			candidate := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 			params, err := anthropicmessages.ParamsForCall(call, candidate)
@@ -505,7 +449,7 @@ func TestParamsForCall_toolResultText(t *testing.T) {
 				t.Fatalf("expected one tool-result block in the third message, got %+v", params.Messages)
 			}
 			block := params.Messages[2].Content[0].OfToolResult
-			if block == nil || block.ToolUseID != toolResult.ToolCallID {
+			if block == nil || block.ToolUseID != result.CallID {
 				t.Fatalf("unexpected tool-result block: %+v", block)
 			}
 			if tc.want == "" {
@@ -546,12 +490,15 @@ func TestAnthropicKnownThinkingConstraints(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := aipapi.Call{
-				Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("fixture")}}},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "fixture"}}}},
 				ToolChoice: tc.choice, Options: tc.opts,
 			}
-			if tc.choice.Mode != "" {
+			if tc.choice.Mode != "" && tc.choice.Mode != aipapi.ToolChoiceNone {
 				call.Tools = []aipapi.ToolDef{{Name: "read", Parameters: json.RawMessage(`{"type":"object"}`)}}
 			}
+			// ToolChoiceNone beside declared tools fails canonical validation
+			// (2601-06A checked projection), so the none case declares no tools.
+			// The subject is generation-control resolution, not wire mapping.
 			candidate := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic", Model: tc.model}}
 			backend := anthropicmessages.NewBackend(anthropicmessages.Config{BaseURL: tc.base, APIKey: "fixture"})
 			support := backend.ResolveGenerationControlSupport(t.Context(), call, candidate)
@@ -565,6 +512,127 @@ func TestAnthropicKnownThinkingConstraints(t *testing.T) {
 			}
 			if support.Thinking != tc.want {
 				t.Fatalf("native candidate says thinking supported=%v, want %v. Unprojected wire=%s", support.Thinking, tc.want, raw)
+			}
+		})
+	}
+}
+
+// Wire characterization (2601-01-02): shared leading-instruction splitting
+// must consume item-authority calls through a checked per-call legacy view
+// instead of reading only the legacy Messages field.
+func TestSplitOpenAILeadingInstructions_orderedCallNonChatPreservesLeadingSystem(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationAnthropicMessages},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "s1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "be brief"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "u1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
+		},
+	}
+	messages, leading, err := protocols.SplitOpenAILeadingInstructions(&call)
+	if err != nil {
+		t.Fatalf("ordered split: %v", err)
+	}
+	if len(leading) != 0 {
+		t.Fatalf("leading = %v, want none for non-Chat operations", leading)
+	}
+	if len(messages) != 2 || messages[0].Role != aipapi.RoleSystem || len(messages[0].Parts) == 0 || messages[0].Parts[0].Text != "be brief" {
+		t.Fatalf("leading system item must survive in returned messages, got %+v", messages)
+	}
+}
+
+func TestSplitOpenAILeadingInstructions_orderedCall(t *testing.T) {
+	t.Parallel()
+	textItem := func(id string, role aipapi.Role, text string) aipapi.Item {
+		return aipapi.Item{
+			Kind: aipapi.ItemKindMessage, ID: id, Status: aipapi.ItemStatusCompleted, Role: role,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
+		}
+	}
+	cases := []struct {
+		name    string
+		items   []aipapi.Item
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "leading system items split",
+			items: []aipapi.Item{
+				textItem("s1", aipapi.RoleSystem, "be brief"),
+				textItem("s2", aipapi.RoleSystem, "be kind"),
+				textItem("u1", aipapi.RoleUser, "hello"),
+				textItem("a1", aipapi.RoleAssistant, "hi"),
+			},
+			want: []string{"be brief", "be kind"},
+		},
+		{
+			name: "no leading system",
+			items: []aipapi.Item{
+				textItem("u1", aipapi.RoleUser, "hello"),
+			},
+		},
+		{
+			name: "system only rejected",
+			items: []aipapi.Item{
+				textItem("s1", aipapi.RoleSystem, "only"),
+			},
+			wantErr: true,
+		},
+		{
+			name: "mid-history system stays in messages",
+			items: []aipapi.Item{
+				textItem("u1", aipapi.RoleUser, "hello"),
+				textItem("s1", aipapi.RoleSystem, "mid"),
+				textItem("u2", aipapi.RoleUser, "next"),
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			call := aipapi.Call{
+				Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions},
+				Items:      tc.items,
+			}
+			messages, leading, err := protocols.SplitOpenAILeadingInstructions(&call)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("want rejection, got messages=%+v leading=%v", messages, leading)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ordered split: %v", err)
+			}
+			if len(leading) != len(tc.want) {
+				t.Fatalf("leading = %v, want %v", leading, tc.want)
+			}
+			for i, want := range tc.want {
+				if leading[i] != want {
+					t.Fatalf("leading[%d] = %q, want %q", i, leading[i], want)
+				}
+			}
+			// Remaining messages must carry the non-leading trajectory in order.
+			wantTexts := map[string]bool{}
+			for _, item := range tc.items {
+				for _, cp := range item.Content {
+					wantTexts[cp.Text] = true
+				}
+			}
+			for _, text := range tc.want {
+				delete(wantTexts, text)
+			}
+			if len(messages) != len(wantTexts) {
+				t.Fatalf("messages = %+v, want %d remaining turns", messages, len(wantTexts))
+			}
+			for _, msg := range messages {
+				if len(msg.Parts) != 1 || !wantTexts[msg.Parts[0].Text] {
+					t.Fatalf("unexpected remaining message %+v", msg)
+				}
+				delete(wantTexts, msg.Parts[0].Text)
+			}
+			if len(wantTexts) != 0 {
+				t.Fatalf("dropped trajectory texts: %v", wantTexts)
 			}
 		})
 	}

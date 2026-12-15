@@ -2,7 +2,10 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/infra/terminalwork/workstore"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -871,5 +875,790 @@ func TestProcessor_LifecycleNoGoroutineLeak(t *testing.T) {
 	}
 	if err := p.Shutdown(context.Background()); err != nil {
 		t.Fatalf("idempotent shutdown: %v", err)
+	}
+}
+
+type recordingAuthority struct {
+	id           string
+	settleCalls  atomic.Int32
+	releaseCalls atomic.Int32
+	lastHandles  atomic.Value
+	settleErr    error
+	releaseErr   error
+}
+
+func (p *recordingAuthority) AdmitRequest(context.Context, authority.RequestAdmission) (authority.Decision, error) {
+	return authority.Decision{Kind: authority.DecisionAllow}, nil
+}
+
+func (p *recordingAuthority) SettleRequest(_ context.Context, in authority.RequestSettlement) (authority.Settlement, error) {
+	p.settleCalls.Add(1)
+	p.lastHandles.Store(append([]string(nil), in.Handles...))
+	if p.settleErr != nil {
+		return authority.Settlement{}, p.settleErr
+	}
+	return authority.OwnedFinalSettlement(in.Handles), nil
+}
+
+func (p *recordingAuthority) ReleaseRequest(_ context.Context, in authority.RequestRelease) error {
+	p.releaseCalls.Add(1)
+	p.lastHandles.Store(append([]string(nil), in.Handles...))
+	return p.releaseErr
+}
+
+func TestAuthorityEffectProviderDecodesPayloadAndSettles(t *testing.T) {
+	t.Parallel()
+	inner := &recordingAuthority{id: "quota"}
+	effect, err := app.NewAuthorityRequestEffectProvider(app.AuthorityRequestEffectConfig{
+		ProviderID: "quota",
+		Provider:   inner,
+		Version:    "1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{"handles": []string{"h-a", "h-b"}})
+	rec := terminalwork.WorkRecord{
+		WorkID:     "tw_eff",
+		SourceKey:  terminalwork.SourceKey{IdentityVersion: 1, Key: "sk_eff"},
+		Kind:       sdk.WorkKindSettleRequestProvider,
+		State:      sdk.WorkStateClaimed,
+		ProviderID: "quota",
+		Lifecycle:  terminalwork.LifecycleCorrelation{RequestID: "req-eff", AttemptID: "a-1"},
+		Payload:    payload,
+	}
+	if err := effect.Invoke(context.Background(), rec, rec.SourceKey.String()); err != nil {
+		t.Fatal(err)
+	}
+	if inner.settleCalls.Load() != 1 {
+		t.Fatalf("SettleRequest calls=%d want 1", inner.settleCalls.Load())
+	}
+	got, _ := inner.lastHandles.Load().([]string)
+	if len(got) != 2 || got[0] != "h-a" || got[1] != "h-b" {
+		t.Fatalf("handles=%v want [h-a h-b]", got)
+	}
+}
+
+func TestAuthorityEffectProviderReleaseAndRestartCompletes(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 7, 18, 7, 20, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID: "effect-restart",
+		Now:     func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := &recordingAuthority{id: "quota", settleErr: errors.New("down")}
+	effect, err := app.NewAuthorityRequestEffectProvider(app.AuthorityRequestEffectConfig{
+		ProviderID: "quota",
+		Provider:   inner,
+		Version:    "1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intents := app.NewIntentService(store, app.IntentServiceConfig{Clock: func() time.Time { return clock }})
+	if err := intents.AcceptSettleFailure(context.Background(), app.SettleFailureInput{
+		RequestID:  "req-eff-rst",
+		AttemptID:  "a-1",
+		ProviderID: "quota",
+		Handles:    []string{"h1"},
+		Versions:   terminalwork.BoundVersions{GenerationID: "g1", ProviderID: "quota"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inner.settleErr = nil
+	reg := app.NewRegistry()
+	if err := reg.Register(effect); err != nil {
+		t.Fatal(err)
+	}
+	proc, err := app.NewProcessor(store, reg, app.Config{
+		OwnerID:    "effect-worker",
+		ClaimTTL:   time.Minute,
+		ClaimLimit: 10,
+		Clock:      fixedNow{t: clock},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.ProcessDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if inner.settleCalls.Load() < 1 {
+		t.Fatal("processor must invoke authority SettleRequest via effect adapter")
+	}
+	page, err := store.List(context.Background(), workstore.Query{
+		RequestID: "req-eff-rst",
+		State:     sdk.WorkStateCompleted,
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Records) == 0 {
+		t.Fatal("work must complete after authority effect success")
+	}
+}
+
+func TestAuthorityEffectProviderReleaseDecodesHandle(t *testing.T) {
+	t.Parallel()
+	inner := &recordingAuthority{id: "quota"}
+	effect, err := app.NewAuthorityRequestEffectProvider(app.AuthorityRequestEffectConfig{
+		ProviderID: "quota",
+		Provider:   inner,
+		Version:    "1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{"handles": []string{"lease-h1"}})
+	rec := terminalwork.WorkRecord{
+		WorkID:     "tw_rel",
+		SourceKey:  terminalwork.SourceKey{IdentityVersion: 1, Key: "sk_rel"},
+		Kind:       sdk.WorkKindReleaseRequestProvider,
+		State:      sdk.WorkStateClaimed,
+		ProviderID: "quota",
+		Lifecycle:  terminalwork.LifecycleCorrelation{RequestID: "req-rel"},
+		Payload:    payload,
+	}
+	if err := effect.Invoke(context.Background(), rec, rec.SourceKey.String()); err != nil {
+		t.Fatal(err)
+	}
+	if inner.releaseCalls.Load() != 1 {
+		t.Fatalf("ReleaseRequest calls=%d want 1", inner.releaseCalls.Load())
+	}
+}
+
+type fixedNow struct{ t time.Time }
+
+func (c fixedNow) Now() time.Time { return c.t }
+
+func TestProcessorBoundedErrorMessageNeverPersistsRawInvokeError(t *testing.T) {
+	t.Parallel()
+	const secret = "INVOKE_SECRET_TOKEN=supersecret"
+	clock := &manualClock{t: time.Date(2026, 7, 18, 10, 12, 0, 0, time.UTC)}
+	store := openStore(t, clock)
+	prov := &fakeProvider{
+		id: "prov-a", kinds: []sdk.WorkKind{sdk.WorkKindSettleRequestProvider}, ver: "1",
+		fn: func(context.Context, terminalwork.WorkRecord, string) error {
+			return errors.New("provider boom: " + secret)
+		},
+	}
+	reg := app.NewRegistry()
+	_ = reg.Register(prov)
+	seedPending(t, store, clock, sampleRec("w-priv", "sk-priv", "prov-a", sdk.WorkKindSettleRequestProvider))
+	p := newProc(t, store, reg, clock, app.Config{})
+	_ = p.ProcessDue(context.Background())
+	got, err := store.GetByWorkID(context.Background(), "w-priv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != sdk.WorkStateRetry {
+		t.Fatalf("state=%q want retry", got.State)
+	}
+	if got.Error.Code == "" {
+		t.Fatal("expected classified error code")
+	}
+	if strings.Contains(got.Error.Message, secret) || strings.Contains(got.Error.Message, "provider boom") {
+		t.Fatalf("BoundedError.Message leaked raw invoke error: %q", got.Error.Message)
+	}
+	if got.Error.Message == "" {
+		t.Fatal("expected fixed safe message")
+	}
+}
+
+func TestReorderedHandlesAreIdempotentReplay(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 7, 18, 7, 10, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID: "intent-reorder",
+		Now:     func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := app.NewIntentService(store, app.IntentServiceConfig{Clock: func() time.Time { return clock }})
+	in := app.SettleFailureInput{
+		RequestID:  "req-reorder",
+		AttemptID:  "att-1",
+		TraceID:    "tr-1",
+		ProviderID: "quota",
+		Handles:    []string{"h-b", "h-a"},
+		Versions:   terminalwork.BoundVersions{GenerationID: "g1", ProviderID: "quota"},
+	}
+	if err := svc.AcceptSettleFailure(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	// Same handles, different order — must SameIntentReplay, not collision.
+	in.Handles = []string{"h-a", "h-b"}
+	if err := svc.AcceptSettleFailure(context.Background(), in); err != nil {
+		t.Fatalf("reordered handles must be idempotent replay: %v", err)
+	}
+	page, err := store.List(context.Background(), workstore.Query{
+		RequestID: "req-reorder",
+		States:    []sdk.WorkState{sdk.WorkStatePending, sdk.WorkStateIntent},
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Records) != 1 {
+		t.Fatalf("rows=%d want 1", len(page.Records))
+	}
+	var payload struct {
+		Handles []string `json:"handles"`
+	}
+	if err := json.Unmarshal(page.Records[0].Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Handles) != 2 || payload.Handles[0] != "h-a" || payload.Handles[1] != "h-b" {
+		t.Fatalf("payload handles=%v want sorted [h-a h-b]", payload.Handles)
+	}
+}
+
+func TestDistinctAttemptsDoNotCollide(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 7, 18, 7, 15, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID: "intent-attempt",
+		Now:     func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := app.NewIntentService(store, app.IntentServiceConfig{Clock: func() time.Time { return clock }})
+	base := app.SettleFailureInput{
+		RequestID:  "req-att",
+		ProviderID: "quota",
+		Handles:    []string{"h1"},
+		Versions:   terminalwork.BoundVersions{GenerationID: "g1", ProviderID: "quota"},
+	}
+	a := base
+	a.AttemptID = "att-1"
+	a.TraceID = "tr-1"
+	b := base
+	b.AttemptID = "att-2"
+	b.TraceID = "tr-1"
+	if err := svc.AcceptSettleFailure(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AcceptSettleFailure(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.List(context.Background(), workstore.Query{
+		RequestID: "req-att",
+		States:    []sdk.WorkState{sdk.WorkStatePending, sdk.WorkStateIntent},
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Records) != 2 {
+		t.Fatalf("rows=%d want 2 distinct attempt identities", len(page.Records))
+	}
+	if page.Records[0].WorkID == page.Records[1].WorkID {
+		t.Fatal("distinct attempts must not share WorkID")
+	}
+}
+
+func TestIntentIdentityUsesHashNotConcatenation(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 7, 18, 6, 0, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID: "intent-hash",
+		Now:     func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := app.NewIntentService(store, app.IntentServiceConfig{Clock: func() time.Time { return clock }})
+	secret := "SECRET_HANDLE_VALUE"
+	hostileReq := "req:with|delims"
+	hostileProv := "prov:a|b"
+	hostileHandle := "h1:" + secret + "|extra"
+	if err := svc.AcceptSettleFailure(context.Background(), app.SettleFailureInput{
+		RequestID:  hostileReq,
+		ProviderID: hostileProv,
+		Handles:    []string{hostileHandle, "h2"},
+		Versions:   terminalwork.BoundVersions{GenerationID: "g1", ProviderID: hostileProv},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.List(context.Background(), workstore.Query{
+		RequestID: hostileReq,
+		States:    []sdk.WorkState{sdk.WorkStatePending, sdk.WorkStateIntent},
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Records) != 1 {
+		t.Fatalf("rows=%d want 1", len(page.Records))
+	}
+	rec := page.Records[0]
+	idBlob := rec.WorkID + rec.SourceKey.Key + rec.SourceKey.String()
+	for _, leak := range []string{hostileReq, hostileProv, hostileHandle, secret, "settle:"} {
+		if strings.Contains(idBlob, leak) {
+			t.Fatalf("identity leaked %q into work_id/source_key: work_id=%q source=%q", leak, rec.WorkID, rec.SourceKey.String())
+		}
+	}
+	if !strings.HasPrefix(rec.WorkID, "tw_") {
+		t.Fatalf("work_id=%q want tw_ hash prefix", rec.WorkID)
+	}
+	if rec.SourceKey.IdentityVersion != 1 || !strings.HasPrefix(rec.SourceKey.Key, "sk_") {
+		t.Fatalf("source_key=%+v want v1 sk_ hash", rec.SourceKey)
+	}
+	// Replay must be idempotent under the same logical identity.
+	if err := svc.AcceptSettleFailure(context.Background(), app.SettleFailureInput{
+		RequestID:  hostileReq,
+		ProviderID: hostileProv,
+		Handles:    []string{hostileHandle, "h2"},
+		Versions:   terminalwork.BoundVersions{GenerationID: "g1", ProviderID: hostileProv},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page2, err := store.List(context.Background(), workstore.Query{
+		RequestID: hostileReq,
+		States:    []sdk.WorkState{sdk.WorkStatePending, sdk.WorkStateIntent},
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page2.Records) != 1 {
+		t.Fatalf("idempotent replay rows=%d want 1", len(page2.Records))
+	}
+	if page2.Records[0].WorkID != rec.WorkID {
+		t.Fatalf("work_id changed on replay: %q vs %q", page2.Records[0].WorkID, rec.WorkID)
+	}
+}
+
+func TestReleaseIntentIdentityHashedAndIdempotent(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 7, 18, 6, 5, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID: "intent-release-hash",
+		Now:     func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := app.NewIntentService(store, app.IntentServiceConfig{Clock: func() time.Time { return clock }})
+	reqID := "req|rel:1"
+	provID := "quota:prov"
+	handle := "lease:h|secret"
+	in := app.ReleaseFailureInput{
+		RequestID:  reqID,
+		ProviderID: provID,
+		Handle:     handle,
+		Versions:   terminalwork.BoundVersions{GenerationID: "g1", ProviderID: provID},
+	}
+	if err := svc.AcceptReleaseFailure(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AcceptReleaseFailure(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.List(context.Background(), workstore.Query{
+		RequestID: reqID,
+		States:    []sdk.WorkState{sdk.WorkStatePending, sdk.WorkStateIntent},
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Records) != 1 {
+		t.Fatalf("rows=%d want 1", len(page.Records))
+	}
+	blob := page.Records[0].WorkID + page.Records[0].SourceKey.Key
+	for _, leak := range []string{reqID, provID, handle, "release:"} {
+		if strings.Contains(blob, leak) {
+			t.Fatalf("release identity leaked %q: %q", leak, blob)
+		}
+	}
+}
+
+func TestMetricsSnapshotFailsLoudOnQueryError(t *testing.T) {
+	t.Parallel()
+	obs := app.NewMetricsObserver(failingQueryStore{}, app.MetricsConfig{})
+	snap, err := obs.Snapshot(context.Background())
+	if err == nil {
+		t.Fatal("expected snapshot error on store failure")
+	}
+	if snap.Backlog != 0 || snap.Pending != 0 {
+		t.Fatalf("failed snapshot must not invent ready-zero counts: %+v", snap)
+	}
+	if !errors.Is(err, errQueryBoom) {
+		t.Fatalf("got %v want errQueryBoom", err)
+	}
+}
+
+type failingQueryStore struct{}
+
+var errQueryBoom = errors.New("query boom")
+
+func (failingQueryStore) List(context.Context, terminalwork.ListQuery) (terminalwork.ListPage, error) {
+	return terminalwork.ListPage{}, errQueryBoom
+}
+
+func TestMetricsSnapshotPaginatesBeyondOnePage(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 7, 18, 7, 0, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID:         "m-page-300",
+		DefaultPageSize: 256,
+		MaxPageSize:     256,
+		Now:             func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 300
+	for i := range n {
+		rec := terminalwork.WorkRecord{
+			WorkID:         fmt.Sprintf("tw_page_%04d", i),
+			SourceKey:      terminalwork.SourceKey{IdentityVersion: 1, Key: fmt.Sprintf("sk_page_%04d", i)},
+			PayloadVersion: 1,
+			Kind:           sdk.WorkKindSettleRequestProvider,
+			State:          sdk.WorkStateIntent,
+			ProviderID:     "quota",
+			Lifecycle:      terminalwork.LifecycleCorrelation{RequestID: fmt.Sprintf("req-p-%d", i)},
+			CreatedAt:      clock,
+			UpdatedAt:      clock,
+		}
+		if err := store.AppendIntent(context.Background(), rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PromotePending(context.Background(), terminalwork.PromotePendingCommand{
+			WorkID: rec.WorkID,
+			Now:    clock,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs := app.NewMetricsObserver(store, app.MetricsConfig{Clock: func() time.Time { return clock.Add(time.Hour) }})
+	snap, err := obs.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Pending != n || snap.Backlog != n {
+		t.Fatalf("pending=%d backlog=%d want %d (must paginate past MaxPageSize=256)", snap.Pending, snap.Backlog, n)
+	}
+}
+
+func TestMetricsSnapshotDetectsCursorCycle(t *testing.T) {
+	t.Parallel()
+	obs := app.NewMetricsObserver(cyclingQueryStore{}, app.MetricsConfig{})
+	_, err := obs.Snapshot(context.Background())
+	if err == nil {
+		t.Fatal("expected cursor-cycle/fault error")
+	}
+	if !errors.Is(err, app.ErrMetricsCursorFault) {
+		t.Fatalf("err=%v want ErrMetricsCursorFault", err)
+	}
+}
+
+type cyclingQueryStore struct{}
+
+func (cyclingQueryStore) List(_ context.Context, q terminalwork.ListQuery) (terminalwork.ListPage, error) {
+	// Always returns a non-empty page and the same next cursor → cycle.
+	rec := terminalwork.WorkRecord{
+		WorkID:     "tw_cycle",
+		SourceKey:  terminalwork.SourceKey{IdentityVersion: 1, Key: "sk_cycle"},
+		Kind:       sdk.WorkKindSettleRequestProvider,
+		State:      sdk.WorkStatePending,
+		ProviderID: "quota",
+		Lifecycle:  terminalwork.LifecycleCorrelation{RequestID: "req-cycle"},
+	}
+	return terminalwork.ListPage{Records: []terminalwork.WorkRecord{rec}, Cursor: "stuck"}, nil
+}
+
+type recordingProcessMetrics struct {
+	mu          sync.Mutex
+	transitions [][3]string
+	refreshes   int
+}
+
+func (r *recordingProcessMetrics) ObserveTransition(state, kind, providerID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.transitions = append(r.transitions, [3]string{state, kind, providerID})
+}
+
+func (r *recordingProcessMetrics) RefreshAfterBatch(context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refreshes++
+}
+
+func (r *recordingProcessMetrics) snapshot() (transitions [][3]string, refreshes int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	transitions = append([][3]string(nil), r.transitions...)
+	return transitions, r.refreshes
+}
+
+func TestProcessDueObservesTransitionsAndRefreshes(t *testing.T) {
+	t.Parallel()
+	clock := &manualClock{t: time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)}
+	store := openStore(t, clock)
+	obs := &recordingProcessMetrics{}
+	ok := &fakeProvider{
+		id: "prov-ok", kinds: []sdk.WorkKind{sdk.WorkKindSettleRequestProvider}, ver: "1",
+	}
+	retry := &fakeProvider{
+		id: "prov-retry", kinds: []sdk.WorkKind{sdk.WorkKindSettleRequestProvider}, ver: "1",
+		fn: func(context.Context, terminalwork.WorkRecord, string) error { return app.ErrProviderTimeout },
+	}
+	bad := &fakeProvider{
+		id: "prov-bad", kinds: []sdk.WorkKind{sdk.WorkKindSettleRequestProvider}, ver: "1",
+		fn: func(context.Context, terminalwork.WorkRecord, string) error { return app.ErrInvalidPayload },
+	}
+	reg := app.NewRegistry()
+	_ = reg.Register(ok)
+	_ = reg.Register(retry)
+	_ = reg.Register(bad)
+	seedPending(t, store, clock, sampleRec("w-ok", "sk-ok", "prov-ok", sdk.WorkKindSettleRequestProvider))
+	seedPending(t, store, clock, sampleRec("w-retry", "sk-retry", "prov-retry", sdk.WorkKindSettleRequestProvider))
+	seedPending(t, store, clock, sampleRec("w-bad", "sk-bad", "prov-bad", sdk.WorkKindSettleRequestProvider))
+	p := newProc(t, store, reg, clock, app.Config{Metrics: obs, ClaimLimit: 8})
+	if err := p.ProcessDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	transitions, refreshes := obs.snapshot()
+	if refreshes != 1 {
+		t.Fatalf("RefreshAfterBatch calls=%d want 1", refreshes)
+	}
+	want := map[string]bool{
+		"completed|settle_request_provider|prov-ok":          false,
+		"retry|settle_request_provider|prov-retry":           false,
+		"quarantined|settle_request_provider|prov-bad":       false,
+		"validation_failed|settle_request_provider|prov-bad": false,
+	}
+	for _, tr := range transitions {
+		key := tr[0] + "|" + tr[1] + "|" + tr[2]
+		if _, ok := want[key]; ok {
+			want[key] = true
+		}
+	}
+	for k, seen := range want {
+		if !seen {
+			t.Fatalf("missing transition %s in %v", k, transitions)
+		}
+	}
+}
+
+type failingClaimStore struct {
+	app.WorkStore
+}
+
+func (f failingClaimStore) ClaimDue(context.Context, terminalwork.ClaimDueCommand) ([]terminalwork.WorkRecord, error) {
+	return nil, errors.New("claim boom: secret=CLAIM_SECRET")
+}
+
+func TestProcessDueAcquireFailureObservesBoundedState(t *testing.T) {
+	t.Parallel()
+	clock := &manualClock{t: time.Date(2026, 7, 18, 10, 8, 0, 0, time.UTC)}
+	store := openStore(t, clock)
+	obs := &recordingProcessMetrics{}
+	entered := make(chan struct{}, 1)
+	block := make(chan struct{})
+	prov := &fakeProvider{
+		id: "prov-a", kinds: []sdk.WorkKind{sdk.WorkKindSettleRequestProvider}, ver: "1",
+		enteredCh: entered,
+		blockCh:   block,
+	}
+	reg := app.NewRegistry()
+	_ = reg.Register(prov)
+	seedPending(t, store, clock, sampleRec("w-acq-1", "sk-acq-1", "prov-a", sdk.WorkKindSettleRequestProvider))
+	seedPending(t, store, clock, sampleRec("w-acq-2", "sk-acq-2", "prov-a", sdk.WorkKindSettleRequestProvider))
+	p := newProc(t, store, reg, clock, app.Config{Metrics: obs, GlobalMax: 1, ClaimLimit: 2, PerProviderMax: 1})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.ProcessDue(ctx) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first invoke did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ProcessDue did not return")
+	}
+	close(block)
+	transitions, _ := obs.snapshot()
+	found := false
+	for _, tr := range transitions {
+		if tr[0] == app.TransitionAcquireFailed {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("want %s; got %v", app.TransitionAcquireFailed, transitions)
+	}
+}
+
+func TestProcessDueClaimFailureObservesAndStillRefreshes(t *testing.T) {
+	t.Parallel()
+	clock := &manualClock{t: time.Date(2026, 7, 18, 10, 5, 0, 0, time.UTC)}
+	base := openStore(t, clock)
+	obs := &recordingProcessMetrics{}
+	reg := app.NewRegistry()
+	_ = reg.Register(&fakeProvider{id: "prov-a", kinds: []sdk.WorkKind{sdk.WorkKindSettleRequestProvider}, ver: "1"})
+	p := newProc(t, failingClaimStore{WorkStore: base}, reg, clock, app.Config{Metrics: obs})
+	err := p.ProcessDue(context.Background())
+	if err == nil {
+		t.Fatal("want claim error")
+	}
+	transitions, refreshes := obs.snapshot()
+	if refreshes != 1 {
+		t.Fatalf("RefreshAfterBatch calls=%d want 1 even on claim error", refreshes)
+	}
+	found := false
+	for _, tr := range transitions {
+		if tr[0] != app.TransitionClaimFailed {
+			continue
+		}
+		found = true
+		for _, part := range tr {
+			if strings.Contains(part, "CLAIM_SECRET") {
+				t.Fatalf("raw claim error leaked into observation: %v", tr)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("want %s transition; got %v", app.TransitionClaimFailed, transitions)
+	}
+}
+
+// Phase 4.5 RED/GREEN: bounded terminal-work queries, backlog/oldest-age metrics,
+// operator-safe rows (requirements 8.9, 12.5–12.8; design D14).
+
+func TestQueryServiceRejectsTooBroadAndUnsupported(t *testing.T) {
+	t.Parallel()
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "q-too-broad"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := app.NewQueryService(store)
+	_, err = svc.List(context.Background(), app.WorkQuery{Limit: 10})
+	if !errors.Is(err, app.ErrQueryTooBroad) {
+		t.Fatalf("got %v want ErrQueryTooBroad", err)
+	}
+	_, err = svc.List(context.Background(), app.WorkQuery{
+		RequestID: "req-1",
+		Class:     app.QueryClassFinancialProjection,
+		Limit:     10,
+	})
+	if !errors.Is(err, app.ErrQueryUnsupported) {
+		t.Fatalf("got %v want ErrQueryUnsupported", err)
+	}
+}
+
+func TestQueryServiceReturnsSafeRowsWithoutRawContent(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 7, 18, 5, 0, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID: "q-safe",
+		Now:     func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "RAW_PROMPT_DO_NOT_LEAK"
+	rec := terminalwork.WorkRecord{
+		WorkID:         "w-safe",
+		SourceKey:      terminalwork.SourceKey{IdentityVersion: 1, Key: "sk-safe"},
+		PayloadVersion: 1,
+		Kind:           sdk.WorkKindSettleRequestProvider,
+		State:          sdk.WorkStateIntent,
+		ProviderID:     "prov-a",
+		Lifecycle:      terminalwork.LifecycleCorrelation{RequestID: "req-safe", AttemptID: "att-1", TraceID: "tr-1"},
+		Versions:       terminalwork.BoundVersions{GenerationID: "g1", ProviderID: "prov-a", RatingID: "r1"},
+		Payload:        []byte(`{"note":"` + secret + `"}`),
+		Error:          terminalwork.BoundedError{Code: "outage", Message: "provider unavailable"},
+	}
+	if err := store.AppendIntent(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromotePending(context.Background(), terminalwork.PromotePendingCommand{WorkID: rec.WorkID, Now: clock}); err != nil {
+		t.Fatal(err)
+	}
+	svc := app.NewQueryService(store)
+	page, err := svc.List(context.Background(), app.WorkQuery{
+		RequestID: "req-safe",
+		Class:     app.QueryClassPendingTerminalWork,
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Rows) != 1 {
+		t.Fatalf("rows=%d want 1", len(page.Rows))
+	}
+	row := page.Rows[0]
+	if row.WorkID != "w-safe" || row.State != sdk.WorkStatePending || row.ProviderID != "prov-a" {
+		t.Fatalf("row=%+v", row)
+	}
+	if row.ErrorCode != "outage" {
+		t.Fatalf("error_code=%q", row.ErrorCode)
+	}
+	encoded := row.WorkID + row.SourceKey + row.ProviderID + row.ErrorCode + row.Kind.String()
+	if strings.Contains(encoded, secret) {
+		t.Fatalf("raw content leaked into query row: %+v", row)
+	}
+	// Operator rows must not expose raw payload bytes.
+	if len(row.Payload) != 0 {
+		t.Fatalf("payload must be omitted from operator query rows, got %q", row.Payload)
+	}
+}
+
+func TestMetricsSnapshotBacklogAndOldestAge(t *testing.T) {
+	t.Parallel()
+	old := time.Date(2026, 7, 18, 4, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 7, 18, 5, 0, 0, 0, time.UTC)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{
+		StoreID: "m-backlog",
+		Now:     func() time.Time { return old },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"w1", "w2"} {
+		rec := terminalwork.WorkRecord{
+			WorkID:         id,
+			SourceKey:      terminalwork.SourceKey{IdentityVersion: 1, Key: "sk-" + id},
+			PayloadVersion: 1,
+			Kind:           sdk.WorkKindSettleRequestProvider,
+			State:          sdk.WorkStateIntent,
+			ProviderID:     "prov-a",
+			Lifecycle:      terminalwork.LifecycleCorrelation{RequestID: "req-m", AttemptID: "a", TraceID: "t"},
+			Versions:       terminalwork.BoundVersions{GenerationID: "g1", ProviderID: "prov-a"},
+			Payload:        []byte(`{}`),
+		}
+		if err := store.AppendIntent(context.Background(), rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PromotePending(context.Background(), terminalwork.PromotePendingCommand{WorkID: rec.WorkID, Now: old.Add(time.Duration(i) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs := app.NewMetricsObserver(store, app.MetricsConfig{Clock: func() time.Time { return now }})
+	snap, err := obs.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Backlog != 2 {
+		t.Fatalf("backlog=%d want 2", snap.Backlog)
+	}
+	if snap.OldestAge < time.Hour-time.Second || snap.OldestAge > time.Hour+time.Second {
+		t.Fatalf("oldest_age=%s want ~1h", snap.OldestAge)
+	}
+	if snap.Pending != 2 || snap.Retrying != 0 || snap.Quarantined != 0 || snap.Completed != 0 {
+		t.Fatalf("counts=%+v", snap)
 	}
 }

@@ -122,27 +122,6 @@ func TestToolArgumentText_DecodeCandidateAndNativeProviderParity(t *testing.T) {
 				require.Equal(t, text, got.Input[toolIndex].Arguments)
 				require.Equal(t, "c", got.Input[toolIndex].CallID)
 			}
-			if json.Valid([]byte(text)) {
-				legacy := aipapi.Call{Route: aipapi.RouteIntent{Selector: "or:m"}, Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("active")}}}, Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", Content: []byte(text)}}}}}
-				stream, err := argumentTextExecutor(t, provider).Execute(t.Context(), &legacy)
-				require.NoError(t, err)
-				finished := false
-				for {
-					event, err := stream.Recv(t.Context())
-					if err == io.EOF {
-						break
-					}
-					require.NoError(t, err)
-					finished = finished || event.Kind == aipapi.EventResponseFinished
-				}
-				require.NoError(t, stream.Close())
-				require.True(t, finished)
-				got := <-requests
-				require.Len(t, got.Input, 2)
-				require.Equal(t, "system", got.Input[0].Role)
-				require.Equal(t, "active", got.Input[0].Content[0].Text)
-				require.Equal(t, text, got.Input[1].Arguments)
-			}
 		})
 	}
 }

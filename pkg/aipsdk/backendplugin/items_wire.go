@@ -10,7 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// ApplyOrderedItemWire projects item authority, operation metadata, and requirements into plugin DTO fields.
+// ApplyOrderedItemWire projects ordered items, operation metadata, and requirements into plugin DTO fields.
 func ApplyOrderedItemWire(inv *Invocation, call aipapi.Call) {
 	if inv == nil {
 		return
@@ -30,14 +30,8 @@ func ApplyOrderedItemWire(inv *Invocation, call aipapi.Call) {
 	if !call.HasItemAuthority() {
 		return
 	}
-	inv.ItemAuthority = true
 	inv.Items = mapItemsToDTO(call.Items)
 	inv.ProtocolRequirements = mapRequirementsToDTO(aipapi.DeriveProtocolRequirements(call))
-}
-
-// HasItemAuthorityWire reports whether the invocation carries ordered item authority.
-func HasItemAuthorityWire(inv Invocation) bool {
-	return inv.ItemAuthority && len(inv.Items) > 0
 }
 
 func mapRequirementsToDTO(req aipapi.ProtocolRequirements) ProtocolRequirements {
@@ -72,10 +66,14 @@ func mapRequirementsToDTO(req aipapi.ProtocolRequirements) ProtocolRequirements 
 
 func mapItemsToDTO(items []aipapi.Item) []InvocationItem {
 	out := make([]InvocationItem, 0, len(items))
-	for _, item := range items {
+	for index, item := range items {
+		id := item.ID
+		if id == "" {
+			id = fmt.Sprintf("item-%d", index)
+		}
 		dto := InvocationItem{
 			Kind:   string(item.Kind),
-			ID:     item.ID,
+			ID:     id,
 			Status: string(item.Status),
 			Role:   item.Role,
 			Phase:  string(item.Phase),
@@ -92,8 +90,9 @@ func mapItemsToDTO(items []aipapi.Item) []InvocationItem {
 		}
 		if item.ToolResult != nil {
 			tr := &InvocationToolResult{
-				CallID: item.ToolResult.CallID,
-				Name:   item.ToolResult.Name,
+				CallID:    item.ToolResult.CallID,
+				Name:      item.ToolResult.Name,
+				RawOutput: item.ToolResult.RawOutput,
 			}
 			if item.ToolResult.Output != "" || len(item.ToolResult.Parts) == 0 && item.ToolResult.ProviderItemID == "" && item.ToolResult.CustomOutputLen() == 0 {
 				o := item.ToolResult.Output
@@ -276,12 +275,12 @@ func applyReasoningExactFields(summary, content, encrypted RawJSON, out *aipapi.
 	}
 	switch summary.State() {
 	case RawJSONValue:
-		out.Summary = append(jsoncodec.RawMessage(nil), summary.Bytes()...)
+		out.Summary = summary.Bytes()
 		out.SummaryPresent = true
 	}
 	switch content.State() {
 	case RawJSONValue:
-		out.Content = append(jsoncodec.RawMessage(nil), content.Bytes()...)
+		out.Content = content.Bytes()
 		out.ContentPresent = true
 	}
 	switch encrypted.State() {
@@ -289,7 +288,7 @@ func applyReasoningExactFields(summary, content, encrypted RawJSON, out *aipapi.
 		out.EncryptedContent = jsoncodec.RawMessage("null")
 		out.EncryptedContentPresent = true
 	case RawJSONValue:
-		out.EncryptedContent = append(jsoncodec.RawMessage(nil), encrypted.Bytes()...)
+		out.EncryptedContent = encrypted.Bytes()
 		out.EncryptedContentPresent = true
 	}
 }
@@ -335,7 +334,7 @@ func mapContentPartKind(k aipapi.ContentPartKind) PartKind {
 // parts, reasoning exact fields, compaction encrypted_content) are gated by
 // RequireExactOpenResponsesABISupport before execution; this function remains
 // as a structural safety net for anything the ABI genuinely cannot represent.
-func checkOrderedItemContentABIRepresentable(items []aipapi.Item) error {
+func checkOrderedItemContentABIRepresentable(items []aipapi.Item, neg Negotiation) error {
 	for i, item := range items {
 		if item.ToolCall != nil && item.ToolCall.CustomArgumentJSON != "" {
 			return fmt.Errorf("%w: Items[%d].ToolCall: original custom argument JSON has no ABI carrier", ErrUnsupportedPartKind, i)
@@ -346,8 +345,8 @@ func checkOrderedItemContentABIRepresentable(items []aipapi.Item) error {
 			}
 		}
 		if item.ToolResult != nil {
-			if item.ToolResult.RawOutput {
-				return fmt.Errorf("%w: Items[%d].ToolResult: raw output has no ABI carrier", ErrUnsupportedPartKind, i)
+			if item.ToolResult.RawOutput && !RawToolResultNegotiated(neg) {
+				return fmt.Errorf("%w: Items[%d].ToolResult: raw output requires negotiated %s carrier", ErrRawOutputCarrierUnsupported, i, FeatureRawToolResult)
 			}
 			for j, cp := range item.ToolResult.Parts {
 				if err := checkABIContentPart(cp, fmt.Sprintf("Items[%d].ToolResult.Parts[%d]", i, j)); err != nil {

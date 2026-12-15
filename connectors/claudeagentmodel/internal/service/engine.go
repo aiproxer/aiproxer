@@ -540,6 +540,64 @@ func (e *engine) profile(ctx context.Context, modelID *string) (backendplugin.Re
 	return profile, nil
 }
 
+// foldSplitLegacyResults merges every consecutive run of same-ID
+// text-only result items produced by splitting multi-part legacy tool
+// results during ingress normalization. Folding only the trailing run is
+// not enough: a split result from an earlier loop re-splits on redelivery
+// mid-transcript, and the parked next-call prefix was chained over the
+// folded item. Natively ordered duplicate submissions (already items at
+// ingress) are left untouched and still refuse as a parallel group.
+func foldSplitLegacyResults(call *aipapi.Call) {
+	items := call.Items
+	var out []aipapi.Item
+	for i := 0; i < len(items); {
+		if items[i].Kind != aipapi.ItemKindToolResult || items[i].ToolResult == nil {
+			out = append(out, items[i])
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(items) && items[j].Kind == aipapi.ItemKindToolResult {
+			j++
+		}
+		if j == i+1 {
+			out = append(out, items[i])
+			i++
+			continue
+		}
+		id := strings.TrimSpace(items[i].ToolResult.CallID)
+		foldable := id != "" && (!items[i].ToolResult.RawOutput || items[i].ToolResult.Output == "")
+		if foldable {
+			for k := i + 1; k < j; k++ {
+				tr := items[k].ToolResult
+				if tr == nil || strings.TrimSpace(tr.CallID) != id || (tr.RawOutput && tr.Output != "") {
+					foldable = false
+					break
+				}
+			}
+		}
+		if !foldable {
+			out = append(out, items[i:j]...)
+			i = j
+			continue
+		}
+		var sb strings.Builder
+		var parts []aipapi.ContentPart
+		for k := i; k < j; k++ {
+			sb.WriteString(items[k].ToolResult.Output)
+			parts = append(parts, items[k].ToolResult.Parts...)
+		}
+		mergedResult := *items[i].ToolResult
+		mergedResult.Output = sb.String()
+		mergedResult.Parts = parts
+		first := items[i]
+		first.ToolResult = &mergedResult
+		out = append(out, first)
+		i = j
+	}
+	call.Items = out
+}
+
 func (e *engine) resolveModel(ctx context.Context, requested string) (string, bridge.Model, error) {
 	found, err := e.discoverySnapshot(ctx)
 	if err != nil {
@@ -578,6 +636,30 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 	}
 	if call.Decision != nil {
 		return nil, capabilityReject("decision requests are not supported by this model connector")
+	}
+	// The resolved profile keeps message authority, so the host may deliver a
+	// legacy projection. Normalize it to ordered items at ingress: every
+	// proof and prompt traversal below consumes item authority only.
+	wasItemAuthority := call.HasItemAuthority()
+	if !wasItemAuthority && len(aipapi.NormalizedItems(*call)) > len(call.Instructions) {
+		instructions := call.Instructions
+		proj := *call
+		proj.Instructions = nil
+		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return nil, classifyEngineError(err)
+		}
+		if !adapted.HasItemAuthority() {
+			return nil, classifyEngineError(&aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+		adapted.Instructions = instructions
+		*call = adapted
+	}
+	if !wasItemAuthority && call.HasItemAuthority() {
+		foldSplitLegacyResults(call)
 	}
 	catalog, warnings, err := bridge.BuildCatalog(call.Tools, call.ToolChoice, e.cfg.StrictSemantics)
 	if err != nil {
@@ -680,36 +762,15 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 				Code:   bridge.CodeAmbiguousContinuation,
 				Detail: "more than one visible tool call could be the committed one",
 			})
-		case bridge.ContinuationRoleMismatch:
-			if e.hasLivePending(trailing[0], call) {
-				return nil, classifyEngineError(&bridge.ContinuationError{
-					Code:   bridge.CodeContinuationMismatch,
-					Detail: "the committed tool call is not an assistant call in the request history",
-				})
-			}
 		case bridge.ContinuationMixed:
-			if call.HasItemAuthority() {
-				// An ordered-item trajectory is explicit. Replaying a reordered or
-				// padded item history would present a conversation that did not
-				// happen, so the connector refuses instead of reordering it.
-				return nil, classifyEngineError(&bridge.ContinuationError{
-					Code:   bridge.CodeContinuationMismatch,
-					Detail: "the ordered item suffix contains content between the committed tool call and its result",
-				})
-			}
-			// The trailing result is accompanied by content (before it, in the same
-			// message, or after it). Replaying the visible history in source order
-			// preserves every byte; releasing would drop it. The degradation is
-			// always named, and strict semantics refuses when a native turn is
-			// actually parked.
-			warnings = append(warnings, aipapi.Event{
-				Kind:           aipapi.EventWarning,
-				WarningCode:    "continuation_replayed",
-				WarningMessage: "the request carried content alongside the tool result, so the connector replayed the client-visible history in source order instead of resuming the parked native turn",
+			// An ordered-item trajectory is explicit. Replaying a reordered or
+			// padded item history would present a conversation that did not
+			// happen, so the connector refuses instead of reordering or
+			// releasing while dropping content.
+			return nil, classifyEngineError(&bridge.ContinuationError{
+				Code:   bridge.CodeContinuationMismatch,
+				Detail: "the ordered item suffix contains content between the committed tool call and its result",
 			})
-			if e.cfg.StrictSemantics && e.hasLivePending(trailing[0], call) {
-				return nil, capabilityReject("a tool result with additional content cannot resume the parked native turn faithfully in strict mode")
-			}
 		}
 	}
 	return e.startTurn(ctx, call, model, effort, catalog, warnings, requestID)
@@ -733,16 +794,15 @@ func (e *engine) startTurn(ctx context.Context, call *aipapi.Call, model, effort
 		return nil, err
 	}
 	turn, err := e.sessions.Start(ctx, e.bridgeLocation(), e.bridgeRuntime(), bridge.TurnRequest{
-		RequestID:     requestID,
-		Model:         model,
-		System:        system,
-		Prompt:        prompt,
-		Catalog:       catalog,
-		SessionKey:    strings.TrimSpace(call.Session.AuthoritativeSessionID),
-		Prefix:        prefix,
-		ItemAuthority: call.HasItemAuthority(),
-		Effort:        effort,
-		PendingTTL:    pendingTTL,
+		RequestID:  requestID,
+		Model:      model,
+		System:     system,
+		Prompt:     prompt,
+		Catalog:    catalog,
+		SessionKey: strings.TrimSpace(call.Session.AuthoritativeSessionID),
+		Prefix:     prefix,
+		Effort:     effort,
+		PendingTTL: pendingTTL,
 	})
 	if err != nil {
 		return nil, e.classifyOpenError(err)
@@ -832,25 +892,12 @@ func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, eff
 		ArgsDigest:       proof.ArgsDigest,
 		Effort:           effort,
 		Result:           result,
-		ItemAuthority:    call.HasItemAuthority(),
 		TranscriptPrefix: proof.TranscriptPrefix,
 	}, requestID)
 	if err != nil {
 		return nil, classifyEngineError(err)
 	}
 	return wrapStream(turn, warnings), nil
-}
-
-// hasLivePending reports whether the request names a live parked conversation,
-// which decides whether a mixed or role-mismatched suffix is a replay or a typed
-// refusal.
-func (e *engine) hasLivePending(result bridge.ToolResult, call *aipapi.Call) bool {
-	if bridge.IsNameOnlyResult(*call, result) {
-		return e.sessions.HasLiveName(result.Name)
-	}
-	_, err := e.sessions.Lookup(result.CallID, strings.TrimSpace(call.Session.AuthoritativeSessionID))
-	// A name collision can veto replay. Releasing a turn still needs the exact proof.
-	return err == nil || (result.CallID == strings.TrimSpace(result.Name) && e.sessions.HasLiveName(result.Name))
 }
 
 func wrapStream(turn *bridge.Turn, warnings []aipapi.Event) aipapi.ManagedEventStream {

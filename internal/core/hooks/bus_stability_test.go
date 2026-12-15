@@ -31,7 +31,7 @@ func TestBus_submitOrderStableWhenOrderAndIDCollide(t *testing.T) {
 	second := markSubmit{id: "dup", order: 1, slot: 2, out: &got}
 	b := New(Config{SubmitHooks: []sdk.SubmitHook{first, second}})
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 	}
 	if err := b.RunSubmit(context.Background(), call, nil); err != nil {
 		t.Fatal(err)

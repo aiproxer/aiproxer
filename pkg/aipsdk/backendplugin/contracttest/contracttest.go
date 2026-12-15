@@ -201,7 +201,7 @@ func certify(t *testing.T, cfg Config, ctx context.Context, host HostSession) (C
 	}
 	result := CertificationResult{
 		PluginID: cfg.PluginID, Version: cfg.Version,
-		Passed: []string{"describe-metadata", "negotiate-v1", "configure"}, Negotiated: neg,
+		Passed: []string{"describe-metadata", fmt.Sprintf("negotiate-v%d", neg.Major()), "configure"}, Negotiated: neg,
 	}
 	profile, err := host.Resolve(ctx, nil)
 	if err != nil {
@@ -407,17 +407,17 @@ func invocationForScenario(s contract.ScenarioDescriptor) backendplugin.Invocati
 		RequestID: string(s.ID), AttemptID: string(s.ID), ALegID: "contract-a", BLegID: "contract-b",
 		CanonicalModelID: "contract-model", NativeModelID: "contract-model",
 		Operation: string(aipapi.OperationOpenAIChatCompletions), TransportMode: string(aipapi.TransportModeStreaming),
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}}}},
+		Items: []backendplugin.InvocationItem{{Kind: "message", ID: "msg-0", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}}}},
 	}
 	switch s.Feature {
 	case contract.FeatureTools:
 		inv.Tools = []backendplugin.ToolDef{{Name: "lookup", Description: "lookup", ParametersJSON: backendplugin.RawJSONFromBytes([]byte(`{"type":"object"}`))}}
 	case contract.FeatureVision:
 		ref := "image://contract"
-		inv.Messages[0].Parts = append(inv.Messages[0].Parts, backendplugin.Part{Kind: backendplugin.PartKindImageRef, ImageRef: &ref})
+		inv.Items[0].Content = append(inv.Items[0].Content, backendplugin.InvocationContentPart{Kind: backendplugin.PartKindImageRef, ImageRef: &ref})
 	case contract.FeatureDocuments:
 		ref := "file://contract"
-		inv.Messages[0].Parts = append(inv.Messages[0].Parts, backendplugin.Part{Kind: backendplugin.PartKindFileRef, FileRef: &ref})
+		inv.Items[0].Content = append(inv.Items[0].Content, backendplugin.InvocationContentPart{Kind: backendplugin.PartKindFileRef, FileRef: &ref})
 	case contract.FeatureStructuredOutput:
 		mime := "application/json"
 		inv.Options.ResponseMIMEType = &mime
@@ -426,7 +426,6 @@ func invocationForScenario(s contract.ScenarioDescriptor) backendplugin.Invocati
 		effort := "medium"
 		inv.Options.ReasoningEffort = &effort
 	case contract.FeatureItemReferences:
-		inv.ItemAuthority = true
 		inv.Items = []backendplugin.InvocationItem{{Kind: "message", ID: "item-1", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}}}}
 	case contract.FeatureExtensions:
 		inv.Items = []backendplugin.InvocationItem{{Kind: "extension", ID: "item-extension", Extension: &backendplugin.InvocationExtensionItem{Namespace: "com.example", Type: "custom", Opaque: backendplugin.RawJSONFromBytes([]byte(`{"type":"com.example.custom"}`))}}}

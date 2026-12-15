@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 const (
@@ -121,7 +123,7 @@ type sutConfig struct {
 	LogLevel string
 	// MaxRequestBodyBytes writes server.max_request_body_bytes when positive.
 	MaxRequestBodyBytes int64
-	PrefixReuse         *CapacityPrefixReuse
+	PrefixReuse         *capacity.CapacityPrefixReuse
 	// PprofPath enables diagnostics with the pprof endpoint mounted (health stays
 	// available). The capacity experiment uses it for allocation and GC evidence.
 	PprofPath string
@@ -132,6 +134,9 @@ type sutConfig struct {
 	// ModelSystemPrompt enables the model-system-prompt feature with one rule
 	// when set.
 	ModelSystemPrompt *modelSystemPromptFixture
+	// ToolNameCorrection enables the tool-name-correction feature with one
+	// correction per turn when true.
+	ToolNameCorrection bool
 }
 
 // sutRender holds everything needed to render one configuration revision, so a
@@ -143,11 +148,12 @@ type sutRender struct {
 	maxAttempts         int
 	loggingLevel        string
 	maxRequestBodyBytes int64
-	prefixReuse         *CapacityPrefixReuse
+	prefixReuse         *capacity.CapacityPrefixReuse
 	pprofPath           string
 	frontends           []string
 	backends            []backendWiring
 	modelSystemPrompt   *modelSystemPromptFixture
+	toolNameCorrection  bool
 }
 
 // clone copies the slices a candidate mutation may edit.
@@ -192,9 +198,15 @@ func (r sutRender) render() string {
 	for _, id := range r.frontends {
 		fmt.Fprintf(&b, "    - id: %s\n      enabled: true\n      config: {}\n", id)
 	}
-	if prompt := r.modelSystemPrompt; prompt != nil {
-		b.WriteString("  features:\n    - id: model-system-prompt\n      enabled: true\n      config:\n        rules:\n")
-		fmt.Fprintf(&b, "          - id: %q\n            model_pattern: %q\n            append: %q\n", prompt.RuleID, prompt.ModelPattern, prompt.Append)
+	if r.modelSystemPrompt != nil || r.toolNameCorrection {
+		b.WriteString("  features:\n")
+		if prompt := r.modelSystemPrompt; prompt != nil {
+			b.WriteString("    - id: model-system-prompt\n      enabled: true\n      config:\n        rules:\n")
+			fmt.Fprintf(&b, "          - id: %q\n            model_pattern: %q\n            append: %q\n", prompt.RuleID, prompt.ModelPattern, prompt.Append)
+		}
+		if r.toolNameCorrection {
+			b.WriteString("    - id: tool-name-correction\n      enabled: true\n      config:\n        max_corrections_per_turn: 1\n")
+		}
 	}
 	b.WriteString("  backends:\n")
 	for _, backend := range r.backends {
@@ -236,6 +248,9 @@ type sut struct {
 	ready       *fakeProvider
 	readyProbes int
 	readyWire   *clientWire
+
+	wiresMu sync.Mutex
+	wires   []recordedWire
 
 	cmd     *exec.Cmd
 	done    chan struct{}
@@ -280,10 +295,12 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 	if maxAttempts <= 0 {
 		maxAttempts = 2
 	}
-	addr := freeLoopbackAddr(t)
+	addr := reserveLoopbackAddr(t)
+	reservedAddrs := []string{addr}
 	managementAddr := ""
 	if cfg.Management {
-		managementAddr = freeLoopbackAddr(t)
+		managementAddr = reserveLoopbackAddr(t)
+		reservedAddrs = append(reservedAddrs, managementAddr)
 		// The data-plane port was released before the process bound it, so the
 		// kernel may hand the same port out twice. Two listeners on one address
 		// would make the child fail startup, not exercise the journey.
@@ -291,9 +308,18 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 			if tries == 5 {
 				t.Fatalf("product smoke: could not reserve a management port distinct from %s", addr)
 			}
-			managementAddr = freeLoopbackAddr(t)
+			managementAddr = reserveLoopbackAddr(t)
+			reservedAddrs = append(reservedAddrs, managementAddr)
 		}
 	}
+	// Backstop for startup failures; the success path releases as soon as the
+	// child is ready (and therefore bound), so scans are blocked only for the
+	// reserve-to-bind gap.
+	t.Cleanup(func() {
+		for _, reserved := range reservedAddrs {
+			releaseSmokeLoopbackReservation(reserved)
+		}
+	})
 	loggingLevel := strings.TrimSpace(cfg.LogLevel)
 	if loggingLevel == "" {
 		loggingLevel = "info"
@@ -309,6 +335,7 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 		frontends:           frontends,
 		backends:            backends,
 		modelSystemPrompt:   cfg.ModelSystemPrompt,
+		toolNameCorrection:  cfg.ToolNameCorrection,
 	}
 	configText := render.render()
 	if strings.Contains(configText, cfg.Canary) {
@@ -350,6 +377,14 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 		h.exitErr = cmd.Wait()
 		close(h.done)
 	}()
+	// Registered before the stop cleanup below so the process stops first
+	// (cleanups run LIFO) and the recorded-wire canary proof runs last,
+	// after the journey's own verdict is known.
+	t.Cleanup(func() {
+		if err := h.canaryAbsenceErrors(t.Failed()); err != nil {
+			t.Errorf("product smoke: recorded client wires failed the canary-absence proof:\n%v", err)
+		}
+	})
 	t.Cleanup(func() {
 		if err := h.Stop(); err != nil {
 			t.Errorf("product smoke: stop proxy: %v", err)
@@ -360,6 +395,9 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 	})
 	if err := h.waitReady(t.Context()); err != nil {
 		failf(t, failureContext{sut: h, provider: h.ReadyProvider(), wire: h.LastReadyWire()}, "startup: %v", err)
+	}
+	for _, reserved := range reservedAddrs {
+		releaseSmokeLoopbackReservation(reserved)
 	}
 	return h
 }
@@ -563,9 +601,22 @@ func (h *sut) waitReadyInference(ctx context.Context, cap, reserve time.Duration
 			return fmt.Errorf("proxy did not serve a readiness inference request within %s: %v", limit, probeSummary(last))
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, readyProbeTimeout)
-		wire := doJSON(probeCtx, h.BaseURL()+openAIChatPath, readyProbeBody())
+		wire := exchangeJSON(probeCtx, h.BaseURL()+openAIChatPath, readyProbeBody())
 		cancel()
 		h.readyWire = wire
+		if wire.Err == nil {
+			// A complete readiness capture joins the cleanup-time canary
+			// proof like every journey exchange.
+			h.recordWire(wire, false)
+		} else if wire != nil && wire.responded() {
+			// An interrupted probe that still observed a response joins
+			// the proof as a partial capture: its observed bytes are
+			// scanned, but the unread suffix cannot prove absence.
+			// Probes that observed nothing (the proxy is not listening
+			// yet) prove nothing either way and must not trip the
+			// incomplete-capture rule on a passing journey.
+			h.recordWire(wire, true)
+		}
 		if wire.Err != nil {
 			last = wire.Err
 		} else if wire.Status != http.StatusOK {
@@ -627,13 +678,48 @@ func assistantContent(body []byte) (string, error) {
 	return payload.Choices[0].Message.Content, nil
 }
 
-// doJSON posts body to url and records the client wire transcript.
-func doJSON(ctx context.Context, url string, body []byte) *clientWire {
-	return doRequest(ctx, http.MethodPost, url, body)
+// recordedWire is one client exchange retained for the canary-absence proof
+// that runs when the owning journey ends. allowPartial marks exchanges
+// whose unread suffix can never be scanned: the deliberately cancelled
+// exchange and interrupted-but-observed readiness probes.
+type recordedWire struct {
+	wire         *clientWire
+	allowPartial bool
 }
 
-// doRequest performs one client exchange and records the wire transcript.
-func doRequest(ctx context.Context, method, url string, body []byte) *clientWire {
+// recordWire retains one client exchange for the cleanup-time canary proof.
+func (h *sut) recordWire(wire *clientWire, allowPartial bool) {
+	h.wiresMu.Lock()
+	defer h.wiresMu.Unlock()
+	h.wires = append(h.wires, recordedWire{wire: wire, allowPartial: allowPartial})
+}
+
+// doJSON posts body to url and records the exchange for the canary proof.
+// Journey code must use this spelling (and doRequest): the package-level
+// exchange helpers below do not record, so an exchange made through them
+// would escape the cleanup-time canary proof.
+func (h *sut) doJSON(ctx context.Context, url string, body []byte) *clientWire {
+	wire := exchangeJSON(ctx, url, body)
+	h.recordWire(wire, false)
+	return wire
+}
+
+// doRequest performs one client exchange and records it for the canary proof.
+func (h *sut) doRequest(ctx context.Context, method, url string, body []byte) *clientWire {
+	wire := exchangeRequest(ctx, method, url, body)
+	h.recordWire(wire, false)
+	return wire
+}
+
+// exchangeJSON posts body to url without recording the exchange. It backs
+// (*sut).doJSON and the readiness probes, which record explicitly.
+func exchangeJSON(ctx context.Context, url string, body []byte) *clientWire {
+	return exchangeRequest(ctx, http.MethodPost, url, body)
+}
+
+// exchangeRequest performs one client exchange and returns its wire
+// transcript without recording it.
+func exchangeRequest(ctx context.Context, method, url string, body []byte) *clientWire {
 	wire := &clientWire{Method: method, URL: url, RequestBody: body}
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 	if err != nil {
@@ -668,14 +754,22 @@ func doRequest(ctx context.Context, method, url string, body []byte) *clientWire
 	return wire
 }
 
-// TestDoJSONReportsIncompleteCapture proves a response that continues past the
+// TestExchangeJSONReportsIncompleteCapture proves a response that continues past the
 // client capture bound is reported as incomplete instead of accepted as a
 // complete observation. The stream prefix is valid on its own, so only the
 // unseen suffix distinguishes the two captures; a credential beyond the bound
 // must fail the canary claim rather than pass it.
-func TestDoJSONReportsIncompleteCapture(t *testing.T) {
+func TestExchangeJSONReportsIncompleteCapture(t *testing.T) {
 	t.Parallel()
 	plain := func(s string) string { return s }
+	// absenceError runs the cleanup-time aggregate proof over one wire as a
+	// non-partial exchange on an otherwise passing journey: an incomplete or
+	// leaking capture must be reported, a clean complete one must clear.
+	absenceError := func(w *clientWire) error {
+		h := &sut{evidence: &evidence{t: t, canary: testCanary}}
+		h.recordWire(w, false)
+		return h.canaryAbsenceErrors(false)
+	}
 	prefix := scriptedOpenAIStreamBytes(smokeScript())
 	control := &clientWire{
 		Method: http.MethodPost,
@@ -697,9 +791,9 @@ func TestDoJSONReportsIncompleteCapture(t *testing.T) {
 	}))
 	defer server.Close()
 
-	wire := doJSON(t.Context(), server.URL+openAIChatPath, []byte(`{"stream":true}`))
+	wire := exchangeJSON(t.Context(), server.URL+openAIChatPath, []byte(`{"stream":true}`))
 	if wire.Err == nil {
-		t.Fatalf("doJSON accepted an oversized response: captured %d bytes with no error", len(wire.Body))
+		t.Fatalf("exchangeJSON accepted an oversized response: captured %d bytes with no error", len(wire.Body))
 	}
 	if !strings.Contains(wire.Err.Error(), "capture bound") {
 		t.Fatalf("the oversized capture error does not name the capture bound: %v", wire.Err)
@@ -710,12 +804,12 @@ func TestDoJSONReportsIncompleteCapture(t *testing.T) {
 	if err := checkOpenAIStream(wire, smokeScript(), plain); err == nil {
 		t.Fatal("the stream check accepted an incomplete capture")
 	}
-	if err := wire.canaryAbsenceError(testCanary); err == nil {
+	if err := absenceError(wire); err == nil {
 		t.Fatal("the canary check cleared an incomplete capture whose unread suffix was never inspected")
 	}
 	// The same guard still clears a complete capture and still detects a
 	// credential inside one, so it is not merely refusing every capture.
-	if err := control.canaryAbsenceError(testCanary); err != nil {
+	if err := absenceError(control); err != nil {
 		t.Fatalf("the complete control capture did not clear the absent canary: %v", err)
 	}
 	leaked := &clientWire{
@@ -723,9 +817,132 @@ func TestDoJSONReportsIncompleteCapture(t *testing.T) {
 		Header: http.Header{},
 		Body:   append(append([]byte(nil), prefix...), testCanary...),
 	}
-	if err := leaked.canaryAbsenceError(testCanary); err == nil {
+	if err := absenceError(leaked); err == nil {
 		t.Fatal("the canary check cleared a complete capture that carried the canary in its body")
 	}
+}
+
+// TestWaitReadyRecordsCompleteProbesForCanaryProof proves a complete
+// readiness probe is recorded for the cleanup-time canary proof: a probe
+// that echoes the canary instead of the ready content must be reported by
+// canaryAbsenceErrors even though readiness never succeeded, and a clean
+// ready probe must not trip the proof on an otherwise passing journey.
+func TestWaitReadyRecordsCompleteProbesForCanaryProof(t *testing.T) {
+	t.Parallel()
+	newSUT := func(t *testing.T, content string) *sut {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, content)
+		}))
+		t.Cleanup(server.Close)
+		return &sut{
+			addr:     strings.TrimPrefix(server.URL, "http://"),
+			done:     make(chan struct{}),
+			evidence: &evidence{t: t, canary: testCanary},
+		}
+	}
+
+	t.Run("leaking probe that never becomes ready", func(t *testing.T) {
+		t.Parallel()
+		h := newSUT(t, "leak "+testCanary)
+		if err := h.waitReadyInference(t.Context(), 200*time.Millisecond, 0); err == nil {
+			t.Fatal("readiness succeeded on a probe that never returned the ready content")
+		}
+		absence := h.canaryAbsenceErrors(true)
+		if absence == nil {
+			t.Fatal("canaryAbsenceErrors = nil, want the leaking readiness probe reported")
+		}
+		if !strings.Contains(absence.Error(), "canary appeared") {
+			t.Fatalf("canaryAbsenceErrors = %q, want a canary-appeared error", absence)
+		}
+		if strings.Contains(absence.Error(), testCanary) {
+			t.Fatalf("canaryAbsenceErrors leaked the canary itself: %q", absence)
+		}
+	})
+
+	t.Run("clean ready probe", func(t *testing.T) {
+		t.Parallel()
+		h := newSUT(t, readyContent)
+		if err := h.waitReadyInference(t.Context(), 5*time.Second, 0); err != nil {
+			t.Fatalf("readiness: %v", err)
+		}
+		if err := h.canaryAbsenceErrors(false); err != nil {
+			t.Fatalf("canaryAbsenceErrors = %v, want nil for a clean ready probe", err)
+		}
+	})
+}
+
+// TestWaitReadyRecordsInterruptedProbesForCanaryProof proves an interrupted
+// readiness response is still recorded for the cleanup-time canary proof
+// when any part of it was observed: a canary in its observed bytes must be
+// reported even though a later probe becomes ready, while a clean
+// interrupted probe must not trip the proof on an otherwise passing
+// journey. A purely unobserved probe (the proxy is not listening yet)
+// records nothing either way.
+func TestWaitReadyRecordsInterruptedProbesForCanaryProof(t *testing.T) {
+	t.Parallel()
+	newInterruptedThenReadySUT := func(t *testing.T, partialBody string) *sut {
+		t.Helper()
+		var probes atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if probes.Add(1) != 1 {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, readyContent)
+				return
+			}
+			// Hijack and close mid-body: the client observes the status,
+			// headers and partialBody, then a read error. The declared
+			// length is never satisfied, so the capture is incomplete
+			// but not unobserved.
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, buf, err := hijacker.Hijack()
+			if err != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9999\r\n\r\n%s", partialBody)
+			_ = buf.Flush()
+			_ = conn.Close()
+		}))
+		t.Cleanup(server.Close)
+		return &sut{
+			addr:     strings.TrimPrefix(server.URL, "http://"),
+			done:     make(chan struct{}),
+			evidence: &evidence{t: t, canary: testCanary},
+		}
+	}
+
+	t.Run("interrupted leaking probe before readiness", func(t *testing.T) {
+		t.Parallel()
+		h := newInterruptedThenReadySUT(t, `{"choices":[{"message":{"content":"`+testCanary)
+		if err := h.waitReadyInference(t.Context(), 5*time.Second, 0); err != nil {
+			t.Fatalf("readiness: %v", err)
+		}
+		absence := h.canaryAbsenceErrors(false)
+		if absence == nil {
+			t.Fatal("canaryAbsenceErrors = nil, want the interrupted leaking probe reported")
+		}
+		if !strings.Contains(absence.Error(), "canary appeared") {
+			t.Fatalf("canaryAbsenceErrors = %q, want a canary-appeared error", absence)
+		}
+		if strings.Contains(absence.Error(), testCanary) {
+			t.Fatalf("canaryAbsenceErrors leaked the canary itself: %q", absence)
+		}
+	})
+
+	t.Run("clean interrupted probe before readiness", func(t *testing.T) {
+		t.Parallel()
+		h := newInterruptedThenReadySUT(t, `{"choices":[{"message":{"content":"partial`)
+		if err := h.waitReadyInference(t.Context(), 5*time.Second, 0); err != nil {
+			t.Fatalf("readiness: %v", err)
+		}
+		if err := h.canaryAbsenceErrors(false); err != nil {
+			t.Fatalf("canaryAbsenceErrors = %v, want nil for a clean interrupted probe", err)
+		}
+	})
 }
 
 // credentialRoot is the per-backend environment root that carries the canary.
@@ -826,6 +1043,14 @@ func kernelEphemeralPortRange() (low, high int, ok bool) {
 
 var smokeLoopbackCursor atomic.Uint32
 
+// smokeLoopbackReserved holds ports reserved for a proxy child that has not
+// bound its listener yet. reserveLoopbackAddr releases its listener before
+// the child binds, so without this set a concurrent journey's
+// listenSmokeLoopback scan could claim the freed port first; the child then
+// dies on bind and its traffic cross-talks into the other journey. Scans skip
+// reserved ports until releaseSmokeLoopbackReservation runs. Keyed by port.
+var smokeLoopbackReserved sync.Map // map[int]struct{}
+
 // listenSmokeLoopback binds the next free harness-owned loopback port and keeps
 // the listener open, so its owner holds the port from bind to close.
 func listenSmokeLoopback(t *testing.T) net.Listener {
@@ -834,6 +1059,9 @@ func listenSmokeLoopback(t *testing.T) net.Listener {
 	start := int(smokeLoopbackCursor.Add(1)-1) % span
 	for offset := range span {
 		port := base + (start+offset)%span
+		if _, reserved := smokeLoopbackReserved.Load(port); reserved {
+			continue
+		}
 		listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
 			return listener
@@ -843,17 +1071,38 @@ func listenSmokeLoopback(t *testing.T) net.Listener {
 	return nil
 }
 
-// freeLoopbackAddr reserves and releases a harness-owned loopback port for
-// aipstd. The window sits outside the kernel's ephemeral range, so a concurrent
-// test process reserving with ":0" can never be handed this port.
-func freeLoopbackAddr(t *testing.T) string {
+// reserveLoopbackAddr reserves a harness-owned loopback port for aipstd and
+// releases its listener so the child can bind it. The window sits outside the
+// kernel's ephemeral range, so a concurrent test process reserving with ":0"
+// can never be handed this port. The port stays in smokeLoopbackReserved
+// until releaseSmokeLoopbackReservation: harness scans must not claim it in
+// the gap between this release and the child's bind. The owning test must
+// release (directly once the child is ready, and via t.Cleanup for failures).
+func reserveLoopbackAddr(t *testing.T) string {
 	t.Helper()
 	listener := listenSmokeLoopback(t)
 	addr := listener.Addr().String()
+	port := listener.Addr().(*net.TCPAddr).Port
+	smokeLoopbackReserved.Store(port, struct{}{})
 	if err := listener.Close(); err != nil {
 		t.Fatalf("product smoke: release loopback port: %v", err)
 	}
 	return addr
+}
+
+// releaseSmokeLoopbackReservation frees a port reserved by
+// reserveLoopbackAddr. It is idempotent: the t.Cleanup backstop and the
+// post-readiness release may both run.
+func releaseSmokeLoopbackReservation(addr string) {
+	_, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		return
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return
+	}
+	smokeLoopbackReserved.Delete(port)
 }
 
 // TestSmokeLoopbackAddressesStayOutsideTheEphemeralRange proves the harness
@@ -887,7 +1136,7 @@ func TestSmokeLoopbackAddressesStayOutsideTheEphemeralRange(t *testing.T) {
 		}
 	}
 	for range 8 {
-		check("proxy", freeLoopbackAddr(t))
+		check("proxy", reserveLoopbackAddr(t))
 	}
 	for range 4 {
 		provider := newOpenAILegacyProvider(t, "smoke-canary", fakeScript{Model: "smoke-model"})

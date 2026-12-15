@@ -346,18 +346,10 @@ func testSDKCustomToolStatelessReplay(t *testing.T, v customSDKVariant, compatib
 				Name: "apply_patch", Format: shared.CustomToolInputFormatParamOfGrammar("start: \"hello\"", "lark"),
 			}}},
 		}
-		if compatible {
-			_, err := client.Responses.New(t.Context(), first)
-			var apiErr *openai.Error
-			require.ErrorAs(t, err, &apiErr)
-			require.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
-			require.Zero(t, count.Load())
-			return
-		}
 		response := runCustomSDKFirstTurn(t, client, first, v, false)
 		firstWire := <-requests
 		checkCustomSDKRequest(t, firstWire, v.name, false)
-		assertExplicitStoreOptOut(t, firstWire)
+		assertStoreOptOut(t, firstWire, compatible)
 
 		first.PreviousResponseID = openai.String(response.ID)
 		_, err := client.Responses.New(t.Context(), first)
@@ -395,7 +387,7 @@ func testSDKCustomToolStatelessReplay(t *testing.T, v customSDKVariant, compatib
 		} else {
 			requireChatCustomToolTextResult(t, secondWire, result.chat)
 		}
-		assertExplicitStoreOptOut(t, secondWire)
+		assertStoreOptOut(t, secondWire, compatible)
 		require.EqualValues(t, 2, count.Load())
 	})
 }
@@ -409,10 +401,14 @@ func requireChatCustomToolTextResult(t *testing.T, wire []byte, content string) 
 	require.JSONEq(t, `{"role":"tool","tool_call_id":"call_original","content":`+content+`}`, string(sent.Messages[2]))
 }
 
-func assertExplicitStoreOptOut(t *testing.T, wire []byte) {
+func assertStoreOptOut(t *testing.T, wire []byte, compatible bool) {
 	t.Helper()
 	var body struct{ Store *bool }
 	require.NoError(t, json.Unmarshal(wire, &body))
+	if compatible {
+		require.Nil(t, body.Store, "compatible chat backend must not receive the store opt-out")
+		return
+	}
 	require.NotNil(t, body.Store)
 	require.False(t, *body.Store)
 }

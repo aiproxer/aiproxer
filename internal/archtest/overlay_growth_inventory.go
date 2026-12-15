@@ -34,9 +34,10 @@ const (
 	OpenCoreSeamGrowthBaselineSHA = "413c4a9a7516f07dccece56c3110510cace140b9"
 	// OpenCoreSeamGrowthOverlayMax pins measured growth including #2477's
 	// three-line staged ingress option, #2699's three-line remote decider
-	// option, and the #2744 endpoint-binding guard (+18 measured lines in
-	// auth_compose.go), with no extra reserve.
-	OpenCoreSeamGrowthOverlayMax = 143
+	// option, the #2744 endpoint-binding guard (+18 measured lines in
+	// auth_compose.go), and #3126's decode-admission limiter wiring (+29
+	// measured lines in build_observability.go), with no extra reserve.
+	OpenCoreSeamGrowthOverlayMax = 172
 
 	// OpenCoreAdminGrowthBaselineSHA identifies the frozen pre-task-4.2 tree used
 	// for the open-core admin-seam per-file baselines.
@@ -45,8 +46,10 @@ const (
 	// and the #2470 input/handler growth. The tenant admission attachment adds
 	// exactly six lines to compile_generation.go and http_input.go; #2476's
 	// scoped admin mounting adds eight lines. The owner-approved prefix-reuse
-	// attachment adds seven lines with the current policy composition.
-	OpenCoreAdminGrowthOverlayMax = 233
+	// attachment adds seven lines with the current policy composition. #3046's
+	// keepalive-wheel attachment adds seven lines (four in
+	// compile_generation.go, three in http_input.go).
+	OpenCoreAdminGrowthOverlayMax = 240
 
 	// OpenCoreServeGrowthBaselineSHA identifies the frozen pre-C4 tree used for
 	// the open-core serve per-file baselines.
@@ -62,8 +65,9 @@ const (
 	// session projection, replica/codec, bounded watch and listener lifecycle,
 	// the neutral delegated authorization seam, the contained owned block
 	// controls and the deadline-accurate policy status projection, with no
-	// unused reserve.
-	LiveCallManagementGrowthOverlayMax = 5367
+	// unused reserve. The affinity registry extraction out of
+	// shared_mutable.go re-pins the measured size.
+	LiveCallManagementGrowthOverlayMax = 5265
 
 	// NativeRouteDelegationBaselineSHA is the main tree this seam was cut from.
 	NativeRouteDelegationBaselineSHA = "6d618aa348f51342ae46fef177bb7fcbfb52a21a"
@@ -76,7 +80,7 @@ const (
 	HostAdmissionGrowthBaselineSHA = "54a174fdb29c04bac850fb6c7dfbdcfba2e7e35b"
 	// HostAdmissionGrowthOverlayMax is the measured net growth in previously
 	// unclaimed files, including policy and authorization attachments, with no reserve.
-	HostAdmissionGrowthOverlayMax = 294
+	HostAdmissionGrowthOverlayMax = 301
 
 	// IngressAdmissionGrowthBaselineSHA is the frozen pre-#2473 main tree.
 	IngressAdmissionGrowthBaselineSHA = "569fa9f0ace8404be46c9a2189153282a414d4c1"

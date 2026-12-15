@@ -3,11 +3,13 @@ package standardplugins_test
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/identity"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
@@ -248,7 +250,9 @@ identity:
 					if mc.callUA != nil {
 						ctx = identity.WithClientUserAgent(ctx, *mc.callUA)
 					}
-					conn.open(t, be.Open, ctx)
+					conn.open(t, func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+						return openIdentityCandidate(ctx, t, be, call, cand)
+					}, ctx)
 					if sawPresent != mc.wantHeader {
 						t.Fatalf("User-Agent present=%v want %v value=%q", sawPresent, mc.wantHeader, sawUA)
 					}
@@ -574,6 +578,20 @@ func TestIdentityTransport_acpFamilyAbsentFromStaticRegistry(t *testing.T) {
 	}
 }
 
+func openIdentityCandidate(ctx context.Context, t *testing.T, be execbackend.Backend, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+	t.Helper()
+	caps := maps.Clone(execbackend.EffectiveCaps(ctx, be, call, cand))
+	delete(caps, aipapi.CapabilityOrderedItems)
+	replay, dialect := execbackend.EffectiveReplayDialectSupport(ctx, be, call, cand)
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, replay)
+	target.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
+	adapted, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return be.Open(ctx, adapted, cand)
+}
+
 func identityTransportCall(op aipapi.Operation) aipapi.Call {
 	return aipapi.Call{
 		Invocation: aipapi.Invocation{
@@ -581,10 +599,7 @@ func identityTransportCall(op aipapi.Operation) aipapi.Call {
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
 			TransportMode: aipapi.TransportModeNonStreaming,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 }
 

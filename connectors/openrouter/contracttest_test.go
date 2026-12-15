@@ -19,7 +19,7 @@ import (
 
 func bufconnHost(factory string, config []byte, secrets backendplugin.SecretBundle) func(context.Context, backendplugin.Service) (contracttest.HostSession, func(), error) {
 	return bufconnHostWithOffer(factory, config, secrets, backendplugin.ProtocolOffer{
-		Major:                   1,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   backendplugin.ProtocolMinorCancellationHandshake,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
@@ -95,7 +95,7 @@ func TestSupportedContractTCK_LegacyFallback(t *testing.T) {
 	srv := httptest.NewServer(openaicompat.NewEmulator(openaicompat.EmulatorConfig{RequireBearer: false}))
 	t.Cleanup(srv.Close)
 	legacyOffer := backendplugin.ProtocolOffer{
-		Major:                   1,
+		Major:                   backendplugin.ProtocolMajorV2,
 		Minor:                   backendplugin.ProtocolMinorProxyOwnedSessionID,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{

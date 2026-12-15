@@ -36,7 +36,7 @@ func TestProvenance_DeterministicAndNonIntrusive(t *testing.T) {
 		AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
 	}
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{stable, fixed})
-	call := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, textMessage(aipapi.RoleAssistant, "reply")}}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, u1, textMessage(aipapi.RoleAssistant, "reply"))
 
 	proj1, ev1, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
@@ -86,14 +86,11 @@ func TestProvenance_DeterministicAndNonIntrusive(t *testing.T) {
 	// Verify injected identities match actual projected message identities.
 	foundStable := false
 	foundFixed := false
-	for _, m := range proj1.Instructions {
-		id, _ := conversationprojection.MessageIdentityOf(m)
+	for _, it := range proj1.Items {
+		id, _ := conversationprojection.ItemIdentityOf(it)
 		if id == stableProv.InjectedIdentity {
 			foundStable = true
 		}
-	}
-	for _, m := range proj1.Messages {
-		id, _ := conversationprojection.MessageIdentityOf(m)
 		if id == fixedProv.InjectedIdentity {
 			foundFixed = true
 		}
@@ -123,21 +120,21 @@ func TestProvenance_DoesNotAlterIdentities(t *testing.T) {
 		AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 	}
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-	call := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user}}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, user)
 	proj, ev, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	require.NotNil(t, ev)
 	require.Len(t, ev.Provenance, 1)
 	prov := ev.Provenance[0]
 	// Compute identity of actual injected message in projected call
-	var injected aipapi.Message
-	for _, m := range proj.Instructions {
-		if m.Parts[0].Text == "steering" {
-			injected = m
+	var injected aipapi.Item
+	for _, it := range proj.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "steering" {
+			injected = it
 			break
 		}
 	}
-	idInjected, err := conversationprojection.MessageIdentityOf(injected)
+	idInjected, err := conversationprojection.ItemIdentityOf(injected)
 	require.NoError(t, err)
 	assert.Equal(t, prov.InjectedIdentity, idInjected, "provenance identity must equal message identity in projected call")
 	// Provenance must not affect other messages' identities
@@ -160,7 +157,7 @@ func TestProvenance_RecognitionHelper(t *testing.T) {
 		AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 	}
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-	call := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, u1)
 	proj, ev, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	require.Len(t, ev.Provenance, 1)
@@ -168,7 +165,8 @@ func TestProvenance_RecognitionHelper(t *testing.T) {
 
 	// Recognition via helper should match the injected steering message, not normal messages
 	// Use MatchesMessage helper
-	assert.True(t, prov.MatchesMessage(proj.Instructions[1]), "provenance should match its injected message")
+	assert.True(t, prov.MatchesItem(proj.Items[0]), "provenance should match its injected item")
+	assert.True(t, prov.MatchesMessage(textMessage(aipapi.RoleSystem, "recognize me")), "provenance should match its injected message by identity")
 	assert.False(t, prov.MatchesMessage(sys), "provenance must not match unrelated message")
 	assert.False(t, prov.MatchesMessage(u1), "provenance must not match unrelated user message")
 
@@ -209,7 +207,7 @@ func TestProvenance_FallbackResolvedKind(t *testing.T) {
 		AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 	}
 	snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{overlay})
-	call := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{user}}
+	call := itemsCallFromMessages([]aipapi.Message{sys}, user)
 	proj, ev, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	require.Len(t, ev.Provenance, 1)
@@ -219,8 +217,8 @@ func TestProvenance_FallbackResolvedKind(t *testing.T) {
 	assert.Nil(t, p.ResolvedAnchor, "fallback provenance anchor should be nil when resolved to stable_prefix")
 	// Injected identity must still correspond to projected instruction
 	found := false
-	for _, m := range proj.Instructions {
-		id, _ := conversationprojection.MessageIdentityOf(m)
+	for _, it := range proj.Items {
+		id, _ := conversationprojection.ItemIdentityOf(it)
 		if id == p.InjectedIdentity {
 			found = true
 		}

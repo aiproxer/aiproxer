@@ -22,6 +22,21 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 || d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", d.ProtocolMajor, d.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", d.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
+	}
 	if d.Factories[0].Kind != service.FactoryKind {
 		t.Fatal("missing kind")
 	}
@@ -66,8 +81,8 @@ func TestParity_PayloadRemapAndBoundedExtraBody(t *testing.T) {
 	}
 	maxTok := 128
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
-		Options:  aipapi.GenerationOptions{MaxOutputTokens: &maxTok},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxTok},
 		Extensions: map[string]json.RawMessage{
 			"nvidia.extra_body.safe_field": json.RawMessage(`"ok"`),
 			"nvidia.extra_body.bad.nested": json.RawMessage(`"no"`),

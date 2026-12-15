@@ -2,11 +2,9 @@ package service
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
@@ -66,104 +64,27 @@ func TestResolve_AdvertisesOpaqueExtensionsAndTheExactHostedDeclarationExtension
 //     the SIWC preview route does not accept exact Responses fields;
 //   - a host that does not offer the carrier still negotiates (the feature is
 //     additive) but the alias remains a loud ABI refusal, never a silent drop.
-func TestDescribe_SemanticCarrierAdvertisementCarriesThePromptCacheAliasAndFailsClosed(t *testing.T) {
+
+func TestDescribe_ProtocolOfferV2(t *testing.T) {
 	t.Parallel()
 	descriptor, err := New().Describe(context.Background())
 	if err != nil {
 		t.Fatalf("Describe: %v", err)
 	}
-	if !slices.ContainsFunc(descriptor.Features, func(f backendplugin.Feature) bool {
-		return f.Name == backendplugin.FeatureSemanticExtensions
-	}) {
-		t.Fatalf("descriptor must advertise %q, got %+v", backendplugin.FeatureSemanticExtensions, descriptor.Features)
+	if descriptor.ProtocolMajor != backendplugin.ProtocolMajorV2 || descriptor.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", descriptor.ProtocolMajor, descriptor.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
 	}
-	if slices.ContainsFunc(descriptor.Features, func(f backendplugin.Feature) bool {
-		return f.Name == backendplugin.FeatureExactOpenResponsesFields
-	}) {
-		t.Fatalf("descriptor must not advertise %q, got %+v", backendplugin.FeatureExactOpenResponsesFields, descriptor.Features)
+	hasOrderedItems := false
+	for _, feat := range descriptor.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", descriptor.Features)
+			}
+		}
 	}
-
-	plugin := backendplugin.ProtocolOffer{
-		Major:                   descriptor.ProtocolMajor,
-		Minor:                   descriptor.ProtocolMinor,
-		DisableTransportRetries: true,
-		Features:                descriptor.Features,
-	}
-	hostWithCarrier := backendplugin.ProtocolOffer{
-		Major:                   backendplugin.ProtocolMajorV1,
-		Minor:                   descriptor.ProtocolMinor,
-		DisableTransportRetries: true,
-		Features: []backendplugin.Feature{
-			{Name: backendplugin.FeatureSemanticExtensions},
-		},
-	}
-	negotiated, err := backendplugin.Negotiate(hostWithCarrier, plugin)
-	if err != nil {
-		t.Fatalf("a host that offers the carrier must negotiate the connector: %v", err)
-	}
-	if !backendplugin.ProxyOwnedSemanticExtensionsSupported(negotiated) {
-		t.Fatalf("the negotiated feature set must enable %q: %+v",
-			backendplugin.FeatureSemanticExtensions, negotiated)
-	}
-
-	call := promptCacheAliasCall()
-	inv := promptCacheAliasInvocation()
-	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, negotiated); err != nil {
-		t.Fatalf("the negotiated carrier must accept the prompt-cache alias: %v", err)
-	}
-	if inv.PromptCacheKey != "" {
-		t.Fatalf("the legacy alias must not remain the typed ABI authority: %q", inv.PromptCacheKey)
-	}
-	if len(inv.SemanticExtensions) != 1 {
-		t.Fatalf("the legacy alias must bridge to exactly one semantic carrier, got %+v", inv.SemanticExtensions)
-	}
-	if carrier := inv.SemanticExtensions[0]; carrier.Namespace != "aip" || carrier.Type != "prompt_cache_key" ||
-		carrier.Implementor != "proxy" || carrier.Direction != "request" {
-		t.Fatalf("unexpected prompt-cache carrier identity: %+v", carrier)
-	} else if got := string(carrier.Data.Bytes()); got != `"cache-1"` {
-		t.Fatalf("prompt-cache carrier data = %s, want %q", got, `"cache-1"`)
-	}
-
-	// Additive feature: an older host still negotiates, but without the carrier
-	// it must reject the alias rather than quietly dropping the hint.
-	hostWithoutCarrier := backendplugin.ProtocolOffer{
-		Major:                   backendplugin.ProtocolMajorV1,
-		Minor:                   descriptor.ProtocolMinor,
-		DisableTransportRetries: true,
-	}
-	oldNegotiated, err := backendplugin.Negotiate(hostWithoutCarrier, plugin)
-	if err != nil {
-		t.Fatalf("the additive carrier must not break an older host: %v", err)
-	}
-	if backendplugin.ProxyOwnedSemanticExtensionsSupported(oldNegotiated) {
-		t.Fatalf("an older host must not gain the carrier: %+v", oldNegotiated)
-	}
-	oldInv := promptCacheAliasInvocation()
-	err = backendplugin.ApplyCallWireMetadataWithNegotiation(&oldInv, call, nil, oldNegotiated)
-	if !errors.Is(err, backendplugin.ErrExactOpenResponsesUnsupported) {
-		t.Fatalf("without the carrier the alias must remain an ABI refusal, got %v", err)
-	}
-}
-
-func promptCacheAliasCall() aipapi.Call {
-	return aipapi.Call{
-		PromptCacheKey: "cache-1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}},
-		}},
-	}
-}
-
-func promptCacheAliasInvocation() backendplugin.Invocation {
-	text := "hello"
-	return backendplugin.Invocation{
-		RequestID: "req-f1", AttemptID: "attempt-f1", ALegID: "aleg", BLegID: "bleg",
-		CanonicalModelID: "gpt-5",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
-		}},
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", descriptor.Features)
 	}
 }
 

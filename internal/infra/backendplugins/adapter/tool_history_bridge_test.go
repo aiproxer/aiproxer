@@ -2,7 +2,6 @@ package adapter_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
@@ -19,32 +18,19 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-// legacyToolHistoryCall is the two-turn assistant-call/tool-result trajectory that a
-// coding harness replays on its second turn.
-//
-// The two carriers under proof are independent canonical forms:
-//   - the assistant's JSON tool call keeps its call id and tool name, and
-//   - the tool result keeps its literal text alongside its structured content.
-func legacyToolHistoryCall() aipapi.Call {
-	call := legacyTestCall()
-	call.Messages = []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("find the widget")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartJSON,
-			ToolCallID: "call_widget_1",
-			ToolName:   "widget_lookup",
-			Content:    json.RawMessage(`{"id":"w1"}`),
-		}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "call_widget_1",
-			ToolName:   "widget_lookup",
-			Text:       "the widget is available",
-			Content:    json.RawMessage(`{"ok":true}`),
-		}}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("summarize it")}},
+// toolHistoryItemCall is the two-turn assistant-call/tool-result trajectory that a
+// coding harness replays on its second turn, on the ordered item plane.
+func toolHistoryItemCall() aipapi.Call {
+	return aipapi.Call{
+		ID: "req-1", Session: aipapi.SessionRef{ALegID: "aleg-1"},
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "find the widget"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "tc-1", ToolCall: &aipapi.ToolCallItem{CallID: "call_widget_1", Name: "widget_lookup", Arguments: `{"id":"w1"}`}},
+			{Kind: aipapi.ItemKindToolResult, ID: "tr-1", ToolResult: &aipapi.ToolResultItem{CallID: "call_widget_1", Name: "widget_lookup", Output: "the widget is available"}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-2", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "summarize it"}}},
+		},
 	}
-	return call
 }
 
 // TestToolHistoryBridge_PreservesCallIdentityAndResultText proves the shared
@@ -54,7 +40,7 @@ func legacyToolHistoryCall() aipapi.Call {
 // acknowledges the request while dropping either carrier cannot pass.
 func TestToolHistoryBridge_PreservesCallIdentityAndResultText(t *testing.T) {
 	t.Parallel()
-	inv, err := adapter.InvocationFromCall(legacyToolHistoryCall(), testCand(), backendplugin.Negotiation{})
+	inv, err := adapter.InvocationFromCall(toolHistoryItemCall(), testCand(), orderedNegotiation())
 	if err != nil {
 		t.Fatalf("canonical->ABI: %v", err)
 	}
@@ -70,113 +56,73 @@ func TestToolHistoryBridge_PreservesCallIdentityAndResultText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ABI->canonical: %v", err)
 	}
-	if len(out.Messages) != 4 {
-		t.Fatalf("round-trip messages=%d, want 4", len(out.Messages))
+	// The ordered ingress reconstructs the item authority directly; call
+	// identity, arguments, correlation, and result text survive unchanged.
+	if !out.HasItemAuthority() || len(out.Items) != 4 {
+		t.Fatalf("round-trip items=%d, want 4 items under item authority", len(out.Items))
 	}
-	callPart := out.Messages[1].Parts[0]
-	if callPart.ToolCallID != "call_widget_1" || callPart.ToolName != "widget_lookup" {
-		t.Errorf("tool-call identity lost: id=%q name=%q", callPart.ToolCallID, callPart.ToolName)
+	callItem := out.Items[1]
+	if callItem.Kind != aipapi.ItemKindToolCall || callItem.ToolCall == nil || callItem.ToolCall.CallID != "call_widget_1" || callItem.ToolCall.Name != "widget_lookup" {
+		t.Errorf("tool-call identity lost: %+v", callItem.ToolCall)
 	}
-	if string(callPart.Content) != `{"id":"w1"}` {
-		t.Errorf("tool-call arguments changed: %s", callPart.Content)
+	if callItem.ToolCall != nil && callItem.ToolCall.Arguments != `{"id":"w1"}` {
+		t.Errorf("tool-call arguments changed: %s", callItem.ToolCall.Arguments)
 	}
-	resultPart := out.Messages[2].Parts[0]
-	if resultPart.ToolCallID != "call_widget_1" {
-		t.Errorf("tool-result correlation lost: id=%q", resultPart.ToolCallID)
+	resultItem := out.Items[2]
+	if resultItem.Kind != aipapi.ItemKindToolResult || resultItem.ToolResult == nil || resultItem.ToolResult.CallID != "call_widget_1" || resultItem.ToolResult.Name != "widget_lookup" {
+		t.Errorf("tool-result identity lost: %+v", resultItem.ToolResult)
 	}
-	if resultPart.Text != "the widget is available" {
-		t.Errorf("tool-result text lost: %q", resultPart.Text)
-	}
-	if string(resultPart.Content) != `{"ok":true}` {
-		t.Errorf("tool-result content changed: %s", resultPart.Content)
+	if resultItem.ToolResult != nil && resultItem.ToolResult.Output != "the widget is available" {
+		t.Errorf("tool-result text lost: %q", resultItem.ToolResult.Output)
 	}
 }
 
 // TestToolHistoryBridge_PreservesCanonicalPartMatrix is the #1393 acceptance
-// matrix. Each case asserts the complete reconstructed message list, so a
+// matrix. Each case asserts the complete reconstructed item list, so a
 // carrier cannot disappear and a position or identity cannot drift while the
 // targeted single-fixture proof still passes.
 func TestToolHistoryBridge_PreservesCanonicalPartMatrix(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name     string
-		messages []aipapi.Message
+		name  string
+		items []aipapi.Item
 	}{
 		{
 			name: "text-only tool result",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("find the widget")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-					Kind: aipapi.PartJSON, ToolCallID: "call_text", ToolName: "lookup",
-					Content: json.RawMessage(`{"q":"widget"}`),
-				}}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-					Kind: aipapi.PartToolResult, ToolCallID: "call_text", ToolName: "lookup",
-					Text: "the widget is available",
-				}}},
-			},
-		},
-		{
-			name: "content-only tool result",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("find the widget")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-					Kind: aipapi.PartJSON, ToolCallID: "call_json", ToolName: "lookup",
-					Content: json.RawMessage(`{"q":"widget"}`),
-				}}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-					Kind: aipapi.PartToolResult, ToolCallID: "call_json", ToolName: "lookup",
-					Content: json.RawMessage(`{"ok":true}`),
-				}}},
-			},
-		},
-		{
-			name: "both tool-result carriers",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("find the widget")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-					Kind: aipapi.PartJSON, ToolCallID: "call_both", ToolName: "lookup",
-					Content: json.RawMessage(`{"q":"widget"}`),
-				}}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-					Kind: aipapi.PartToolResult, ToolCallID: "call_both", ToolName: "lookup",
-					Text: "the widget is available", Content: json.RawMessage(`{"ok":true}`),
-				}}},
+			items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "find the widget"}}},
+				{Kind: aipapi.ItemKindToolCall, ID: "tc-1", ToolCall: &aipapi.ToolCallItem{CallID: "call_text", Name: "lookup", Arguments: `{"q":"widget"}`}},
+				{Kind: aipapi.ItemKindToolResult, ID: "tr-1", ToolResult: &aipapi.ToolResultItem{CallID: "call_text", Name: "lookup", Output: "the widget is available"}},
 			},
 		},
 		{
 			name: "ordinary JSON without call identity",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("what is this")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-					Kind: aipapi.PartJSON, Content: json.RawMessage(`{"note":"not a tool call"}`),
-				}}},
+			items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "what is this"}}},
+				{Kind: aipapi.ItemKindMessage, ID: "msg-2", Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"note":"not a tool call"}`}}},
 			},
 		},
 		{
 			name: "multiple calls with reverse-order interleaved results",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("inspect both widgets")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartJSON, ToolCallID: "call_a", ToolName: "lookup", Content: json.RawMessage(`{"q":"a"}`)},
-					{Kind: aipapi.PartJSON, ToolCallID: "call_b", ToolName: "lookup", Content: json.RawMessage(`{"q":"b"}`)},
-				}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_b", ToolName: "lookup", Text: "result b"},
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_a", ToolName: "lookup", Content: json.RawMessage(`{"result":"a"}`)},
-				}},
+			items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "inspect both widgets"}}},
+				{Kind: aipapi.ItemKindToolCall, ID: "tc-1", ToolCall: &aipapi.ToolCallItem{CallID: "call_a", Name: "lookup", Arguments: `{"q":"a"}`}},
+				{Kind: aipapi.ItemKindToolCall, ID: "tc-2", ToolCall: &aipapi.ToolCallItem{CallID: "call_b", Name: "lookup", Arguments: `{"q":"b"}`}},
+				{Kind: aipapi.ItemKindToolResult, ID: "tr-1", ToolResult: &aipapi.ToolResultItem{CallID: "call_b", Name: "lookup", Output: "result b"}},
+				{Kind: aipapi.ItemKindToolResult, ID: "tr-2", ToolResult: &aipapi.ToolResultItem{CallID: "call_a", Name: "lookup", Output: "result a"}},
 			},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := legacyToolHistoryCall()
-			call.Messages = tc.messages
+			call := toolHistoryItemCall()
+			call.Items = tc.items
 			if err := call.Validate(); err != nil {
 				t.Fatalf("fixture is not canonical-valid: %v", err)
 			}
-			inv, err := adapter.InvocationFromCall(call, testCand(), backendplugin.Negotiation{})
+			expected := aipapi.CloneCall(call)
+			inv, err := adapter.InvocationFromCall(call, testCand(), orderedNegotiation())
 			if err != nil {
 				t.Fatalf("canonical->ABI: %v", err)
 			}
@@ -192,8 +138,19 @@ func TestToolHistoryBridge_PreservesCanonicalPartMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ABI->canonical: %v", err)
 			}
-			if !reflect.DeepEqual(out.Messages, tc.messages) {
-				t.Fatalf("reconstructed messages drifted:\n got: %#v\nwant: %#v", out.Messages, tc.messages)
+			if !out.HasItemAuthority() || !reflect.DeepEqual(out.Items, expected.Items) {
+				t.Fatalf("reconstructed items drifted:\n got: %#v\nwant: %#v", out.Items, expected.Items)
+			}
+			gotInstructions := out.Instructions
+			if gotInstructions == nil {
+				gotInstructions = []aipapi.Message{}
+			}
+			wantInstructions := expected.Instructions
+			if wantInstructions == nil {
+				wantInstructions = []aipapi.Message{}
+			}
+			if !reflect.DeepEqual(gotInstructions, wantInstructions) {
+				t.Fatalf("reconstructed instructions drifted:\n got: %#v\nwant: %#v", out.Instructions, expected.Instructions)
 			}
 		})
 	}
@@ -210,7 +167,8 @@ func TestToolHistoryBridge_ReachesARealGRPCSession(t *testing.T) {
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: 0, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 	}, fake))
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {
@@ -236,7 +194,7 @@ func TestToolHistoryBridge_ReachesARealGRPCSession(t *testing.T) {
 		_ = sess.Close(closeCtx)
 	})
 	br := adapter.Build(sess, profile, adapter.Options{InstanceID: "tool-history"})
-	stream, err := br.Backend.Open(ctx, legacyToolHistoryCall(), testCand())
+	stream, err := br.Backend.Open(ctx, toolHistoryItemCall(), testCand())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -254,25 +212,22 @@ func TestToolHistoryBridge_ReachesARealGRPCSession(t *testing.T) {
 		t.Fatal("the plugin reconstructed no call")
 	}
 	got := fake.LastStartCall
-	if len(got.Messages) != 4 {
-		t.Fatalf("delivered messages=%d, want 4", len(got.Messages))
+	if len(got.Items) != 4 {
+		t.Fatalf("delivered items=%d, want 4", len(got.Items))
 	}
-	callPart := got.Messages[1].Parts[0]
-	if callPart.ToolCallID != "call_widget_1" || callPart.ToolName != "widget_lookup" {
-		t.Errorf("delivered tool-call identity lost: id=%q name=%q", callPart.ToolCallID, callPart.ToolName)
+	callItem := got.Items[1]
+	if callItem.Kind != aipapi.ItemKindToolCall || callItem.ToolCall == nil || callItem.ToolCall.CallID != "call_widget_1" || callItem.ToolCall.Name != "widget_lookup" {
+		t.Errorf("delivered tool-call identity lost: %+v", callItem.ToolCall)
 	}
-	if string(callPart.Content) != `{"id":"w1"}` {
-		t.Errorf("delivered tool-call arguments changed: %s", callPart.Content)
+	if callItem.ToolCall != nil && callItem.ToolCall.Arguments != `{"id":"w1"}` {
+		t.Errorf("delivered tool-call arguments changed: %s", callItem.ToolCall.Arguments)
 	}
-	resultPart := got.Messages[2].Parts[0]
-	if resultPart.ToolCallID != "call_widget_1" || resultPart.ToolName != "widget_lookup" {
-		t.Errorf("delivered tool-result identity lost: id=%q name=%q", resultPart.ToolCallID, resultPart.ToolName)
+	resultItem := got.Items[2]
+	if resultItem.Kind != aipapi.ItemKindToolResult || resultItem.ToolResult == nil || resultItem.ToolResult.CallID != "call_widget_1" || resultItem.ToolResult.Name != "widget_lookup" {
+		t.Errorf("delivered tool-result identity lost: %+v", resultItem.ToolResult)
 	}
-	if resultPart.Text != "the widget is available" {
-		t.Errorf("delivered tool-result text lost: %q", resultPart.Text)
-	}
-	if string(resultPart.Content) != `{"ok":true}` {
-		t.Errorf("delivered tool-result content changed: %s", resultPart.Content)
+	if resultItem.ToolResult != nil && resultItem.ToolResult.Output != "the widget is available" {
+		t.Errorf("delivered tool-result text lost: %q", resultItem.ToolResult.Output)
 	}
 }
 
@@ -285,7 +240,7 @@ func TestToolHistoryBridge_OversizedToolResultRejectedBeforeExecute(t *testing.T
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "tool-history-oversized", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {
@@ -297,12 +252,15 @@ func TestToolHistoryBridge_OversizedToolResultRejectedBeforeExecute(t *testing.T
 	}
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "tool-history-oversized"})
 	t.Cleanup(func() { _ = br.Cleanup() })
-	call := legacyTestCall()
-	call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-		Kind:       aipapi.PartToolResult,
-		ToolCallID: "call_oversized",
-		Text:       strings.Repeat("x", int(backendplugin.DefaultMaxMessageBytes)+1),
-	}}})
+	call := aipapi.Call{
+		ID: "req-1", Session: aipapi.SessionRef{ALegID: "aleg-1"},
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "tc-1", ToolCall: &aipapi.ToolCallItem{CallID: "call_oversized", Name: "lookup", Arguments: `{"id":"w1"}`}},
+			{Kind: aipapi.ItemKindToolResult, ID: "tr-1", ToolResult: &aipapi.ToolResultItem{CallID: "call_oversized", Name: "lookup", Output: strings.Repeat("x", int(backendplugin.DefaultMaxMessageBytes)+1)}},
+		},
+	}
 	stream, err := br.Backend.Open(context.Background(), call, testCand())
 	if err == nil {
 		_ = stream.Close()

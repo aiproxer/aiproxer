@@ -15,7 +15,6 @@ type (
 		call     *aipapi.Call
 		complete bool
 		shape    []aipapi.AuthorityOccurrence
-		items    bool
 	}
 )
 
@@ -48,7 +47,7 @@ func WithDirectiveIngress(ctx context.Context, call *aipapi.Call, complete bool)
 		}
 		complete = shape != nil
 	}
-	return context.WithValue(ctx, directiveIngressKey{}, &directiveIngressBinding{call: call, complete: complete, shape: shape, items: call != nil && call.HasItemAuthority()})
+	return context.WithValue(ctx, directiveIngressKey{}, &directiveIngressBinding{call: call, complete: complete, shape: shape})
 }
 
 // TakeDirectiveIngress consumes source coverage once. A different call, missing
@@ -64,7 +63,7 @@ func TakeDirectiveIngress(ctx context.Context, call *aipapi.Call) bool {
 	}
 	binding.mu.Lock()
 	defer binding.mu.Unlock()
-	complete := ctx.Err() == nil && call != nil && binding.call == call && binding.complete && binding.items == call.HasItemAuthority() && slices.Equal(binding.shape, aipapi.AuthorityOccurrences(*call))
+	complete := ctx.Err() == nil && call != nil && binding.call == call && binding.complete && slices.Equal(binding.shape, aipapi.AuthorityOccurrences(*call))
 	binding.call, binding.complete, binding.shape = nil, false, nil
 	return complete
 }

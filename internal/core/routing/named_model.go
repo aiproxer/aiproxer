@@ -121,6 +121,27 @@ func (e *ModelNotFoundError) Error() string {
 	}
 }
 
+// DefaultRouteFallback returns the model fallback carried for the default
+// route and, when the operator's unknown-model policy rejects the bare
+// model that matched no route, the *ModelNotFoundError every request-route
+// compile must refuse with instead of serving the default route the
+// operator refused. It is the one enforcement of that policy: candidate
+// planning, prefix-reuse scope proof, and conversation-bootstrap intent
+// all refuse here. The fallback is reported only for the default route: a
+// route a later authority replaced (origin override) is not the default
+// route, so neither the fallback nor the refusal applies to it, even if a
+// stale fallback remains in ctx.
+func DefaultRouteFallback(ctx context.Context) (ModelFallback, error) {
+	if !RouteOriginFromContext(ctx).IsDefaultRoute() {
+		return ModelFallback{}, nil
+	}
+	fallback, _ := ModelFallbackFromContext(ctx)
+	if !fallback.Reject {
+		return fallback, nil
+	}
+	return fallback, &ModelNotFoundError{Model: fallback.Requested, Reason: fallback.Reason}
+}
+
 // ResolveNamedModel leaves inline selectors and unnamed defaults with their
 // existing authority. It resolves bare names only for generation-bound traffic.
 func (p PrefixSet) ResolveNamedModel(ctx context.Context, model, defaultRoute string) ResolvedRoute {

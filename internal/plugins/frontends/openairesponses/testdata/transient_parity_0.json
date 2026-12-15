@@ -63,6 +63,8 @@
           "kind": "reasoning",
           "reasoning": {
             "Dialect": "openai.responses.reasoning_item.v1",
+            "ID": "r",
+            "Status": "",
             "Text": "think",
             "Signature": "",
             "Opaque": {
@@ -76,12 +78,17 @@
               ],
               "encrypted_content": "opaque"
             },
-            "Summary": null,
-            "SummaryPresent": false,
+            "Summary": [
+              {
+                "text": "think",
+                "type": "summary_text"
+              }
+            ],
+            "SummaryPresent": true,
             "Content": null,
             "ContentPresent": false,
-            "EncryptedContent": null,
-            "EncryptedContentPresent": false
+            "EncryptedContent": "opaque",
+            "EncryptedContentPresent": true
           }
         }
       ]

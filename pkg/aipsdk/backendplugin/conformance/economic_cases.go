@@ -251,14 +251,14 @@ func economicV2RejectsUnsafePayloads(base backendplugin.AccountingEvidenceV2) er
 }
 
 func economicV2NegotiationChecks() error {
-	newOffer := backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureAccountingEvidenceV2, Required: true}}}
+	newOffer := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems, Required: true}, {Name: backendplugin.FeatureAccountingEvidenceV2, Required: true}}}
 	neg, err := backendplugin.Negotiate(newOffer, newOffer)
 	if err != nil || !backendplugin.AccountingEvidenceV2Negotiated(neg) {
 		return fmt.Errorf("new/new negotiation: %v", err)
 	}
 	oldOffer := backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true}
-	if _, err := backendplugin.Negotiate(newOffer, oldOffer); err == nil {
-		return fmt.Errorf("strict new/old negotiation unexpectedly succeeded")
+	if _, err := backendplugin.Negotiate(newOffer, oldOffer); !errors.Is(err, backendplugin.ErrIncompatibleMajor) {
+		return fmt.Errorf("strict new/old negotiation err=%v, want typed ErrIncompatibleMajor", err)
 	}
 	if err := backendplugin.RequireAccountingEvidenceV2(backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorAccountingEvidence}); !errors.Is(err, backendplugin.ErrAccountingEvidenceV2Unsupported) {
 		return fmt.Errorf("unsupported negotiation error=%v", err)

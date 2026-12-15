@@ -105,6 +105,123 @@ func TestLocalAPIKeyAuthenticator_scopeOmitsRawKey(t *testing.T) {
 	}
 }
 
+func scopeVerifierFixtureKeys(t *testing.T) *LocalAPIKeyAuthenticator {
+	t.Helper()
+	keys, err := NewLocalAPIKeyAuthenticator([]LocalAPIKeyRecord{
+		{
+			KeyID:       "app1",
+			PrincipalID: "svc-1",
+			Key:         "scope-verifier-key-one",
+			Attribution: LocalAttribution{
+				TenantID:       "t1",
+				OrganizationID: "org1",
+				WorkspaceID:    "ws1",
+				ProjectID:      "p1",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+func exactScopeTarget() scope.PrincipalScopeView {
+	return scope.PrincipalScopeView{
+		TenantID:       scope.Known("t1"),
+		OrganizationID: scope.Known("org1"),
+		WorkspaceID:    scope.Known("ws1"),
+		ProjectID:      scope.Known("p1"),
+		PrincipalID:    scope.Known("svc-1"),
+	}
+}
+
+func TestPolicyAuthenticator_LocalScopeVerifierOnlyForBuiltInLocalKeyAuthority(t *testing.T) {
+	t.Parallel()
+	keys := scopeVerifierFixtureKeys(t)
+	var nilPolicy *PolicyAuthenticator
+	for name, tc := range map[string]struct {
+		policy *PolicyAuthenticator
+		want   bool
+	}{
+		"nil policy":               {policy: nilPolicy},
+		"remote handler":           {policy: &PolicyAuthenticator{Handler: sdkauth.HandlerRemote, Required: sdkauth.LevelAPIKey, APIKey: keys}},
+		"sso level":                {policy: &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelAPIKeySSO, APIKey: keys}},
+		"none level":               {policy: &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelNone, APIKey: keys}},
+		"custom authenticator":     {policy: &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelAPIKey, APIKey: LocalNoOpAuthenticator{}}},
+		"typed nil local keys":     {policy: &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelAPIKey, APIKey: (*LocalAPIKeyAuthenticator)(nil)}},
+		"missing local keys":       {policy: &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelAPIKey}},
+		"built-in local key level": {policy: &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelAPIKey, APIKey: keys}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			verifier := tc.policy.LocalScopeVerifier(ClaimAttribution{})
+			if (verifier != nil) != tc.want {
+				t.Fatalf("verifier exposed=%v want %v", verifier != nil, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocalScopeVerifier_ExactScopeOnly(t *testing.T) {
+	t.Parallel()
+	policy := &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelAPIKey, APIKey: scopeVerifierFixtureKeys(t)}
+	verifier := policy.LocalScopeVerifier(ClaimAttribution{})
+	if verifier == nil {
+		t.Fatal("built-in local key authority must expose a verifier")
+	}
+	got, ok := verifier(exactScopeTarget())
+	if !ok {
+		t.Fatal("exact scope target refused")
+	}
+	if !got.TenantID.Equal(scope.Known("t1")) || !got.PrincipalID.Equal(scope.Known("svc-1")) {
+		t.Fatalf("verified scope = %+v, want t1/svc-1", got)
+	}
+	for name, edit := range map[string]func(*scope.PrincipalScopeView){
+		"tenant mismatch":       func(s *scope.PrincipalScopeView) { s.TenantID = scope.Known("other") },
+		"organization mismatch": func(s *scope.PrincipalScopeView) { s.OrganizationID = scope.Known("other") },
+		"workspace mismatch":    func(s *scope.PrincipalScopeView) { s.WorkspaceID = scope.Known("other") },
+		"project mismatch":      func(s *scope.PrincipalScopeView) { s.ProjectID = scope.Known("other") },
+		"principal mismatch":    func(s *scope.PrincipalScopeView) { s.PrincipalID = scope.Known("svc-2") },
+		"tenant unknown":        func(s *scope.PrincipalScopeView) { s.TenantID = scope.Unknown() },
+		"principal unknown":     func(s *scope.PrincipalScopeView) { s.PrincipalID = scope.Unknown() },
+		"principal empty":       func(s *scope.PrincipalScopeView) { s.PrincipalID = scope.Known("") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			target := exactScopeTarget()
+			edit(&target)
+			if scope, ok := verifier(target); ok {
+				t.Fatalf("mismatched target verified: %+v", scope)
+			}
+		})
+	}
+	var nilKeys *LocalAPIKeyAuthenticator
+	if _, ok := nilKeys.verifyScope(exactScopeTarget(), ClaimAttribution{}); ok {
+		t.Fatal("nil local keys must not verify any scope")
+	}
+}
+
+func TestLocalScopeVerifier_AmbiguousRecordsFailClosed(t *testing.T) {
+	t.Parallel()
+	keys, err := NewLocalAPIKeyAuthenticator([]LocalAPIKeyRecord{
+		{KeyID: "app1", PrincipalID: "svc-1", Key: "scope-verifier-key-one", Attribution: LocalAttribution{TenantID: "t1"}},
+		{KeyID: "app2", PrincipalID: "svc-1", Key: "scope-verifier-key-two", Attribution: LocalAttribution{TenantID: "t1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := &PolicyAuthenticator{Handler: sdkauth.HandlerLocalAPIKey, Required: sdkauth.LevelAPIKey, APIKey: keys}
+	verifier := policy.LocalScopeVerifier(ClaimAttribution{})
+	if verifier == nil {
+		t.Fatal("verifier must be exposed for ambiguity to fail closed")
+	}
+	target := scope.PrincipalScopeView{TenantID: scope.Known("t1"), PrincipalID: scope.Known("svc-1")}
+	if scope, ok := verifier(target); ok {
+		t.Fatalf("ambiguous duplicate records verified: %+v", scope)
+	}
+}
+
 // TestLocalAPIKeyAuthenticator_deniedHasNoScope proves a denied local api key attempt never
 // carries a successful lifecycle scope (requirement 1.6).
 func TestLocalAPIKeyAuthenticator_deniedHasNoScope(t *testing.T) {

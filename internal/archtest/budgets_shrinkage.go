@@ -28,7 +28,25 @@ const RuntimeConvergenceShrinkageBaselineSHA = "efe4624909cea318c7211d5cb3734059
 // no overlay credits (its credited three-line public option aside); measured
 // again after the #2744 rebase (main-side advance consumed one further
 // line), so the floor is re-pinned at the measured reality (-535).
-const RuntimeConvergenceMinNetLineReduction = 535
+//
+// The per-write deadline throttle (#3048) adds 31 stdhttp surface lines
+// (refresh state, constructor, forced post-handler extension); the floor is
+// re-pinned at the measured reality (-504).
+//
+// The #3048 review fixup makes the throttle's last-extension state atomic
+// (sync/atomic import and field comment in write_deadline.go, +4 lines);
+// the floor is re-pinned at the measured reality (-500).
+//
+// The leak-hunt bounds slices add 186 convergence-surface lines (lease
+// recovery queue cap, affinity registry bound, cancel tombstone cap,
+// memStore sweep) that no overlay credits, so the floor is re-pinned at
+// the measured reality (-314).
+//
+// The boundary-granularity stream-recording slice (#3128) adds 14
+// runtimebundle convergence-surface lines (recorder mode selection in
+// secure-session composition and the executor threading) that no overlay
+// credits, so the floor is re-pinned at the measured reality (-300).
+const RuntimeConvergenceMinNetLineReduction = 300
 
 // ConnectorArchitectureOverlayMax is the exact-measured ADR 0008 connector
 // architecture overlay ratchet (non-test lines in structurally selected files).

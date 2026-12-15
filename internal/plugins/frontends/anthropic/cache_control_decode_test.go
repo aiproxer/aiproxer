@@ -266,11 +266,11 @@ func TestDecodeMessageRequest_ServeKeepsTopLevelDirectiveAndBlockBreakpoints(t *
 	if err != nil || !ok || ttl != aipapi.AutomaticCacheTTL5m {
 		t.Fatalf("automatic directive = (%q,%v,%v), want five minutes", ttl, ok, err)
 	}
-	if len(projectAnthropicHistory(t, d.Call)) != 1 || len(projectAnthropicHistory(t, d.Call)[0].Parts) != 2 {
-		t.Fatalf("message content changed: %+v", projectAnthropicHistory(t, d.Call))
+	if len(d.Call.Items) != 1 || len(d.Call.Items[0].Content) != 2 {
+		t.Fatalf("item content changed: %+v", d.Call.Items)
 	}
-	if projectAnthropicHistory(t, d.Call)[0].Parts[0].Text != "first" || projectAnthropicHistory(t, d.Call)[0].Parts[1].Text != "second" {
-		t.Fatalf("content order changed: %+v", projectAnthropicHistory(t, d.Call)[0].Parts)
+	if d.Call.Items[0].Content[0].Text != "first" || d.Call.Items[0].Content[1].Text != "second" {
+		t.Fatalf("content order changed: %+v", d.Call.Items[0].Content)
 	}
 	anchors, present, err := d.Call.OrderedCacheBreakpoints()
 	if err != nil || !present || len(anchors) != 2 {

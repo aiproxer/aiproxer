@@ -31,6 +31,10 @@ const (
 	// so only plain-text contracts are eligible until format-aware publication
 	// exists.
 	ReasonOutputFormatUnsupported = "output_format_unsupported"
+	// ReasonItemAuthorityRequired marks a legacy message-authority candidate.
+	// Projection operates on item authority only, so such a candidate stays
+	// inactive exactly as supplied instead of gaining a control contract.
+	ReasonItemAuthorityRequired = "item_authority_required"
 )
 
 // Reassertion failures are candidate-fatal, not per-request best effort.
@@ -47,7 +51,6 @@ var (
 type Projection struct {
 	active      bool
 	reason      string
-	itemAuth    bool
 	tool        aipapi.ToolDef
 	instruction Instruction
 	toolChoice  aipapi.ToolChoice
@@ -64,14 +67,12 @@ type Projection struct {
 }
 
 // instructionPrefix is the bounded original instruction prefix behind the
-// approved control instruction. Message authority owns the client's original
-// instruction prefix; item authority owns the leading system/developer message
+// approved control instruction: the client's leading system/developer message
 // items plus one stable anchor item, because without that anchor a changed
 // control item and a legitimately reconstructed history are indistinguishable and
 // reassertion could not fail closed.
 type instructionPrefix struct {
-	messages []aipapi.Message
-	items    []aipapi.Item
+	items []aipapi.Item
 }
 
 // Active reports whether the control tool and instruction were approved for the
@@ -124,22 +125,19 @@ func Project(call aipapi.Call, spec Spec, caps aipapi.BackendCaps) (aipapi.Call,
 		return call, Projection{reason: reason}, nil
 	}
 
-	itemAuthority := call.HasItemAuthority()
+	if !call.HasItemAuthority() {
+		return call, Projection{reason: ReasonItemAuthorityRequired}, nil
+	}
 	tool := cloneToolDef(spec.Tool)
 	instruction := Instruction{Role: spec.Instruction.Role, Text: spec.Instruction.Text}
 
 	out := cloneForProjection(call)
-	prefix := freezeInstructionPrefix(out, itemAuthority)
-	if itemAuthority {
-		out.Items = prepend([]aipapi.Item{controlItem(instruction)}, out.Items)
-	} else {
-		out.Instructions = prepend([]aipapi.Message{controlMessage(instruction)}, out.Instructions)
-	}
+	prefix := freezeInstructionPrefix(out)
+	out.Items = prepend([]aipapi.Item{controlItem(instruction)}, out.Items)
 	out.Tools = append(out.Tools, cloneToolDef(tool))
 
 	projection := Projection{
 		active:        true,
-		itemAuth:      itemAuthority,
 		tool:          cloneToolDef(tool),
 		instruction:   instruction,
 		toolChoice:    cloneToolChoice(call.ToolChoice),
@@ -170,7 +168,7 @@ func Reassert(call aipapi.Call, projection Projection) (aipapi.Call, error) {
 	if !sameToolChoice(call.ToolChoice, projection.toolChoice) {
 		return call, fmt.Errorf("%w: client tool choice changed after approval", ErrProjectionConflict)
 	}
-	if call.HasItemAuthority() != projection.itemAuth {
+	if !call.HasItemAuthority() {
 		return call, fmt.Errorf("%w: trajectory authority changed after approval", ErrProjectionConflict)
 	}
 	out := cloneForProjection(call)
@@ -256,34 +254,31 @@ func plainTextOutputContract(mime string) bool {
 // exact, never by text, so a role, part, metadata, or wording look-alike remains
 // ordinary client data.
 //
-// Message authority owns two model-visible message containers, and a system or
-// developer message carries the same instruction authority in Messages as it
-// does in Instructions. The scan therefore covers both: a client-owned copy in
-// the history is the same ambiguity as a client-owned copy in the instruction
-// envelope, and prepending the approved control instruction next to it would
-// leave the model with two copies of a control instruction the proxy never
-// wrote.
+// The Instructions envelope is a separate region from item authority, so it is
+// scanned alongside the items: a client-owned copy there is the same ambiguity
+// as a copy among the items, and prepending the approved control instruction
+// next to it would leave the model with two copies of a control instruction
+// the proxy never wrote.
 func declaresControlInstruction(call aipapi.Call, instruction Instruction) bool {
 	if hasControlMessage(call.Instructions, controlMessage(instruction)) {
 		return true
 	}
-	if call.HasItemAuthority() {
-		want := controlItem(instruction)
-		for _, item := range call.Items {
-			if sameControlItem(item, want) {
-				return true
-			}
-		}
+	if !call.HasItemAuthority() {
 		return false
 	}
-	want := controlMessage(instruction)
-	return hasControlMessage(call.Messages, want)
+	want := controlItem(instruction)
+	for _, item := range call.Items {
+		if sameControlItem(item, want) || sameConvertedControlItem(item, want) {
+			return true
+		}
+	}
+	return false
 }
 
-// hasControlMessage reports whether one message container carries an exact copy
-// of the approved control instruction anywhere in it. Control ownership never
-// follows a position, so both the frozen instruction envelope and the mutable
-// message history are scanned with the same exact predicate.
+// hasControlMessage reports whether the Instructions envelope carries an
+// exact copy of the approved control instruction anywhere in it. Control
+// ownership never follows a position, so the envelope is scanned with the
+// same exact predicate as the items.
 func hasControlMessage(messages []aipapi.Message, want aipapi.Message) bool {
 	for _, message := range messages {
 		if sameControlMessage(message, want) {
@@ -297,11 +292,8 @@ func hasControlMessage(messages []aipapi.Message, want aipapi.Message) bool {
 // control instruction was prepended to. It reuses the projection candidate copy
 // path so a later caller mutation of the candidate call cannot reach the
 // approved state.
-func freezeInstructionPrefix(call aipapi.Call, itemAuthority bool) instructionPrefix {
-	if itemAuthority {
-		return instructionPrefix{items: frozenItemPrefix(call.Items)}
-	}
-	return instructionPrefix{messages: frozenMessages(call.Instructions)}
+func freezeInstructionPrefix(call aipapi.Call) instructionPrefix {
+	return instructionPrefix{items: frozenItemPrefix(call.Items)}
 }
 
 // frozenItemPrefix owns the leading system/developer message items plus the
@@ -361,44 +353,25 @@ func sameToolCatalog(got, want []aipapi.ToolDef) bool {
 	return true
 }
 
-// reassertInstruction replays the approved control instruction under the
-// trajectory authority that was approved.
+// reassertInstruction replays the approved control instruction item under
+// item authority, the only trajectory authority an approved projection owns.
 func reassertInstruction(out *aipapi.Call, projection Projection) error {
-	if projection.itemAuth {
-		want := controlItem(projection.instruction)
-		// An originally empty continuation proved nothing about a later
-		// trajectory, so a removed control item is safely restorable only while
-		// that trajectory is still empty. With the control item retained, the
-		// scope check below rejects any new leading instruction while ordinary
-		// history behind it stays reconstructible.
-		if len(projection.prefix.items) == 0 && len(out.Items) != 0 && !sameControlItem(out.Items[0], want) {
-			return fmt.Errorf("%w: an originally empty item continuation cannot be rebuilt from %d candidate items", ErrProjectionConflict, len(out.Items))
-		}
-		items, err := replayControlInstruction(out.Items, projection.prefix.items, want, "control instruction item",
-			func(item aipapi.Item) bool { return sameControlItem(item, want) },
-			func(rest []aipapi.Item) bool { return sameItemScope(rest, projection.prefix.items) })
-		if err != nil {
-			return err
-		}
-		out.Items = items
-		return nil
+	want := controlItem(projection.instruction)
+	// An originally empty continuation proved nothing about a later
+	// trajectory, so a removed control item is safely restorable only while
+	// that trajectory is still empty. With the control item retained, the
+	// scope check below rejects any new leading instruction while ordinary
+	// history behind it stays reconstructible.
+	if len(projection.prefix.items) == 0 && len(out.Items) != 0 && !sameControlItem(out.Items[0], want) {
+		return fmt.Errorf("%w: an originally empty item continuation cannot be rebuilt from %d candidate items", ErrProjectionConflict, len(out.Items))
 	}
-	want := controlMessage(projection.instruction)
-	// The message history stays the client's to reconstruct and is never
-	// compared, but an exact copy of the approved control instruction is owned
-	// control data wherever it appears: relocated out of the envelope or
-	// duplicated into the history it is a second model-visible projection, so it
-	// fails closed before anything is restored or replayed.
-	if hasControlMessage(out.Messages, want) {
-		return fmt.Errorf("%w: the control instruction also appears in the message history", ErrProjectionConflict)
-	}
-	messages, err := replayControlInstruction(out.Instructions, projection.prefix.messages, want, "control instruction",
-		func(message aipapi.Message) bool { return sameControlMessage(message, want) },
-		func(rest []aipapi.Message) bool { return sameMessageScope(rest, projection.prefix.messages) })
+	items, err := replayControlInstruction(out.Items, projection.prefix.items, want, "control instruction item",
+		func(item aipapi.Item) bool { return sameControlItem(item, want) },
+		func(rest []aipapi.Item) bool { return sameItemScope(rest, projection.prefix.items) })
 	if err != nil {
 		return err
 	}
-	out.Instructions = messages
+	out.Items = items
 	return nil
 }
 
@@ -438,26 +411,6 @@ func replayControlInstruction[T any](entries, prefix []T, want T, label string, 
 		return prepend([]T{want}, entries), nil
 	}
 	return entries, nil
-}
-
-// sameMessageScope is the message-authority equivalence rule. Every entry in
-// Instructions is instruction scope, so the envelope behind the control
-// instruction must still be the original one in length and content, including
-// when the original envelope was empty. A new, dropped, or reordered instruction
-// anywhere in it is semantic drift, and a missing control instruction is
-// restored only after that exact comparison. The mutable Messages history is a
-// separate authority and is deliberately not compared.
-func sameMessageScope(rest, prefix []aipapi.Message) bool {
-	return len(rest) == len(prefix) && sameMessages(rest, prefix)
-}
-
-func sameMessages(got, want []aipapi.Message) bool {
-	for i := range want {
-		if !reflect.DeepEqual(got[i], want[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 // sameItemScope is the item-authority equivalence rule. The frozen scope is the
@@ -504,14 +457,12 @@ func instructionRun(items []aipapi.Item) int {
 func cloneForProjection(call aipapi.Call) aipapi.Call {
 	out := aipapi.CloneCall(call)
 	out.Instructions = keepShape(out.Instructions, call.Instructions)
-	out.Messages = keepShape(out.Messages, call.Messages)
 	out.Items = keepShape(out.Items, call.Items)
 	out.Tools = keepShape(out.Tools, call.Tools)
 	out.SemanticExtensions = keepShape(out.SemanticExtensions, call.SemanticExtensions)
 	out.ToolChoice.AllowedTools = keepShape(out.ToolChoice.AllowedTools, call.ToolChoice.AllowedTools)
 	out.Extensions = cloneExtensions(call.Extensions)
 	restoreMessageShapes(out.Instructions, call.Instructions)
-	restoreMessageShapes(out.Messages, call.Messages)
 	restoreItemShapes(out.Items, call.Items)
 	restoreToolShapes(out.Tools, call.Tools)
 	restoreSemanticExtensionShapes(out.SemanticExtensions, call.SemanticExtensions)
@@ -614,15 +565,11 @@ func restoreSemanticExtensionShapes(out, in []aipapi.SemanticExtension) {
 	}
 }
 
-// frozenTools, frozenMessages, and frozenItems own the approved provenance
-// through the same candidate copy path, so the caller cannot reach the approved
-// state by mutating the candidate call it passed in.
+// frozenTools and frozenItems own the approved provenance through the same
+// candidate copy path, so the caller cannot reach the approved state by
+// mutating the candidate call it passed in.
 func frozenTools(in []aipapi.ToolDef) []aipapi.ToolDef {
 	return cloneForProjection(aipapi.Call{Tools: in}).Tools
-}
-
-func frozenMessages(in []aipapi.Message) []aipapi.Message {
-	return cloneForProjection(aipapi.Call{Instructions: in}).Instructions
 }
 
 func frozenItems(in []aipapi.Item) []aipapi.Item {
@@ -656,6 +603,35 @@ func sameControlMessage(got, want aipapi.Message) bool {
 		part.ImageRef == "" && part.ImageMIME == "" && part.FileRef == "" && part.FileMIME == "" &&
 		part.FileName == "" && part.ToolCallID == "" && part.ToolName == "" &&
 		len(part.Content) == 0 && part.Reasoning == nil
+}
+
+// sameConvertedControlItem matches conversion-produced items (legacy entry
+// normalization stamps a generated ID, completed status, and a message
+// envelope) against the exact control instruction. Without it, a converted
+// legacy system/developer message carrying the exact instruction would lose
+// the collision the legacy Messages scan reported; the envelope is the proof
+// the item expands an original message, so only enveloped items qualify.
+func sameConvertedControlItem(got, want aipapi.Item) bool {
+	env := got.MessageEnvelope
+	if env == nil || env.Metadata != nil || env.Role != want.Role {
+		return false
+	}
+	if got.Kind != want.Kind || got.Role != want.Role || got.Phase != "" {
+		return false
+	}
+	if got.Reference != nil || got.ToolCall != nil || got.ToolResult != nil ||
+		got.Reasoning != nil || got.Compaction != nil || got.Extension != nil {
+		return false
+	}
+	if len(got.Content) != 1 {
+		return false
+	}
+	part := got.Content[0]
+	if !controlTextMatches(part.Text, part.TextBlob, want.Content[0].Text) {
+		return false
+	}
+	part.Text, part.TextBlob = want.Content[0].Text, nil
+	return part == want.Content[0]
 }
 
 func sameControlItem(got, want aipapi.Item) bool {

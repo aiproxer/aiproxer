@@ -105,9 +105,23 @@ func prepareTranscriptCall(orig *aipapi.Call, userMessage string) *aipapi.Call {
 	if strings.TrimSpace(userMessage) == "" {
 		return &c
 	}
-	c.Messages = []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart(userMessage)},
+	if orig.HasItemAuthority() {
+		view, err := legacyViewForCall(orig)
+		if err != nil {
+			// Keep item authority; the prompt mapper surfaces the
+			// projection error before any prompt I/O.
+			return &c
+		}
+		c.Instructions = view.Instructions
+	}
+	c.Items = []aipapi.Item{{
+		Kind:   aipapi.ItemKindMessage,
+		Status: aipapi.ItemStatusCompleted,
+		Role:   aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{
+			Kind: aipapi.ContentPartText,
+			Text: userMessage,
+		}},
 	}}
 	return &c
 }

@@ -61,6 +61,30 @@ func (s *FinalStreamObservationSession) condLocked() *sync.Cond {
 	return s.cond
 }
 
+// HasSlots reports whether the session was opened with any observer slot.
+// It mirrors the emptiness condition the observation stages early-return on,
+// without the finished/opening gates, for callers that probe wiring once.
+func (s *FinalStreamObservationSession) HasSlots() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.slots) > 0
+}
+
+// HasActiveSlots reports whether an observation stage would do work for the
+// next event: slots exist and the session is neither finished nor still
+// opening. This is exactly the complement of the stages' early return.
+func (s *FinalStreamObservationSession) HasActiveSlots() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.finished && !s.opening && len(s.slots) > 0
+}
+
 func finishStreamObserverSlots(parentCtx context.Context, log *slog.Logger, metrics StageMetrics, slots []finalStreamObserverSlot, outcome response.StreamOutcome) {
 	if len(slots) == 0 {
 		return

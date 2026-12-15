@@ -25,10 +25,22 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		return app.AcquireSetResult{}, err
 	}
 	lockOrder := make([]string, 0, len(cmd.Members))
-	for _, m := range cmd.Members {
+	dimKeys := make([]string, len(cmd.Members))
+	selfIDs := make([]string, 0, len(cmd.Members))
+	for i, m := range cmd.Members {
 		lockOrder = append(lockOrder, strings.TrimSpace(m.RuleID))
+		dimKeys[i] = string(m.Dimensions.Key())
+		selfIDs = append(selfIDs, strings.TrimSpace(m.Lease.LeaseID))
 	}
-	lockOrder = domain.SortedRuleIDs(lockOrder)
+	sort.Strings(lockOrder)
+	findMember := func(ruleID string) int {
+		for i := range cmd.Members {
+			if strings.TrimSpace(cmd.Members[i].RuleID) == ruleID {
+				return i
+			}
+		}
+		return -1
+	}
 
 	s.state.mu.Lock()
 	defer s.state.mu.Unlock()
@@ -36,9 +48,8 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 	// Replay complete prior set when any member is live under this set id.
 	if existing := s.loadSetLocked(cmd.SetID, cmd.Now); existing != nil && existing.OccupiesCapacity(cmd.Now) {
 		minRemain := -1
-		for _, m := range cmd.Members {
-			dimKey := string(m.Dimensions.Key())
-			rem := remainingLocked(s, m.RuleID, dimKey, m.Limit, cmd.Now)
+		for i, m := range cmd.Members {
+			rem := remainingLocked(s, m.RuleID, dimKeys[i], m.Limit, cmd.Now)
 			if minRemain < 0 || rem < minRemain {
 				minRemain = rem
 			}
@@ -50,22 +61,15 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		return app.AcquireSetResult{Set: *existing, Replayed: true, RemainingSlots: minRemain, LockOrder: lockOrder}, nil
 	}
 
-	selfIDs := map[string]struct{}{}
-	for _, m := range cmd.Members {
-		selfIDs[strings.TrimSpace(m.Lease.LeaseID)] = struct{}{}
-	}
 	// Capacity check for every member in lock order before mutate.
 	for _, ruleID := range lockOrder {
-		var member app.AcquireSetMember
-		for _, m := range cmd.Members {
-			if strings.TrimSpace(m.RuleID) == ruleID {
-				member = m
-				break
-			}
+		idx := findMember(ruleID)
+		if idx < 0 {
+			continue
 		}
-		dimKey := string(member.Dimensions.Key())
-		s.reclaimLocked(member.RuleID, dimKey, cmd.Now)
-		live := countLiveExcludingLocked(s, member.RuleID, dimKey, cmd.Now, selfIDs)
+		member := cmd.Members[idx]
+		s.reclaimLocked(member.RuleID, dimKeys[idx], cmd.Now)
+		live := countLiveExcludingLocked(s, member.RuleID, dimKeys[idx], cmd.Now, selfIDs)
 		if live >= member.Limit {
 			if member.Mode == domain.RuleModeAdvisory {
 				continue
@@ -79,13 +83,11 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 	members := make([]domain.Lease, 0, len(cmd.Members))
 	exp := cmd.Now.Add(cmd.TTL)
 	for _, ruleID := range lockOrder {
-		var member app.AcquireSetMember
-		for _, m := range cmd.Members {
-			if strings.TrimSpace(m.RuleID) == ruleID {
-				member = m
-				break
-			}
+		idx := findMember(ruleID)
+		if idx < 0 {
+			continue
 		}
+		member := cmd.Members[idx]
 		lease := member.Lease
 		if lease.LeaseID == "" {
 			return app.AcquireSetResult{}, fmt.Errorf("leasestore: empty member lease id")
@@ -103,14 +105,17 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		if lease.RuleID == "" {
 			lease.RuleID = member.RuleID
 		}
-		s.replaceLeaseLocked(s.key(lease.LeaseID), cloneLeaseLabels(lease))
+		dimKey := dimKeys[idx]
+		if !member.Dimensions.Equal(lease.Dimensions) {
+			dimKey = string(lease.Dimensions.Key())
+		}
+		s.replaceLeaseLockedWithKey(s.key(lease.LeaseID), cloneLeaseLabels(lease), dimKey)
 		members = append(members, lease)
 	}
 
 	minRemain := -1
-	for _, m := range cmd.Members {
-		dimKey := string(m.Dimensions.Key())
-		rem := remainingLocked(s, m.RuleID, dimKey, m.Limit, cmd.Now)
+	for i, m := range cmd.Members {
+		rem := remainingLocked(s, m.RuleID, dimKeys[i], m.Limit, cmd.Now)
 		if minRemain < 0 || rem < minRemain {
 			minRemain = rem
 		}
@@ -268,21 +273,24 @@ func detachSetLabels(set *domain.LeaseSet) {
 
 func (s *MemoryStore) loadSetLocked(setID string, _ time.Time) *domain.LeaseSet {
 	if s.state.legacy || setID == "" {
-		return s.loadSetRowsLocked(setID, maps.All(s.state.leases))
+		return s.loadSetRowsLocked(setID, maps.All(s.state.leases), 0)
 	}
 	keys := s.state.sets[leaseSetBucket{store: s.cfg.StoreID, id: setID}]
-	set := s.loadSetRowsLocked(setID, s.rowsForKeysLocked(keys))
+	if len(keys) == 0 {
+		return nil
+	}
+	set := s.loadSetRowsLocked(setID, s.rowsForKeysLocked(keys), len(keys))
 	if set != nil && ambiguousSet(set) {
-		return s.loadSetRowsLocked(setID, maps.All(s.state.leases))
+		return s.loadSetRowsLocked(setID, maps.All(s.state.leases), 0)
 	}
 	return set
 }
 
-func (s *MemoryStore) loadSetRowsLocked(setID string, rows iter.Seq2[string, domain.Lease]) *domain.LeaseSet {
-	prefix := s.cfg.StoreID + "\x00"
+func (s *MemoryStore) loadSetRowsLocked(setID string, rows iter.Seq2[string, domain.Lease], sizeHint int) *domain.LeaseSet {
+	storeID := s.cfg.StoreID
 	var set *domain.LeaseSet
 	for k, lease := range rows {
-		if !strings.HasPrefix(k, prefix) || lease.SetID != setID {
+		if len(k) <= len(storeID) || k[len(storeID)] != '\x00' || !strings.HasPrefix(k, storeID) || lease.SetID != setID {
 			continue
 		}
 		if set == nil {
@@ -290,6 +298,7 @@ func (s *MemoryStore) loadSetRowsLocked(setID string, rows iter.Seq2[string, dom
 				SetID: lease.SetID, RequestID: lease.LogicalID,
 				Generation: lease.SetGeneration, State: lease.SetState,
 				ExpiresAt: lease.ExpiresAt, AcquiredAt: lease.AcquiredAt, RenewedAt: lease.RenewedAt,
+				Members: make([]domain.Lease, 0, sizeHint),
 			}
 		}
 		set.Members = append(set.Members, lease)

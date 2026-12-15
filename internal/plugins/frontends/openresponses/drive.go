@@ -83,6 +83,9 @@ func driveStateMachine(
 		toolBytes    int
 		terminalSeen bool
 		last         aipapi.Event
+		// scratch is reused across events: onEvent below consumes the slice
+		// synchronously before the next Recv, so no caller retains it.
+		scratch []proto.StreamEvent
 	)
 	for eventCount := 0; eventCount < opts.limits.maxEvents; eventCount++ {
 		if opts.checkContext {
@@ -138,7 +141,8 @@ func driveStateMachine(
 				ev.ErrorMessage = safeCanonicalErrorMessage(ev.ErrorMessage)
 			}
 		}
-		events, processErr := sm.ProcessCanonicalEvent(ev)
+		events, processErr := sm.ProcessCanonicalEventAppend(scratch, ev)
+		scratch = events
 		if processErr != nil {
 			if opts.errorEventIsFailure {
 				return last, fmt.Errorf("%w: %w", errDriveSequenceInvalid, processErr)

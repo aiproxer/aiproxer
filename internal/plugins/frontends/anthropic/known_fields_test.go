@@ -41,7 +41,7 @@ func TestKnownRequestFields(t *testing.T) {
 
 	call := decoded.Call
 	require.Len(t, call.Items, 1)
-	require.Empty(t, call.Messages)
+	require.True(t, call.HasItemAuthority())
 	tools := aipapi.CloneCall(*call).Tools
 	for i := range tools {
 		tools[i].OriginalDeclaration = nil

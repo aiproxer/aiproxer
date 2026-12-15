@@ -13,6 +13,9 @@ import (
 // Keep this serial: TotalAlloc is process-wide. Parallel test bodies in this
 // package remain paused while this bounded fixture measurement runs.
 func TestStagingCopyAllocationIsIndependentOfArtifactSize(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	dir := t.TempDir()
 	source := filepath.Join(dir, "source.bin")
 	target := filepath.Join(dir, "target.bin")

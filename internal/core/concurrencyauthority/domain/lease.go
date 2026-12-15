@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -94,8 +93,21 @@ func NewLease(p NewLeaseParams) Lease {
 
 // StableLeaseID returns lease_id = stable(namespace, rule_id, rule_version, logical_request_id, principal/scope).
 func StableLeaseID(namespace, ruleID, ruleVersion, logicalRequestID string, dims Dimensions) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s|%s|%s", namespace, ruleID, ruleVersion, logicalRequestID, dims.Key()))
-	return "cls_" + hex.EncodeToString(sum[:16])
+	key := string(dims.Key())
+	buf := make([]byte, 0, len(namespace)+len(ruleID)+len(ruleVersion)+len(logicalRequestID)+len(key)+4)
+	buf = append(buf, namespace...)
+	buf = append(buf, '|')
+	buf = append(buf, ruleID...)
+	buf = append(buf, '|')
+	buf = append(buf, ruleVersion...)
+	buf = append(buf, '|')
+	buf = append(buf, logicalRequestID...)
+	buf = append(buf, '|')
+	buf = append(buf, key...)
+	sum := sha256.Sum256(buf)
+	var encoded [32]byte
+	hex.Encode(encoded[:], sum[:16])
+	return "cls_" + string(encoded[:])
 }
 
 // IsLive reports whether the lease still occupies capacity at now.

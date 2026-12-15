@@ -161,7 +161,11 @@ func TestClient_UnsupportedContentPartsFailBeforeNetwork(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 			t.Cleanup(srv.Close)
 			call := sampleCall()
-			call.Messages[0].Parts = []aipapi.Part{{Kind: kind, ImageRef: "img://x", FileRef: "file://x"}}
+			cpKind := aipapi.ContentPartImageRef
+			if kind == aipapi.PartFileRef {
+				cpKind = aipapi.ContentPartFileRef
+			}
+			call.Items[0].Content = []aipapi.ContentPart{{Kind: cpKind, ImageRef: "img://x", FileRef: "file://x"}}
 			c := &openaicompat.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
 			_, err := c.Open(context.Background(), call, "m", openaicompat.FlavorChat)
 			if err == nil || !strings.Contains(err.Error(), "unsupported canonical content part") {
@@ -303,12 +307,12 @@ func TestCollectPrefixedExtraBody_bounds(t *testing.T) {
 	}
 }
 
+// Wire characterization (2601-01-01): an ordered item-authority call must
+// send the byte-identical request body as its legacy equivalent.
+
 func sampleCall() aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode:  aipapi.DeliveryModeStreaming,

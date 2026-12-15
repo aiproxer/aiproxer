@@ -302,3 +302,140 @@ func TestSessionPartition_StringEmptyForPrivacy_contractLock(t *testing.T) {
 		t.Fatalf("SessionPartition.String() must be empty, got %q", p.String())
 	}
 }
+
+func TestMemoryTurnStore_SessionCountBounded(t *testing.T) {
+	t.Parallel()
+	base := time.Unix(1_700_000_000, 0).UTC()
+	now, advance := newTestClock(base)
+	st := newMemoryStore(t, defaultStoreOptions(now))
+	ctx := context.Background()
+	const sessions = 1030
+	for i := range sessions {
+		if i > 0 {
+			advance(time.Second)
+		}
+		artifact := sampleArtifact("t1", "one", 64)
+		artifact.CreatedAt = base.Add(time.Duration(i) * time.Second)
+		if _, err := st.Append(ctx, reasoningpreservation.NewSessionPartition(fmt.Sprintf("session-%d", i)), artifact); err != nil {
+			t.Fatalf("Append %d: %v", i, err)
+		}
+	}
+	retained := 0
+	for i := range sessions {
+		snap, err := st.Snapshot(ctx, reasoningpreservation.NewSessionPartition(fmt.Sprintf("session-%d", i)))
+		if err != nil {
+			t.Fatalf("Snapshot %d: %v", i, err)
+		}
+		if len(snap) > 0 {
+			retained++
+		}
+	}
+	if retained != 1024 {
+		t.Fatalf("retained sessions = %d, want bound 1024", retained)
+	}
+	first, err := st.Snapshot(ctx, reasoningpreservation.NewSessionPartition("session-0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 0 {
+		t.Fatal("oldest session must be evicted past the bound")
+	}
+	last, err := st.Snapshot(ctx, reasoningpreservation.NewSessionPartition(fmt.Sprintf("session-%d", sessions-1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(last) == 0 {
+		t.Fatal("newest session must be retained")
+	}
+}
+
+// A rejected oversized turn for a new session at capacity must not evict a
+// live session to make room for a session that is never admitted.
+func TestMemoryTurnStore_OversizedNewSessionDoesNotEvictAtCapacity(t *testing.T) {
+	t.Parallel()
+	base := time.Unix(1_700_000_000, 0).UTC()
+	now, advance := newTestClock(base)
+	st := newMemoryStore(t, defaultStoreOptions(now))
+	ctx := context.Background()
+	for i := range 1024 {
+		if i > 0 {
+			advance(time.Second)
+		}
+		artifact := sampleArtifact("t1", "one", 64)
+		artifact.CreatedAt = base.Add(time.Duration(i) * time.Second)
+		if _, err := st.Append(ctx, reasoningpreservation.NewSessionPartition(fmt.Sprintf("session-%d", i)), artifact); err != nil {
+			t.Fatalf("Append %d: %v", i, err)
+		}
+	}
+
+	oversized := sampleArtifact("big", "one", 257)
+	oversized.CreatedAt = base.Add(1024 * time.Second)
+	sum, err := st.Append(ctx, reasoningpreservation.NewSessionPartition("session-1024"), oversized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.EvictedTurns != 1 || sum.EvictedBytes != 257 {
+		t.Fatalf("eviction summary = %+v, want only the rejected oversized turn (1 turn, 257 bytes)", sum)
+	}
+	oldest, err := st.Snapshot(ctx, reasoningpreservation.NewSessionPartition("session-0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oldest) != 1 {
+		t.Fatalf("oldest session retained turns = %d, want 1 (no collateral eviction)", len(oldest))
+	}
+}
+
+// The zero-value partition key ("") is a storable session key like any
+// other: as the oldest session it must be the eviction victim, and the
+// session bound must hold exactly.
+func TestMemoryTurnStore_EmptyPartitionSessionIsEvictable(t *testing.T) {
+	t.Parallel()
+	base := time.Unix(1_700_000_000, 0).UTC()
+	now, advance := newTestClock(base)
+	st := newMemoryStore(t, defaultStoreOptions(now))
+	ctx := context.Background()
+	partitionFor := func(i int) reasoningpreservation.SessionPartition {
+		if i == 0 {
+			return reasoningpreservation.NewSessionPartition("")
+		}
+		return reasoningpreservation.NewSessionPartition(fmt.Sprintf("session-%d", i))
+	}
+	for i := range 1025 {
+		if i > 0 {
+			advance(time.Second)
+		}
+		artifact := sampleArtifact("t1", "one", 64)
+		artifact.CreatedAt = base.Add(time.Duration(i) * time.Second)
+		if _, err := st.Append(ctx, partitionFor(i), artifact); err != nil {
+			t.Fatalf("Append %d: %v", i, err)
+		}
+	}
+	retained := 0
+	for i := range 1025 {
+		snap, err := st.Snapshot(ctx, partitionFor(i))
+		if err != nil {
+			t.Fatalf("Snapshot %d: %v", i, err)
+		}
+		if len(snap) > 0 {
+			retained++
+		}
+	}
+	if retained != 1024 {
+		t.Fatalf("retained sessions = %d, want bound 1024", retained)
+	}
+	empty, err := st.Snapshot(ctx, partitionFor(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty) != 0 {
+		t.Fatal("oldest (empty-key) session must be evicted past the bound")
+	}
+	second, err := st.Snapshot(ctx, partitionFor(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 1 {
+		t.Fatal("second-oldest session must be retained")
+	}
+}

@@ -117,6 +117,11 @@ models:
 			field: "top_k", protocol: "anthropic", reason: "unsupported_field",
 		},
 		{
+			name: "top k refused before dispatch", path: "/v1/messages", handler: strictMux, status: http.StatusBadRequest,
+			body:      `{"model":"gpt-5.4-mini","max_tokens":64,"messages":[{"role":"user","content":"fixture private prompt"}],"top_k":40}`,
+			wantError: "top_k",
+		},
+		{
 			name: "budget approximation logged", path: "/v1/messages", handler: mux, status: http.StatusOK,
 			body:         `{"model":"gpt-5.4-mini","max_tokens":2048,"messages":[{"role":"user","content":"fixture private prompt"}],"thinking":{"type":"enabled","budget_tokens":1024}}`,
 			wantUpstream: `"reasoning":{"effort":"low"}`, field: "thinking", protocol: "anthropic", reason: "thinking_mapped_to_effort",

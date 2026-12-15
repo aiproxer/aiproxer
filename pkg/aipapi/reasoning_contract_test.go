@@ -40,12 +40,28 @@ func reasoningPart(dialect aipapi.ReasoningDialect, text, signature string, opaq
 }
 
 func assistantReasoningCall(parts ...aipapi.Part) aipapi.Call {
+	content := make([]aipapi.ContentPart, 0, len(parts))
+	for _, part := range parts {
+		switch part.Kind {
+		case aipapi.PartReasoning:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: part.Reasoning})
+		case aipapi.PartText:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: part.Text})
+		default:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartKind(part.Kind), Text: part.Text, Reasoning: part.Reasoning})
+		}
+	}
 	return aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleAssistant,
-			Parts: parts,
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleAssistant,
+			Content: content,
 		}},
 	}
+}
+
+func reasoningContentPart(text string) aipapi.ContentPart {
+	return aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
 }
 
 func requireValidationError(t *testing.T, err error) *aipapi.ValidationError {
@@ -69,15 +85,16 @@ func TestReasoningPart_assistantOnlyOrdered(t *testing.T) {
 	t.Run("accepts_ordered_assistant_reasoning", func(t *testing.T) {
 		t.Parallel()
 		valid := aipapi.Call{
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("q")}},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}},
 				{
+					Kind: aipapi.ItemKindMessage,
 					Role: aipapi.RoleAssistant,
-					Parts: []aipapi.Part{
-						reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "think-1", "", nil),
-						aipapi.TextPart("mid"),
-						reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "think-2", "", nil),
-						aipapi.TextPart("answer"),
+					Content: []aipapi.ContentPart{
+						{Kind: aipapi.ContentPartReasoning, Reasoning: reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "think-1", "", nil).Reasoning},
+						{Kind: aipapi.ContentPartText, Text: "mid"},
+						{Kind: aipapi.ContentPartReasoning, Reasoning: reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "think-2", "", nil).Reasoning},
+						{Kind: aipapi.ContentPartText, Text: "answer"},
 					},
 				},
 			},
@@ -91,10 +108,11 @@ func TestReasoningPart_assistantOnlyOrdered(t *testing.T) {
 		t.Run("rejects_"+string(role), func(t *testing.T) {
 			t.Parallel()
 			call := aipapi.Call{
-				Messages: []aipapi.Message{{
+				Instructions: []aipapi.Message{{
 					Role:  role,
 					Parts: []aipapi.Part{reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "nope", "", nil)},
 				}},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}}},
 			}
 			ve := requireValidationError(t, call.Validate())
 			if !strings.Contains(strings.ToLower(ve.Message), "assistant") {
@@ -142,9 +160,10 @@ func TestReasoningPart_dialectAndPayloadValidation(t *testing.T) {
 	t.Run("reasoning_pointer_required", func(t *testing.T) {
 		t.Parallel()
 		ve := requireValidationError(t, aipapi.Call{
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleAssistant,
-				Parts: []aipapi.Part{{Kind: aipapi.PartReasoning}},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleAssistant,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning}},
 			}},
 		}.Validate())
 		if !strings.Contains(ve.Message, "Reasoning") {
@@ -155,7 +174,7 @@ func TestReasoningPart_dialectAndPayloadValidation(t *testing.T) {
 	t.Run("reasoning_field_only_for_reasoning_kind", func(t *testing.T) {
 		t.Parallel()
 		ve := requireValidationError(t, aipapi.Call{
-			Messages: []aipapi.Message{{
+			Instructions: []aipapi.Message{{
 				Role: aipapi.RoleAssistant,
 				Parts: []aipapi.Part{{
 					Kind:      aipapi.PartText,
@@ -163,6 +182,7 @@ func TestReasoningPart_dialectAndPayloadValidation(t *testing.T) {
 					Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "leak"},
 				}},
 			}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}}},
 		}.Validate())
 		msg := strings.ToLower(ve.Message)
 		if !strings.Contains(msg, "reasoning") {
@@ -268,9 +288,7 @@ func TestReasoningPart_byteAndCountLimits(t *testing.T) {
 		for range aipapi.MaxReasoningPartsPerMessage + 1 {
 			parts = append(parts, reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "x", "", nil))
 		}
-		ve := requireValidationError(t, aipapi.Call{
-			Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: parts}},
-		}.Validate())
+		ve := requireValidationError(t, assistantReasoningCall(parts...).Validate())
 		msg := strings.ToLower(ve.Message)
 		if !strings.Contains(msg, "at most") || !strings.Contains(msg, "parts") {
 			t.Fatalf("expected generic MaxPartsPerMessage envelope rejection (reasoning alias), got %q", ve.Message)
@@ -280,16 +298,11 @@ func TestReasoningPart_byteAndCountLimits(t *testing.T) {
 	t.Run("per_call_total_reasoning_bytes", func(t *testing.T) {
 		t.Parallel()
 		half := aipapi.MaxReasoningBytesPerCall/2 + 1
-		ve := requireValidationError(t, aipapi.Call{
-			Messages: []aipapi.Message{{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, strings.Repeat("a", half), "", nil),
-					aipapi.TextPart("mid"),
-					reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, strings.Repeat("b", half), "", nil),
-				},
-			}},
-		}.Validate())
+		ve := requireValidationError(t, assistantReasoningCall(
+			reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, strings.Repeat("a", half), "", nil),
+			aipapi.TextPart("mid"),
+			reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, strings.Repeat("b", half), "", nil),
+		).Validate())
 		msg := strings.ToLower(ve.Message)
 		if !strings.Contains(msg, "reasoning") || !strings.Contains(msg, "exceed") {
 			t.Fatalf("expected per-call reasoning byte rejection, got %q", ve.Message)
@@ -315,31 +328,26 @@ func TestCloneCall_deepCopiesReasoningOpaque(t *testing.T) {
 	t.Parallel()
 
 	opaque := mustOpaqueJSON(t, `{"k":"v"}`)
-	orig := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{
-				reasoningPart(aipapi.ReasoningDialectAnthropicRedactedThinkingV1, "", "", opaque),
-				aipapi.TextPart("hi"),
-			},
-		}},
-	}
+	orig := assistantReasoningCall(
+		reasoningPart(aipapi.ReasoningDialectAnthropicRedactedThinkingV1, "", "", opaque),
+		aipapi.TextPart("hi"),
+	)
 	cl := aipapi.CloneCall(orig)
-	if cl.Messages[0].Parts[0].Reasoning == nil {
+	if cl.Items[0].Content[0].Reasoning == nil {
 		t.Fatal("clone lost Reasoning")
 	}
-	if orig.Messages[0].Parts[0].Reasoning == cl.Messages[0].Parts[0].Reasoning {
+	if orig.Items[0].Content[0].Reasoning == cl.Items[0].Content[0].Reasoning {
 		t.Fatal("Reasoning pointer must not be shared across CloneCall")
 	}
-	if &orig.Messages[0].Parts[0].Reasoning.Opaque[0] == &cl.Messages[0].Parts[0].Reasoning.Opaque[0] {
+	if &orig.Items[0].Content[0].Reasoning.Opaque[0] == &cl.Items[0].Content[0].Reasoning.Opaque[0] {
 		t.Fatal("Opaque backing array must not be shared across CloneCall")
 	}
-	cl.Messages[0].Parts[0].Reasoning.Opaque[2] = 'X'
-	if bytes.Equal(orig.Messages[0].Parts[0].Reasoning.Opaque, cl.Messages[0].Parts[0].Reasoning.Opaque) {
+	cl.Items[0].Content[0].Reasoning.Opaque[2] = 'X'
+	if bytes.Equal(orig.Items[0].Content[0].Reasoning.Opaque, cl.Items[0].Content[0].Reasoning.Opaque) {
 		t.Fatal("mutating clone Opaque must not mutate original")
 	}
-	if string(orig.Messages[0].Parts[0].Reasoning.Opaque) != `{"k":"v"}` {
-		t.Fatalf("original Opaque mutated: %s", orig.Messages[0].Parts[0].Reasoning.Opaque)
+	if string(orig.Items[0].Content[0].Reasoning.Opaque) != `{"k":"v"}` {
+		t.Fatalf("original Opaque mutated: %s", orig.Items[0].Content[0].Reasoning.Opaque)
 	}
 }
 
@@ -359,11 +367,11 @@ func TestReasoning_equalityViaDeepEqualAndClone(t *testing.T) {
 
 	orig := assistantReasoningCall(left, aipapi.TextPart("visible"))
 	cl := aipapi.CloneCall(orig)
-	if !reflect.DeepEqual(orig.Messages[0].Parts[0].Reasoning.Text, cl.Messages[0].Parts[0].Reasoning.Text) {
+	if !reflect.DeepEqual(orig.Items[0].Content[0].Reasoning.Text, cl.Items[0].Content[0].Reasoning.Text) {
 		t.Fatal("clone must preserve reasoning text for equality comparisons")
 	}
-	cl.Messages[0].Parts[0].Reasoning.Text = "mutated"
-	if orig.Messages[0].Parts[0].Reasoning.Text != "r" {
+	cl.Items[0].Content[0].Reasoning.Text = "mutated"
+	if orig.Items[0].Content[0].Reasoning.Text != "r" {
 		t.Fatal("equality helpers/callers must observe independent Reasoning values after CloneCall")
 	}
 }
@@ -372,13 +380,14 @@ func TestRequiredCapabilities_hardReasoningReplay(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("q")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}},
 			{
+				Kind: aipapi.ItemKindMessage,
 				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "think", "", nil),
-					aipapi.TextPart("a"),
+				Content: []aipapi.ContentPart{
+					{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "think"}},
+					{Kind: aipapi.ContentPartText, Text: "a"},
 				},
 			},
 		},
@@ -393,8 +402,8 @@ func TestRequiredCapabilities_hardReasoningReplay(t *testing.T) {
 	}
 
 	without := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("q")}}},
-		Options:  aipapi.GenerationOptions{ReasoningEffort: "high"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}}},
+		Options: aipapi.GenerationOptions{ReasoningEffort: "high"},
 	}
 	gotWithout := aipapi.RequiredCapabilities(without)
 	if slices.Contains(gotWithout, aipapi.CapabilityReasoningReplay) {
@@ -430,11 +439,12 @@ func TestApplyNegotiatedDowngrades_doesNotStripHistoricalReasoning_characterizat
 
 	par := true
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{
-				reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "keep-me", "", nil),
-				aipapi.TextPart("a"),
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "keep-me"}},
+				{Kind: aipapi.ContentPartText, Text: "a"},
 			},
 		}},
 		Options: aipapi.GenerationOptions{
@@ -453,16 +463,17 @@ func TestApplyNegotiatedDowngrades_doesNotStripHistoricalReasoning_characterizat
 	if call.Options.ReasoningEffort != "" {
 		t.Fatalf("soft reasoning effort should strip: %q", call.Options.ReasoningEffort)
 	}
-	if call.Messages[0].Parts[0].Kind != aipapi.PartReasoning || call.Messages[0].Parts[0].Reasoning == nil || call.Messages[0].Parts[0].Reasoning.Text != "keep-me" {
-		t.Fatalf("historical reasoning parts must survive ApplyNegotiatedDowngrades: %+v", call.Messages[0].Parts[0])
+	if call.Items[0].Content[0].Kind != aipapi.ContentPartReasoning || call.Items[0].Content[0].Reasoning == nil || call.Items[0].Content[0].Reasoning.Text != "keep-me" {
+		t.Fatalf("historical reasoning parts must survive ApplyNegotiatedDowngrades: %+v", call.Items[0].Content[0])
 	}
 
 	call2 := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{
-				reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "keep-2", "", nil),
-				aipapi.TextPart("a"),
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "keep-2"}},
+				{Kind: aipapi.ContentPartText, Text: "a"},
 			},
 		}},
 	}
@@ -470,7 +481,7 @@ func TestApplyNegotiatedDowngrades_doesNotStripHistoricalReasoning_characterizat
 		Kind:       aipapi.NegotiationDowngrade,
 		Downgraded: []aipapi.Capability{aipapi.CapabilityReasoningReplay},
 	})
-	if call2.Messages[0].Parts[0].Reasoning == nil || call2.Messages[0].Parts[0].Reasoning.Text != "keep-2" {
+	if call2.Items[0].Content[0].Reasoning == nil || call2.Items[0].Content[0].Reasoning.Text != "keep-2" {
 		t.Fatal("ApplyNegotiatedDowngrades must never strip historical reasoning parts")
 	}
 }
@@ -480,18 +491,17 @@ func TestReasoningFixtures_validate(t *testing.T) {
 
 	type fixtureExpect struct {
 		name             string
-		assistantIdx     int
 		reasoningKinds   int
 		firstDialect     aipapi.ReasoningDialect
 		requireOpaque    bool
 		requireSignature bool
 	}
 	cases := []fixtureExpect{
-		{name: "text_reasoning.json", assistantIdx: 1, reasoningKinds: 1, firstDialect: aipapi.ReasoningDialectOpenAIChatTextV1},
-		{name: "signed_thinking.json", assistantIdx: 1, reasoningKinds: 1, firstDialect: aipapi.ReasoningDialectAnthropicThinkingV1, requireSignature: true},
-		{name: "redacted_opaque_thinking.json", assistantIdx: 1, reasoningKinds: 1, firstDialect: aipapi.ReasoningDialectAnthropicRedactedThinkingV1, requireOpaque: true},
-		{name: "multiple_blocks.json", assistantIdx: 1, reasoningKinds: 2, firstDialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, requireOpaque: true},
-		{name: "interleaved_tool_calls.json", assistantIdx: 1, reasoningKinds: 2, firstDialect: aipapi.ReasoningDialectAnthropicThinkingV1, requireSignature: true},
+		{name: "text_reasoning.json", reasoningKinds: 1, firstDialect: aipapi.ReasoningDialectOpenAIChatTextV1},
+		{name: "signed_thinking.json", reasoningKinds: 1, firstDialect: aipapi.ReasoningDialectAnthropicThinkingV1, requireSignature: true},
+		{name: "redacted_opaque_thinking.json", reasoningKinds: 1, firstDialect: aipapi.ReasoningDialectAnthropicRedactedThinkingV1, requireOpaque: true},
+		{name: "multiple_blocks.json", reasoningKinds: 2, firstDialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, requireOpaque: true},
+		{name: "interleaved_tool_calls.json", reasoningKinds: 3, firstDialect: aipapi.ReasoningDialectAnthropicThinkingV1, requireSignature: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -507,24 +517,30 @@ func TestReasoningFixtures_validate(t *testing.T) {
 			if err := json.Unmarshal(raw, &call); err != nil {
 				t.Fatalf("unmarshal fixture: %v", err)
 			}
-			if tc.assistantIdx >= len(call.Messages) || call.Messages[tc.assistantIdx].Role != aipapi.RoleAssistant {
-				t.Fatalf("fixture missing assistant message at %d", tc.assistantIdx)
-			}
 			var reasoningCount int
 			var first *aipapi.ReasoningPart
-			for _, p := range call.Messages[tc.assistantIdx].Parts {
-				if p.Kind != aipapi.PartReasoning {
-					continue
-				}
+			note := func(rp *aipapi.ReasoningPart) {
 				reasoningCount++
-				if p.Reasoning == nil {
+				if rp == nil {
 					t.Fatal("reasoning kind requires Reasoning payload in fixture")
 				}
 				if first == nil {
-					first = p.Reasoning
+					first = rp
 				}
-				if p.Reasoning.Opaque != nil && !json.Valid(p.Reasoning.Opaque) {
-					t.Fatalf("fixture opaque must be valid JSON: %s", p.Reasoning.Opaque)
+				if rp.Opaque != nil && !json.Valid(rp.Opaque) {
+					t.Fatalf("fixture opaque must be valid JSON: %s", rp.Opaque)
+				}
+			}
+			for _, item := range call.Items {
+				if item.Kind == aipapi.ItemKindMessage && item.Role == aipapi.RoleAssistant {
+					for _, cp := range item.Content {
+						if cp.Kind == aipapi.ContentPartReasoning {
+							note(cp.Reasoning)
+						}
+					}
+				}
+				if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil {
+					note(item.Reasoning.Reasoning)
 				}
 			}
 			if reasoningCount != tc.reasoningKinds {
@@ -572,7 +588,8 @@ func TestReasoningPart_rejectsUnrelatedFields(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ve := requireValidationError(t, aipapi.Call{
-				Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{tc.part}}},
+				Instructions: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{tc.part}}},
+				Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}}}},
 			}.Validate())
 			if !strings.Contains(strings.ToLower(ve.Message), "unrelated") {
 				t.Fatalf("expected unrelated-field rejection, got %q", ve.Message)
@@ -632,9 +649,10 @@ func TestReasoningPart_instructionsAssistantOnlyAndOverflowField(t *testing.T) {
 				Role:  aipapi.RoleAssistant,
 				Parts: []aipapi.Part{reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "instr", "", nil)},
 			}},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("q")},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}},
 			}},
 		}
 		if err := call.Validate(); err != nil {
@@ -649,9 +667,10 @@ func TestReasoningPart_instructionsAssistantOnlyAndOverflowField(t *testing.T) {
 				Role:  aipapi.RoleUser,
 				Parts: []aipapi.Part{reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "nope", "", nil)},
 			}},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("q")},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}},
 			}},
 		}
 		ve := requireValidationError(t, call.Validate())
@@ -667,9 +686,10 @@ func TestReasoningPart_instructionsAssistantOnlyAndOverflowField(t *testing.T) {
 		t.Parallel()
 		half := aipapi.MaxReasoningBytesPerCall/2 + 1
 		call := aipapi.Call{
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("q")},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}},
 			}},
 			Instructions: []aipapi.Message{{
 				Role: aipapi.RoleAssistant,

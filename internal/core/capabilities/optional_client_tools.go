@@ -21,15 +21,13 @@ func canOmitClientTools(call aipapi.Call) bool {
 			}
 		}
 	}
-	for _, messages := range [][]aipapi.Message{call.Instructions, call.Messages} {
-		for _, message := range messages {
-			if message.Role == aipapi.RoleTool {
+	for _, message := range call.Instructions {
+		if message.Role == aipapi.RoleTool {
+			return false
+		}
+		for _, part := range message.Parts {
+			if part.Kind == aipapi.PartToolResult || part.ToolCallID != "" {
 				return false
-			}
-			for _, part := range message.Parts {
-				if part.Kind == aipapi.PartToolResult || part.ToolCallID != "" {
-					return false
-				}
 			}
 		}
 	}

@@ -22,13 +22,8 @@ func TestNewBackendObservesFinalAnthropicRepresentation(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleUser,
-		Parts: []aipapi.Part{
-			aipapi.TextPart("describe"),
-			{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,QUJD", ImageMIME: "image/png"},
-		},
-	}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,QUJD", ImageMIME: "image/png"}}}}}
+	call = orderedCall(t, call)
 	candidate := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic-test", Model: "claude-test"}}
 	canonical := coremetering.PreparedInputSummaryFromCall(call)
 	var observed coremetering.PreparedInputSummary

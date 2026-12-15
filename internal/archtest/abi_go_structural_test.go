@@ -237,8 +237,15 @@ var legacyGoABISymbols = map[string]PublicABISymbol{
 	"var:ErrExactOpenResponsesUnsupported":          {Category: "var", Name: "ErrExactOpenResponsesUnsupported", Detail: "ErrExactOpenResponsesUnsupported"},
 }
 
+// major2GoABISymbols are the exact protocol-major-2 declarations added by
+// the wire clean break. Like the legacy allowlist, membership is exact:
+// new protocol-specific ABI additions must be ratified here deliberately.
+var major2GoABISymbols = map[string]PublicABISymbol{
+	"var:ErrRawOutputCarrierUnsupported": {Category: "var", Name: "ErrRawOutputCarrierUnsupported", Detail: "ErrRawOutputCarrierUnsupported"},
+}
+
 var exactProtocolVersionSymbols = map[string]string{
-	"ProtocolMajorV1":                          "ProtocolMajorV1 uint32 = 1",
+	"ProtocolMajorV2":                          "ProtocolMajorV2 uint32 = 2",
 	"ProtocolMinorExactReasoningParts":         "ProtocolMinorExactReasoningParts uint32 = 1",
 	"ProtocolMinorOrderedItems":                "ProtocolMinorOrderedItems uint32 = 2",
 	"ProtocolMinorExactOpenResponsesFields":    "ProtocolMinorExactOpenResponsesFields uint32 = 3",
@@ -253,6 +260,7 @@ var exactProtocolVersionSymbols = map[string]string{
 	"ProtocolMinorHostBoundEconomicEvidenceV2": "ProtocolMinorHostBoundEconomicEvidenceV2 uint32 = 10",
 	"ProtocolMinorReasoningEffortValues":       "ProtocolMinorReasoningEffortValues uint32 = 11",
 	"ProtocolMinorStreamingBlobs":              "ProtocolMinorStreamingBlobs uint32 = 12",
+	"ProtocolMinorRawToolResult":               "ProtocolMinorRawToolResult uint32 = 13",
 }
 
 func protocolSpecificABISymbol(name string) bool {
@@ -293,6 +301,9 @@ func ValidatePublicBackendPluginABIMutation(symbols []PublicABISymbol) error {
 			return fmt.Errorf("protocol version constant %q is not an exact known declaration: got %q", s.Name, s.Detail)
 		}
 		key := s.Category + ":" + s.Name
+		if allowed, ok := major2GoABISymbols[key]; ok && allowed.Detail == s.Detail {
+			continue
+		}
 		allowed, ok := legacyGoABISymbols[key]
 		if !ok || allowed.Detail != s.Detail {
 			return fmt.Errorf("protocol-specific exported ABI symbol %s %q is not an exact legacy declaration: got %q want %q", s.Category, s.Name, s.Detail, allowed.Detail)

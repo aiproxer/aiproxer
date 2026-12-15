@@ -17,7 +17,7 @@ func testDetector(t *testing.T) *Detector {
 
 func TestCompositionFixtures_DefaultToItemAuthority(t *testing.T) {
 	call := textCall("detector prompt", 2)
-	if !call.HasItemAuthority() || call.Messages != nil {
+	if !call.HasItemAuthority() {
 		t.Fatalf("ordinary detector fixture must use only ordered authority: %+v", call)
 	}
 	if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text != "detector prompt" || len(call.Tools) != 2 {

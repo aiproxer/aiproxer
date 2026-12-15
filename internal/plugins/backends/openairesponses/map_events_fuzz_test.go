@@ -16,7 +16,7 @@ func FuzzHandleResponseStreamUnion(f *testing.F) {
 		if err := json.Unmarshal(raw, &u); err != nil {
 			return
 		}
-		s := &sdkStream{}
+		s := &responsesStream{}
 		_ = s.handleUnion(u)
 	})
 }

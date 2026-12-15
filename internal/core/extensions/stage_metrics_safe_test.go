@@ -138,11 +138,12 @@ func TestSafeEventObserveBytes_countsPayloadLengthsOnly(t *testing.T) {
 func TestSafeCallReasoningObserveBytes_aggregatesReasoningPayloadOnly(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("prompt-not-counted"),
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "prompt-not-counted"},
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
 					Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "abcd", Signature: "xy",
 				}},
 			},

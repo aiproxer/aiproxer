@@ -37,16 +37,14 @@ func requestedChatControls(call aipapi.Call) chatControlFields {
 	if call.Options.Suffix != nil {
 		fields |= chatSuffix
 	}
-	for _, messages := range [][]aipapi.Message{call.Instructions, call.Messages} {
-		for _, message := range messages {
-			if message.Name == nil {
-				continue
-			}
-			if message.Role == aipapi.RoleTool {
-				fields |= chatToolName
-			} else {
-				fields |= chatParticipantName
-			}
+	for _, message := range call.Instructions {
+		if message.Name == nil {
+			continue
+		}
+		if message.Role == aipapi.RoleTool {
+			fields |= chatToolName
+		} else {
+			fields |= chatParticipantName
 		}
 	}
 	for _, item := range call.Items {
@@ -105,7 +103,6 @@ func (fields chatControlFields) dropFrom(call *aipapi.Call) {
 	if fields&(chatParticipantName|chatToolName) != 0 {
 		clientChat := call.Invocation.Operation == aipapi.OperationOpenAIChatCompletions
 		call.Instructions = fields.dropNames(call.Instructions, clientChat)
-		call.Messages = fields.dropNames(call.Messages, clientChat)
 		call.Items = fields.dropItemEnvelopeNames(call.Items, clientChat)
 	}
 }
@@ -138,7 +135,7 @@ func (fields chatControlFields) dropNames(messages []aipapi.Message, clientChat 
 }
 
 // dropItemEnvelopeNames clears participant/tool names carried on item
-// message envelopes, mirroring dropNames on the legacy authority. Every
+// message envelopes, mirroring dropNames on the instruction envelope. Every
 // fragment of an enveloped group carries the name, so every fragment is
 // cleared (and its envelope cloned) to keep the group consistent.
 func (fields chatControlFields) dropItemEnvelopeNames(items []aipapi.Item, clientChat bool) []aipapi.Item {

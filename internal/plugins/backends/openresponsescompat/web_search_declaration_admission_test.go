@@ -9,7 +9,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
-	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 // TestBackend_HostedWebSearchDeclarationRejectedBeforeNetwork proves the
@@ -52,29 +51,6 @@ func TestBackend_HostedWebSearchDeclarationRejectedBeforeNetwork(t *testing.T) {
 		t.Fatalf("ordered refusal caused %d upstream request(s), want 0", obs.count())
 	}
 
-	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
-	target.SupportedExtensions = []aipapi.ExtensionRequirement{{Namespace: "call", Type: "openairesponses.web_search_declarations"}}
-	view, err := aipapi.ProjectItemsToLegacyView(call, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	call.Items, call.Instructions, call.Messages = nil, view.Instructions, view.Messages
-	_, err = be.Open(context.Background(), call, routing.AttemptCandidate{
-		Primary: routing.Primary{Model: "model-x"},
-	})
-	if err == nil {
-		t.Fatal("a backend without the exact hosted-declaration extension must reject the call")
-	}
-	if !errors.Is(err, aipapi.ErrProjectionNotRepresentable) {
-		t.Fatalf("the refusal must be a typed projection refusal, got %v", err)
-	}
-	var projection *aipapi.ProjectionError
-	if !errors.As(err, &projection) {
-		t.Fatalf("the refusal must carry the projection identity, got %v", err)
-	}
-	if projection.Field != "Extensions.openairesponses.web_search_declarations" {
-		t.Fatalf("the refusal field = %q, want the exact call-extension path", projection.Field)
-	}
 	if obs.count() != 0 {
 		t.Fatalf("the refusal caused %d upstream request(s), want 0", obs.count())
 	}

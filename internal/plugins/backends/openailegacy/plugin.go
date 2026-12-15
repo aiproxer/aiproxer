@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/checkcfg"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/modeldiscover"
@@ -119,7 +120,7 @@ func New(cfg Config) execbackend.Backend {
 		IgnoresAuthorityMaxOutputTokensClamp: codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams,
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
 			model := resolveModel(cand, call)
-			caps := openaicaps.ForHostedModelCompatibleReplay(model, prefixes)
+			caps := openaicaps.ForHostedModelCompatibleReplay(openaicaps.FlavorChat, model, prefixes)
 			if official && openaicaps.IsGPT62(model) {
 				caps = openaicaps.GPT62ChatCaps(caps)
 			}
@@ -229,6 +230,12 @@ func New(cfg Config) execbackend.Backend {
 					maxRetries = openaicred.ZeroSDKMaxRetries()
 					httpClient = noRedirectHTTPClient(cfg.HTTPClient)
 				}
+				if streaming {
+					// A stream that keeps delivering events must not be killed
+					// by the whole-body Client.Timeout; the view shares the
+					// exact transport and leaves non-streaming calls bounded.
+					httpClient = httpclient.StreamingClient(httpClient)
+				}
 				cli := openaicred.NewClient(cfg.BaseURL, cred.Secret, httpClient, maxRetries)
 				if !streaming {
 					observePreparedInput(ctx, p, fragments)
@@ -246,8 +253,12 @@ func New(cfg Config) execbackend.Backend {
 					}, nil
 				}
 				observePreparedInput(ctx, p, fragments)
-				raw := cli.Chat.Completions.NewStreaming(ctx, sendParams, sendOptions...)
-				es := newChatStream(raw, call.MaxPendingWireEvents, customTools, p.Logprobs.Value)
+				// executeChatStream adds the SDK service's trailing stream
+				// JSONSet on a copy of sendOptions unless the prepared-send
+				// path already spliced it into the digested body, so this
+				// attempt never mutates the options shared across credential
+				// rotations.
+				es := executeChatStream(ctx, cli, sendParams, call.MaxPendingWireEvents, customTools, p.Logprobs.Value, profile == nil, sendOptions)
 				stream, serr := streampeek.PeekFirst(ctx, es)
 				if serr != nil {
 					return openaicred.PreparedSendAttempt{Receipt: receipt}, serr

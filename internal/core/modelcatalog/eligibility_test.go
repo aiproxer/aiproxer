@@ -20,7 +20,7 @@ func TestEligibilityResolver_noLimit_eligible(t *testing.T) {
 			ContextLimit: modelcatalog.LimitFact{State: modelcatalog.LimitUnknown},
 		},
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}
 	got := r.Check(context.Background(), cand, call, facts)
 	if !got.IsEligible || got.Reason != modelcatalog.EligibilityEligible {
@@ -39,8 +39,8 @@ func TestEligibilityResolver_noEstimate_eligible(t *testing.T) {
 		},
 	}
 	call := aipapi.Call{
-		Session:  aipapi.SessionRef{ResumeToken: "t"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("manybyteshere")}}},
+		Session: aipapi.SessionRef{ResumeToken: "t"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "manybyteshere"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}
 	got := r.Check(context.Background(), cand, call, facts)
@@ -57,7 +57,7 @@ func TestEligibilityResolver_underLimit_eligible(t *testing.T) {
 			ContextLimit: modelcatalog.LimitFact{State: modelcatalog.LimitPresent, Tokens: 1000},
 		},
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}
 	got := r.Check(context.Background(), cand, call, facts)
 	if !got.IsEligible || got.Reason != modelcatalog.EligibilityEligible {
@@ -76,7 +76,7 @@ func TestEligibilityResolver_overLimit_ineligible(t *testing.T) {
 			ContextLimit: modelcatalog.LimitFact{State: modelcatalog.LimitPresent, Tokens: 1},
 		},
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ab")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ab"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}
 	got := r.Check(context.Background(), cand, call, facts)
 	if got.IsEligible || got.Reason != modelcatalog.EligibilityContextLimitExceeded {
@@ -92,12 +92,10 @@ func TestEligibilityResolver_toolResultTextCountsTowardLimit(t *testing.T) {
 			ContextLimit: modelcatalog.LimitFact{State: modelcatalog.LimitPresent, Tokens: 10},
 		},
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-		Kind:       aipapi.PartToolResult,
-		ToolCallID: "c",
-		ToolName:   "t",
-		Text:       "a text-only tool result well over the limit",
-	}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{
+		Kind:       aipapi.ItemKindToolResult,
+		ToolResult: &aipapi.ToolResultItem{CallID: "c", Name: "t", Output: "a text-only tool result well over the limit"},
+	}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}
 	got := r.Check(context.Background(), cand, call, facts)
 	if got.IsEligible || got.Reason != modelcatalog.EligibilityContextLimitExceeded {
@@ -110,10 +108,10 @@ func TestEligibilityResolver_exactlyAtLimit_eligible(t *testing.T) {
 	r := modelcatalog.NewEligibilityResolver(modelcatalog.DefaultSizeEstimator{})
 	facts := modelcatalog.EffectiveFacts{
 		Facts: modelcatalog.ModelFacts{
-			ContextLimit: modelcatalog.LimitFact{State: modelcatalog.LimitPresent, Tokens: 2},
+			ContextLimit: modelcatalog.LimitFact{State: modelcatalog.LimitPresent, Tokens: 6}, // role ("user") + "ab"
 		},
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ab")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ab"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}
 	got := r.Check(context.Background(), cand, call, facts)
 	if !got.IsEligible {

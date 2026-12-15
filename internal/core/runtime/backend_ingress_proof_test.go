@@ -49,15 +49,11 @@ func runProofAttempt(t *testing.T, call aipapi.Call, exposed bool) proofAttemptR
 	holder := &checkpoint.RequestHolder{}
 	req.reqFacts.metering = holder
 	base := req.reqFacts.baseline
-	base.Messages = call.Messages
 	base.Instructions = call.Instructions
 	base.Items = call.Items
 	base.Tools = call.Tools
 	base.Options = call.Options
 	req.reqFacts.baseline = base
-	if call.Items != nil {
-		req.reqFacts.baseline.Messages = nil
-	}
 	if exposed {
 		ex.Preflight = accountingpreflight.NewChecker(
 			authorityAdmissionCountFunc(func(context.Context, accountingapp.CountCallInput) (accountingapp.CountResult, error) {

@@ -12,7 +12,7 @@ func compareManifest() sdkmanifest.Manifest {
 	return sdkmanifest.Manifest{
 		Schema: sdkmanifest.SchemaV1, PluginID: "com.aiproxer.example", Version: "1", BuildID: "b",
 		Executable: "bin/example", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		ProtocolMajor: 1, Platforms: []sdkmanifest.Platform{{OS: "linux", Arch: "amd64"}},
+		ProtocolMajor: 2, Platforms: []sdkmanifest.Platform{{OS: "linux", Arch: "amd64"}},
 		Exports: []sdkmanifest.Export{{
 			Kind: "example-a", CredentialMode: backendplugin.CredentialModeStatic,
 			AccessScope: backendplugin.AccessScopeAny, ProcessSharing: backendplugin.ProcessSharingPerInstance,
@@ -26,7 +26,8 @@ func compareManifest() sdkmanifest.Manifest {
 
 func compareDescriptor() backendplugin.PluginDescriptor {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, PluginID: "com.aiproxer.example", Version: "1",
+		ProtocolMajor: backendplugin.ProtocolMajorV2, PluginID: "com.aiproxer.example", Version: "1",
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		Factories: []backendplugin.FactoryDescriptor{{
 			Kind: "example-a", CredentialMode: backendplugin.CredentialModeStatic,
 			AccessScope: backendplugin.AccessScopeAny, ProcessSharing: backendplugin.ProcessSharingPerInstance,

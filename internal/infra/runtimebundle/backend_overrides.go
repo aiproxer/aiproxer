@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-const backendOperationTimeout = 2 * time.Second
+const backendOperationTimeout = 10 * time.Second // cold-start schema hydration exceeds a 2s bound on slow/AV-scanned disks
 
 // BackendRuntime owns one convergence worker and borrows the continuity repository.
 // The manager owns unresolved candidate/source lifetimes; this adapter retains

@@ -10,6 +10,7 @@ import (
 )
 
 func TestRawResultPresence_EmptyRawDoesNotHideLaterToolOutput(t *testing.T) {
+	t.Parallel()
 	for _, spilled := range []bool{false, true} {
 		empty := &aipapi.ToolResultItem{CallID: "a", RawOutput: true}
 		if spilled {
@@ -26,6 +27,7 @@ func TestRawResultPresence_EmptyRawDoesNotHideLaterToolOutput(t *testing.T) {
 }
 
 func TestRawResultPresence_SecretRedactionKeepsJSONCarrier(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"\"secret\\u0031\"", "{\"key\":\"secret\"}", "[\"secret\"]"} {
 		for _, spilled := range []bool{false, true} {
 			result := &aipapi.ToolResultItem{CallID: "c", Output: raw, RawOutput: true}

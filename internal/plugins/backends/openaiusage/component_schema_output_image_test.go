@@ -36,7 +36,7 @@ import (
 // shape: the ordinary completion_tokens aggregate plus one flat output image
 // token member. It is the output-side analogue of the established flat
 // multimodal fixture in
-// enterprise/internal/infra/billingstore/phase19_1_lifecycle_certification_test.go.
+// enterprise/internal/infra/billingstore/lifecycle_certification_test.go.
 func wireFlatOutputImageChatUsage(key, value string) string {
 	return `{"id":"chat-out-image","object":"chat.completion","created":1715620000,"model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":9,"total_tokens":19,"` + key + `":` + value + `}}`
 }

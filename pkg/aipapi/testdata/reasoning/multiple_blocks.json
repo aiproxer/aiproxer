@@ -1,12 +1,14 @@
 {
-  "Messages": [
+  "Items": [
     {
+      "Kind": "message",
       "Role": "user",
-      "Parts": [{ "Kind": "text", "Text": "multi-block" }]
+      "Content": [{ "Kind": "text", "Text": "multi-block" }]
     },
     {
+      "Kind": "message",
       "Role": "assistant",
-      "Parts": [
+      "Content": [
         {
           "Kind": "reasoning",
           "Reasoning": {

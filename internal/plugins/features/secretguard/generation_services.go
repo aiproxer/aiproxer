@@ -104,11 +104,12 @@ func (s *GenerationServices) Posture() DetectorPosture {
 	}
 }
 
-// scanFragments is intentionally package-private. Task 6 owns the bridge from
-// discovery findings to existing enforcement and rewriting semantics.
-func (s *GenerationServices) scanFragments(ctx context.Context, fragments []LogicalFragment) (betterLeaksScanResult, error) {
+// scanFragments is intentionally package-private. The scope is the
+// proxy-authoritative session identity used only to key the clean-fragment
+// memo; an empty scope disables memoization.
+func (s *GenerationServices) scanFragments(ctx context.Context, scope string, fragments []LogicalFragment) (betterLeaksScanResult, error) {
 	if s == nil || !s.betterLeaksEnabled || s.betterLeaks == nil {
 		return betterLeaksScanResult{}, nil
 	}
-	return s.betterLeaks.scanFragments(ctx, fragments)
+	return s.betterLeaks.scanFragments(ctx, scope, fragments)
 }

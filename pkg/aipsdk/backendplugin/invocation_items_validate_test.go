@@ -11,7 +11,6 @@ import (
 func TestInvocationItemsValidate_ResultNameOptionalCallNameRequired(t *testing.T) {
 	base := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{
 			{ID: "call", Kind: "tool_call", ToolCall: &backendplugin.InvocationToolCall{CallID: "c", Name: "read"}},
 			{ID: "result", Kind: "tool_result", ToolResult: &backendplugin.InvocationToolResult{CallID: "c", Output: new("")}},
@@ -49,7 +48,6 @@ func TestInvocationItemsValidate_ResultNameOptionalCallNameRequired(t *testing.T
 func TestInvocationItemsValidate_rejectsUnknownKind(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "evil", ID: "x", Status: "completed",
 		}},
@@ -64,7 +62,6 @@ func TestInvocationItemsValidate_rejectsConflictingContentPayload(t *testing.T) 
 	text := "hi"
 	ref := "img://1"
 	inv := backendplugin.Invocation{
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
 			Content: []backendplugin.InvocationContentPart{{
@@ -81,7 +78,6 @@ func TestInvocationItemsValidate_acceptsOpaqueArgumentText(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "tool_call", ID: "tc1", Status: "completed",
 			ToolCall: &backendplugin.InvocationToolCall{
@@ -98,7 +94,6 @@ func TestInvocationItemsValidate_acceptsOpaqueArgumentText(t *testing.T) {
 func TestInvocationItemsValidate_rejectsUnknownCapability(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
 			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}},
@@ -115,7 +110,6 @@ func TestInvocationItemsValidate_rejectsUnknownCapability(t *testing.T) {
 func TestInvocationItemsValidate_rejectsDuplicateItemIDs(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{
 			{Kind: "message", ID: "dup", Status: "completed", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("a")}}},
 			{Kind: "message", ID: "dup", Status: "completed", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("b")}}},
@@ -137,7 +131,6 @@ func TestInvocationToProto_roundTripsSpecializedItemFields(t *testing.T) {
 	dir := "input"
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{
 			{
 				Kind: "message", ID: "dev-1", Status: "completed", Role: backendplugin.RoleDeveloper,
@@ -200,7 +193,6 @@ func TestInvocationItemsValidate_acceptsDeepArgumentText(t *testing.T) {
 	deep := strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70)
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "tool_call", ID: "tc1", Status: "completed",
 			ToolCall: &backendplugin.InvocationToolCall{
@@ -218,7 +210,6 @@ func TestInvocationItemsValidate_rejectsMalformedJSONOpaqueField(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		ItemAuthority: true,
 		Options: backendplugin.GenerationOptions{
 			ResponseSchemaJSON: backendplugin.RawJSONFromBytes([]byte("{")),
 		},

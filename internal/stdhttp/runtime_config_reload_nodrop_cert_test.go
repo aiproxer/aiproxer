@@ -325,6 +325,9 @@ func postNonStreamingResponses(t *testing.T, client *http.Client, baseURL string
 }
 
 func TestRuntimeConfigReload_NoDrop_FullHost_ValidInvalidCancelALeg(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	base := dogfoodLocalStubBody(t)
 	dir := t.TempDir()
@@ -367,9 +370,10 @@ func TestRuntimeConfigReload_NoDrop_FullHost_ValidInvalidCancelALeg(t *testing.T
 	// Pin an in-flight Execute stream to generation 1, then publish generation 2.
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "dogfood-local:stub-default"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("pin-gen1")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "pin-gen1"}},
 		}},
 	}
 	oldStream, err := host.ExecutorView().Execute(ctx, call)

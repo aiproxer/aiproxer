@@ -12,6 +12,7 @@ import (
 )
 
 func TestGuard_JSONBackingBytesRemainUnchangedAcrossDecisions(t *testing.T) {
+	t.Parallel()
 	shared := json.RawMessage(` {"value": "` + adapterGitHubToken + `"} `)
 	original := bytes.Clone(shared)
 	generation := newProvenanceBetterLeaksServices(t)

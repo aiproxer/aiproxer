@@ -51,7 +51,7 @@ func TestEngine_BoundsSuccessfulTurnsAndReusesSession(t *testing.T) {
 	t.Cleanup(func() { _ = engine.Close() })
 	turn := func(id string) {
 		t.Helper()
-		call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}}}
+		call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 		call.Session.AuthoritativeSessionID = id
 		stream, err := engine.Open(t.Context(), call)
 		if err != nil {
@@ -100,7 +100,6 @@ func TestEngine_RejectsImagesWithoutStartingProcess(t *testing.T) {
 	engine := NewWithStarter(Config{ConnectorConfig: acp.ConnectorConfig{Model: "default-model", DefaultWorkspace: t.TempDir()}}, starter)
 	t.Cleanup(func() { _ = engine.Close() })
 	for _, call := range []*aipapi.Call{
-		{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,AA=="}}}}},
 		{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef}}}}},
 	} {
 		stream, err := engine.Open(t.Context(), call)

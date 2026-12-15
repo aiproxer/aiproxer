@@ -359,8 +359,8 @@ func (f *fakeCounter) CountCall(ctx context.Context, input app.CountCallInput) (
 
 func testCall() aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
 		},
 	}
 }

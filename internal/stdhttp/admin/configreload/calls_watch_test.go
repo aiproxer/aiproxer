@@ -137,6 +137,9 @@ func TestCallsWatch_InitialSnapshotRealListener(t *testing.T) {
 // JSON projection: held executions appear, predicates match, and attribution
 // is redacted identically.
 func TestCallsWatch_LiveUpdateFiltersRedaction(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	addr, done := startWatchListener(t, terminationTestCoordinator{Coordinator: coord})
@@ -263,6 +266,9 @@ func TestCallsWatch_RejectsBeforeHeaders(t *testing.T) {
 // TestCallsWatch_CoverageChangeEmitsReplacement proves freshness/coverage
 // changes are reported even when every row is unchanged.
 func TestCallsWatch_CoverageChangeEmitsReplacement(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	obs := coord.StartObservedALeg("steady", false, leglifecycle.LiveFacts{Principal: "alice", Credential: "key", Frontend: "http"})
@@ -402,6 +408,9 @@ func TestCallsWatch_AdmissionSharedAndReleased(t *testing.T) {
 // exactly one snapshot, then silence until the ~10s heartbeat comment. The
 // real-cadence wait runs in parallel so it overlaps the package's other tests.
 func TestCallsWatch_HeartbeatWhileUnchanged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	addr, done := startWatchListener(t, terminationTestCoordinator{Coordinator: coord})

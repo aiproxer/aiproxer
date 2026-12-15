@@ -56,7 +56,7 @@ func manifestBody(pluginID, kind, goos string) string {
   "build_id":"b",
   "executable":%q,
   "sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "protocol_major":1,
+  "protocol_major":2,
   "protocol_min_minor":0,
   "protocol_max_minor":0,
   "platforms":%s,

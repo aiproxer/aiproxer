@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/openairesponsestream"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -22,19 +23,19 @@ func mustUnion(t *testing.T, raw string) responses.ResponseStreamEventUnion {
 	return u
 }
 
-func drainSDK(s *sdkStream) []aipapi.Event {
+func drainResponsesStream(s *responsesStream) []aipapi.Event {
 	return stream.DrainPending(&s.pending)
 }
 
 func TestHandleUnion_reasoningOutputItemDone_exactPart(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	u := mustUnion(t, `{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"s"}],"encrypted_content":null,"status":"completed"}}`)
 	if err := s.handleUnion(u); err != nil {
 		t.Fatal(err)
 	}
 	var parts int
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		if ev.Kind == aipapi.EventReasoningDelta {
 			t.Fatal("no EventReasoningDelta")
 		}
@@ -55,7 +56,7 @@ func TestHandleUnion_reasoningOutputItemDone_exactPart(t *testing.T) {
 
 func TestHandleUnion_reasoningAssemblyAndCompletedFallback(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	for _, raw := range []string{
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`,
 		`{"type":"response.reasoning_summary_part.added","item_id":"rs_1","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`,
@@ -70,7 +71,7 @@ func TestHandleUnion_reasoningAssemblyAndCompletedFallback(t *testing.T) {
 			t.Fatalf("%s: %v", raw[:48], err)
 		}
 	}
-	evs := drainSDK(s)
+	evs := drainResponsesStream(s)
 	for _, ev := range evs {
 		if ev.Kind == aipapi.EventReasoningDelta {
 			t.Fatal("terminal-only: no ReasoningDelta")
@@ -86,13 +87,13 @@ func TestHandleUnion_reasoningAssemblyAndCompletedFallback(t *testing.T) {
 		t.Fatalf("want 1 exact part after done, got %d", n)
 	}
 
-	s2 := &sdkStream{}
+	s2 := &responsesStream{}
 	completed := mustUnion(t, `{"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"reasoning","id":"rs_x","summary":[],"status":"completed"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}}`)
 	if err := s2.handleUnion(completed); err != nil {
 		t.Fatal(err)
 	}
 	var texts, parts int
-	for _, ev := range drainSDK(s2) {
+	for _, ev := range drainResponsesStream(s2) {
 		switch ev.Kind {
 		case aipapi.EventTextDelta:
 			texts++
@@ -109,7 +110,7 @@ func TestHandleUnion_reasoningAssemblyAndCompletedFallback(t *testing.T) {
 
 func TestHandleUnion_reasoningDedupeWithCompleted(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	if err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"status":"completed"}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestHandleUnion_reasoningDedupeWithCompleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		if ev.Kind == aipapi.EventReasoningPart {
 			n++
 		}
@@ -129,7 +130,7 @@ func TestHandleUnion_reasoningDedupeWithCompleted(t *testing.T) {
 
 func TestHandleUnion_reasoningConflictingDuplicate(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	if err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"a"}],"status":"completed"}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -141,11 +142,11 @@ func TestHandleUnion_reasoningConflictingDuplicate(t *testing.T) {
 
 func TestHandleUnion_reasoningIncompleteCancel_noPart(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	_ = s.handleUnion(mustUnion(t, `{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`))
 	_ = s.handleUnion(mustUnion(t, `{"type":"response.reasoning_summary_text.delta","item_id":"rs_1","output_index":0,"summary_index":0,"delta":"x"}`))
 	_ = s.handleUnion(mustUnion(t, `{"type":"error","code":"canceled","message":"canceled"}`))
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		if ev.Kind == aipapi.EventReasoningPart {
 			t.Fatal("incomplete must not emit exact part")
 		}
@@ -154,7 +155,7 @@ func TestHandleUnion_reasoningIncompleteCancel_noPart(t *testing.T) {
 
 func TestHandleUnion_textThenMalformedReasoning_terminalError(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	if err := s.handleUnion(mustUnion(t, `{"type":"response.output_text.delta","delta":"hi"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestHandleUnion_textThenMalformedReasoning_terminalError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected terminal error after content")
 	}
-	evs := drainSDK(s)
+	evs := drainResponsesStream(s)
 	committed := false
 	for _, ev := range evs {
 		if aipapi.OutputCommitted(ev) {
@@ -179,7 +180,7 @@ func TestHandleUnion_textThenMalformedReasoning_terminalError(t *testing.T) {
 
 func TestHandleUnion_functionCallStillWorks(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	if err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"n","arguments":""}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +191,7 @@ func TestHandleUnion_functionCallStillWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var started, finished bool
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		switch ev.Kind {
 		case aipapi.EventToolCallStarted:
 			started = true
@@ -205,13 +206,13 @@ func TestHandleUnion_functionCallStillWorks(t *testing.T) {
 
 func TestHandleUnion_completedInterleavesReasoningAndText(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	u := mustUnion(t, `{"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"reasoning","id":"rs_a","summary":[],"status":"completed"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]},{"type":"reasoning","id":"rs_b","summary":[],"status":"completed"}]}}`)
 	if err := s.handleUnion(u); err != nil {
 		t.Fatal(err)
 	}
 	var seq []string
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		switch ev.Kind {
 		case aipapi.EventReasoningPart:
 			seq = append(seq, "reasoning")
@@ -247,7 +248,7 @@ func assertReasoningHandleErrorSafe(t *testing.T, err error) {
 
 func TestHandleUnion_reasoningDoneUnknownField_noExactPart(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	for _, raw := range []string{
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`,
 		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_1","output_index":0,"summary_index":0,"delta":"SECRET_SUM"}`,
@@ -261,7 +262,7 @@ func TestHandleUnion_reasoningDoneUnknownField_noExactPart(t *testing.T) {
 	}
 	err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"SECRET_SUM"}],"content":[{"type":"reasoning_text","text":"SECRET_BODY"}],"extra":1,"status":"completed"}}`))
 	assertReasoningHandleErrorSafe(t, err)
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		if ev.Kind == aipapi.EventReasoningPart {
 			t.Fatal("unknown done field must not emit EventReasoningPart")
 		}
@@ -270,7 +271,7 @@ func TestHandleUnion_reasoningDoneUnknownField_noExactPart(t *testing.T) {
 
 func TestHandleUnion_reasoningDoneDuplicateKey_noExactPart(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	if err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +280,7 @@ func TestHandleUnion_reasoningDoneDuplicateKey_noExactPart(t *testing.T) {
 	}
 	err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"SECRET_SUM"}],"id":"rs_2","status":"completed"}}`))
 	assertReasoningHandleErrorSafe(t, err)
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		if ev.Kind == aipapi.EventReasoningPart {
 			t.Fatal("duplicate done key must not emit EventReasoningPart")
 		}
@@ -288,11 +289,11 @@ func TestHandleUnion_reasoningDoneDuplicateKey_noExactPart(t *testing.T) {
 
 func TestHandleUnion_reasoningMalformedSeed_incompleteDone_noSanitizedEmit(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"SECRET_SUM"}],"extra":true}}`))
 	if err != nil {
 		assertReasoningHandleErrorSafe(t, err)
-		for _, ev := range drainSDK(s) {
+		for _, ev := range drainResponsesStream(s) {
 			if ev.Kind == aipapi.EventReasoningPart {
 				t.Fatal("must not emit on malformed seed")
 			}
@@ -301,7 +302,7 @@ func TestHandleUnion_reasoningMalformedSeed_incompleteDone_noSanitizedEmit(t *te
 	}
 	err = s.handleUnion(mustUnion(t, `{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","status":"completed"}}`))
 	assertReasoningHandleErrorSafe(t, err)
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		if ev.Kind == aipapi.EventReasoningPart {
 			t.Fatal("malformed seed must not be laundered into exact artifact")
 		}
@@ -310,7 +311,7 @@ func TestHandleUnion_reasoningMalformedSeed_incompleteDone_noSanitizedEmit(t *te
 
 func TestHandleUnion_reasoningDoneOmitsSummary_fillsFromAssembly(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 	for _, raw := range []string{
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}`,
 		`{"type":"response.reasoning_summary_text.delta","item_id":"rs_1","output_index":0,"summary_index":0,"delta":"think"}`,
@@ -325,7 +326,7 @@ func TestHandleUnion_reasoningDoneOmitsSummary_fillsFromAssembly(t *testing.T) {
 	}
 	var n int
 	var opaque string
-	for _, ev := range drainSDK(s) {
+	for _, ev := range drainResponsesStream(s) {
 		if ev.Kind == aipapi.EventReasoningPart {
 			n++
 			if ev.Reasoning != nil {
@@ -343,7 +344,7 @@ func TestHandleUnion_reasoningDoneOmitsSummary_fillsFromAssembly(t *testing.T) {
 
 func TestRecv_textThenMalformedReasoning_preservesPendingText(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{pending: stream.NewPendingEventQueue(0)}
+	s := &responsesStream{pending: stream.NewPendingEventQueue(0)}
 	s.mapper = openairesponsestream.New(&s.pending)
 
 	feeds := []responses.ResponseStreamEventUnion{
@@ -386,5 +387,17 @@ func TestRecv_textThenMalformedReasoning_preservesPendingText(t *testing.T) {
 	}
 	if sawErr == nil {
 		t.Fatal("expected malformed reasoning error after text")
+	}
+}
+
+func TestResponsesStreamCancel_abortsUnresolvedReasoningDrafts(t *testing.T) {
+	t.Parallel()
+	s := &responsesStream{}
+	if err := s.handleUnion(mustUnion(t, `{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_open","summary":[]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Cancel(context.Background(), leglifecycle.CancelCause{})
+	if err := s.eventMapper().FinalizeOnEOF(); err != nil {
+		t.Fatalf("Cancel/Close must abort drafts so FinalizeOnEOF is nil: %v", err)
 	}
 }

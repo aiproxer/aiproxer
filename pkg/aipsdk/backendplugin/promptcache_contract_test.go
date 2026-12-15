@@ -14,8 +14,8 @@ import (
 func TestPromptCacheABI_NegotiationAndObservationRoundTrip(t *testing.T) {
 	t.Parallel()
 	neg, err := backendplugin.Negotiate(
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeaturePromptCacheResidency}}},
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeaturePromptCacheResidency}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeaturePromptCacheResidency}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeaturePromptCacheResidency}}},
 	)
 	if err != nil || !backendplugin.PromptCacheNegotiated(neg) {
 		t.Fatalf("neg=%+v err=%v", neg, err)
@@ -45,8 +45,8 @@ func TestPromptCacheABI_NegotiationAndObservationRoundTrip(t *testing.T) {
 func TestPromptCacheABI_LegacyPeerDowngradesWithoutFeature(t *testing.T) {
 	t.Parallel()
 	neg, err := backendplugin.Negotiate(
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeaturePromptCacheResidency}}},
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeaturePromptCacheResidency}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}},
 	)
 	if err != nil {
 		t.Fatal(err)

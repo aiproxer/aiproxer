@@ -481,3 +481,57 @@ func TestSecureSession_FullLocalEvidenceStillProjectsControlPlaneEvents(t *testi
 		t.Fatalf("projected events: audits = %d, attempts = %d, usage = %d", audits, attempts, usage)
 	}
 }
+
+// The recorder passes Seq unset (0) now that stores allocate seqs in-append.
+// Below the retention cap the decorator must still mint distinct
+// SourceEventKeys per event, or the ledger dedupes every projection after
+// the first in a turn onto the master "...:stream_post_hook:0" key.
+func TestSecureSession_RecorderBelowCapProjectsDistinctAuditKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t, cp.RecordingBestEffort, nil)
+	store := memory.New(memory.Options{MaxItemsPerSession: 100, MaxEvidenceBytes: 1 << 20})
+	rec := sampleCreateRecord()
+	rec.Policy.TranscriptEnabled = true
+	if _, err := store.Create(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	dec := observers.NewSecureSessionStoreDecorator(observers.SecureSessionStoreDecoratorConfig{
+		Delegate: store, Normalizer: h.normal, Recorder: h.recorder,
+	})
+	recorder, err := app.NewRecorder(dec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID := domain.TurnID("turn-1")
+	const events = 3
+	for range events {
+		if err := recorder.RecordPostHookStreamEvent(ctx, app.StreamEventRecordInput{
+			SessionID: rec.SessionID, TurnID: turnID, BLegID: "bleg-1",
+			EventKind: "content.delta", Now: fixedTime, Policy: rec.Policy,
+		}); err != nil {
+			t.Fatalf("stream event below cap: %v", err)
+		}
+	}
+	keys := make(map[string]int)
+	audits := 0
+	for _, event := range h.events() {
+		if event.Category == cp.CategoryAudit {
+			audits++
+			keys[event.SourceEventKey]++
+		}
+	}
+	if audits != events {
+		t.Fatalf("projected audit events = %d, want %d (keys: %v)", audits, events, keys)
+	}
+	if len(keys) != audits {
+		t.Fatalf("audit SourceEventKeys not distinct: %v", keys)
+	}
+	rows, err := store.Audit(ctx, rec.SessionID, domain.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != events {
+		t.Fatalf("primary audit rows = %d, want %d", len(rows), events)
+	}
+}

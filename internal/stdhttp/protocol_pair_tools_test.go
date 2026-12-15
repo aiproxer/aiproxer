@@ -36,6 +36,7 @@ func TestProtocolPairTools(t *testing.T) {
 		{name: "responses", roundTrip: pairResponsesToolRoundTrip},
 		{name: "anthropic", roundTrip: pairAnthropicToolRoundTrip},
 		{name: "gemini", roundTrip: pairGeminiToolRoundTrip},
+		{name: "openresponses", roundTrip: pairOpenResponsesToolRoundTrip},
 	}
 	for _, backend := range pairBackends {
 		t.Run(backend.name, func(t *testing.T) {
@@ -353,6 +354,19 @@ func assertPairToolRequest(t *testing.T, backend string, initial, followup map[s
 		require.Equal(t, callID, call["id"])
 		require.Equal(t, call["id"], result["tool_use_id"])
 		require.JSONEq(t, pairToolResult, pairContentText(t, result["content"]))
+	case "openresponses":
+		require.Equal(t, pairToolName, tools[0]["name"])
+		assertPairToolSchema(t, tools[0]["parameters"], fromMessages)
+		items := pairObjects(t, followup["input"])
+		require.Len(t, items, 3)
+		require.Equal(t, pairToolPrompt, pairContentText(t, items[0]["content"]))
+		require.Equal(t, "function_call", items[1]["type"])
+		require.Equal(t, pairToolName, items[1]["name"])
+		require.JSONEq(t, pairToolArgs, pairString(t, items[1]["arguments"]))
+		require.Equal(t, "function_call_output", items[2]["type"])
+		require.Equal(t, callID, items[1]["call_id"])
+		require.Equal(t, items[1]["call_id"], items[2]["call_id"])
+		require.JSONEq(t, pairToolResult, pairString(t, items[2]["output"]))
 	case "gemini":
 		declaration := pairOnlyObject(t, tools[0]["functionDeclarations"])
 		require.Equal(t, pairToolName, declaration["name"])

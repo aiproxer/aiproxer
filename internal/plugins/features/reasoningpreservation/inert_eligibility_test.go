@@ -2,6 +2,7 @@ package reasoningpreservation_test
 
 import (
 	"context"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ func TestAttemptTransform_unmatchedSkipsStoreSnapshot(t *testing.T) {
 	if dec.Kind != request.AttemptContinue {
 		t.Fatalf("dec=%+v", dec)
 	}
-	if !reflectDeepEqualMessages(before.Messages, call.Messages) {
+	if !reflect.DeepEqual(before.Items, call.Items) {
 		t.Fatal("unmatched must not mutate")
 	}
 	if store.snapshotCalls.Load() != 0 || store.appendCalls.Load() != 0 || store.deleteCalls.Load() != 0 {

@@ -326,15 +326,13 @@ func TestPrepareTranscriptCall_NilReturnsNil(t *testing.T) {
 func TestPrepareTranscriptCall_EmptyUserMessagePreservesMessages(t *testing.T) {
 	t.Parallel()
 	orig := &aipapi.Call{
-		ID: "c1",
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("no user here")}},
-		},
+		ID:           "c1",
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "no user here"}}}},
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be brief")}}},
 	}
 	got := prepareTranscriptCall(orig, "")
-	if len(got.Messages) != len(orig.Messages) {
-		t.Fatalf("empty userMessage must preserve messages: got %d, want %d", len(got.Messages), len(orig.Messages))
+	if len(got.Items) != len(orig.Items) {
+		t.Fatalf("empty userMessage must preserve messages: got %d, want %d", len(got.Items), len(orig.Items))
 	}
 	if len(got.Instructions) != len(orig.Instructions) {
 		t.Fatal("Instructions must be preserved")
@@ -347,25 +345,23 @@ func TestPrepareTranscriptCall_EmptyUserMessagePreservesMessages(t *testing.T) {
 func TestPrepareTranscriptCall_NonEmptyReplacesWithSingleUserMessage(t *testing.T) {
 	t.Parallel()
 	orig := &aipapi.Call{
-		ID: "c2",
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("reply")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}},
-		},
+		ID:    "c2",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "reply"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}}},
 	}
 	got := prepareTranscriptCall(orig, "Previous Context:\n\n**User:** first\n\n---\n\n**User:** second")
-	if len(got.Messages) != 1 {
-		t.Fatalf("expected single replacement message, got %d", len(got.Messages))
+	// 2601-06A: the replacement is a single user message item (the prompt
+	// mapper consumes the checked legacy view of it).
+	if len(got.Items) != 1 {
+		t.Fatalf("expected single replacement item, got %d", len(got.Items))
 	}
-	if got.Messages[0].Role != aipapi.RoleUser {
-		t.Fatalf("expected user role, got %q", got.Messages[0].Role)
+	if got.Items[0].Kind != aipapi.ItemKindMessage || got.Items[0].Role != aipapi.RoleUser {
+		t.Fatalf("expected user message item, got %+v", got.Items[0])
 	}
-	if len(got.Messages[0].Parts) != 1 || got.Messages[0].Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("expected single text part, got %+v", got.Messages[0].Parts)
+	if len(got.Items[0].Content) != 1 || got.Items[0].Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("expected single text content part, got %+v", got.Items[0].Content)
 	}
-	if !strings.Contains(got.Messages[0].Parts[0].Text, "second") {
-		t.Fatalf("expected transcript text in part, got %q", got.Messages[0].Parts[0].Text)
+	if !strings.Contains(got.Items[0].Content[0].Text, "second") {
+		t.Fatalf("expected transcript text in part, got %q", got.Items[0].Content[0].Text)
 	}
 	if got.ID != orig.ID {
 		t.Fatal("ID must be preserved on transcript replacement")
@@ -448,5 +444,29 @@ func newHistoryState(messages []aipapi.Message) historyState {
 	return historyState{
 		messageCount: len(messages),
 		prefixHash:   hashMessagesPrefix(messages, len(messages)),
+	}
+}
+
+// An item-authority original keeps its instructions on the transcript
+// copy, and the caller's call is never mutated.
+func TestPrepareTranscriptCall_ItemOriginal(t *testing.T) {
+	t.Parallel()
+	orig := &aipapi.Call{
+		ID:           "item-1",
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be brief")}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "reply"}}},
+		},
+	}
+	got := prepareTranscriptCall(orig, "transcript")
+	if len(got.Items) != 1 || got.Items[0].Content[0].Text != "transcript" {
+		t.Fatalf("transcript item = %+v", got.Items)
+	}
+	if len(got.Instructions) != 1 {
+		t.Fatalf("instructions drifted: %d", len(got.Instructions))
+	}
+	if len(orig.Items) != 2 || len(orig.Instructions) != 1 {
+		t.Fatal("caller call must not be modified")
 	}
 }

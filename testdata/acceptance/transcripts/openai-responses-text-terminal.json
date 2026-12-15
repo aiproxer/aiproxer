@@ -1,0 +1,17 @@
+{
+  "id": "openai-responses-text-terminal",
+  "doc": "https://developers.openai.com/api/reference/resources/responses/streaming-events \u2014 Responses SSE events include response.output_text.delta and the response.completed terminal carrying usage",
+  "frontend": "openai-responses",
+  "backend_kind": "custom-openai-legacy-compatible",
+  "backend_base_suffix": "/v1",
+  "client_path": "/v1/responses",
+  "client_body": {
+    "model": "__ROUTE__",
+    "stream": true,
+    "instructions": "Answer briefly.",
+    "input": "Say hello in a few words."
+  },
+  "upstream_status": 200,
+  "upstream_content_type": "text/event-stream",
+  "upstream_body": "data: {\"id\":\"chatcmpl-transcript\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"acc-native\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-transcript\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"acc-native\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello \"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-transcript\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"acc-native\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-transcript\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"acc-native\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}\n\ndata: [DONE]\n\n"
+}

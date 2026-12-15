@@ -268,12 +268,12 @@ func DefaultCatalog() Catalog {
 					{
 						ID:       "fact-append-query-restart-reconstruction",
 						Class:    Common,
-						Evidence: "internal/infra/metering/journalstore/phase3_contract_red_test.go",
+						Evidence: "internal/infra/metering/journalstore/journal_contracts_test.go",
 					},
 					{
 						ID:       "schema-v2-bounded-queries",
 						Class:    Common,
-						Evidence: "internal/infra/metering/journalstore/phase35_bounded_query_test.go",
+						Evidence: "internal/infra/metering/journalstore/bounded_query_test.go",
 					},
 					{
 						ID:        "postgres-direct-schema-verification",
@@ -296,12 +296,12 @@ func DefaultCatalog() Catalog {
 					{
 						ID:       "v2-observation-components-replay-rebuild",
 						Class:    Common,
-						Evidence: "internal/infra/metering/journalstore/phase4_observation_store_test.go",
+						Evidence: "internal/infra/metering/journalstore/observation_store_test.go",
 					},
 					{
 						ID:       "account-window-gauge-history-current-asof",
 						Class:    Common,
-						Evidence: "internal/infra/metering/journalstore/phase11_account_window_test.go",
+						Evidence: "internal/infra/metering/journalstore/account_window_test.go",
 					},
 				},
 			},
@@ -428,7 +428,7 @@ func DefaultCatalog() Catalog {
 					{
 						ID:       "claim-renew-complete-retry-quarantine",
 						Class:    Common,
-						Evidence: "internal/infra/terminalwork/workstore/phase43_contract_test.go",
+						Evidence: "internal/infra/terminalwork/workstore/contract_test.go",
 					},
 					{
 						ID:       "runtime-generation-and-instance-pinning",

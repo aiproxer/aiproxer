@@ -13,7 +13,7 @@ func automaticCacheTestCall(t *testing.T, ttl aipapi.AutomaticCacheTTL) aipapi.C
 		t.Fatal(err)
 	}
 	return aipapi.Call{
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:              []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{ext},
 	}
 }

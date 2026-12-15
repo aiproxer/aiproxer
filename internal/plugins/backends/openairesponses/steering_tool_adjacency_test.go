@@ -22,16 +22,16 @@ import (
 // invariant for every anchor a pkg/aipsdk/steering producer may store.
 func TestSteeringAnchoredToToolCallNeverSplitsCallFromResult(t *testing.T) {
 	t.Parallel()
-	toolCall := aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"c1","name":"w","arguments":"{}"}`)}
-	assistantMsg := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{toolCall}}
+	assistantMsg := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"c1","name":"w","arguments":"{}"}`)}}}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("go")}},
-			assistantMsg,
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", Content: []byte(`"ok"`)}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "go"}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "w", Arguments: string(assistantMsg.Parts[0].Content)}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c1", Output: `"ok"`, RawOutput: true}},
 		},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
+	aipapi.SetMessageEnvelopes(call.Items[1:2], assistantMsg, aipapi.MessageOriginMessages)
 	anchorID, err := conversationprojection.MessageIdentityOf(assistantMsg)
 	if err != nil {
 		t.Fatalf("anchor identity: %v", err)
@@ -58,14 +58,15 @@ func TestSteeringAnchoredToToolCallNeverSplitsCallFromResult(t *testing.T) {
 		t.Fatalf("project: %v", err)
 	}
 	// The tool result stays adjacent to its call (index 2) and steering lands after it.
-	if len(projected.Messages) != 4 {
-		t.Fatalf("projected messages=%d, want 4", len(projected.Messages))
+	// Projection emits item authority; the wire assertions below are the oracle.
+	if len(projected.Items) != 4 {
+		t.Fatalf("projected items=%d, want 4", len(projected.Items))
 	}
-	if projected.Messages[2].Role != aipapi.RoleTool {
-		t.Fatalf("tool result must immediately follow its call: %+v", projected.Messages)
+	if projected.Items[2].Kind != aipapi.ItemKindToolResult || projected.Items[2].ToolResult == nil || projected.Items[2].ToolResult.CallID != "c1" {
+		t.Fatalf("tool result must immediately follow its call: %+v", projected.Items)
 	}
-	if projected.Messages[3].Role != aipapi.RoleDeveloper {
-		t.Fatalf("steering must land after the tool result: %+v", projected.Messages)
+	if projected.Items[3].Kind != aipapi.ItemKindMessage || projected.Items[3].Role != aipapi.RoleDeveloper {
+		t.Fatalf("steering must land after the tool result: %+v", projected.Items)
 	}
 	// And the wire must reflect it: user, function_call, function_call_output, trapped.
 	params, err := backend.ParamsForCall(&projected, routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}})

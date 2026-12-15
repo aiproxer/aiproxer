@@ -34,7 +34,10 @@ func TestProcessor_DurableRecoveryAcrossProcessExit(t *testing.T) {
 				crashDuringCompletion(t, phase, clock)
 				return
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			// One budget covers child re-exec, DB reopen, and replay: on a
+			// loaded windows-latest runner that exceeds 20s before the
+			// fault point is reached.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			path := filepath.Join(t.TempDir(), "terminal.db")
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcessor_DurableRecoveryAcrossProcessExit$/^"+phase+"$", "-test.v")

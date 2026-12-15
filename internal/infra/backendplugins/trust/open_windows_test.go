@@ -85,7 +85,7 @@ func TestVerify_WindowsFinalComponentSymlinkRejected(t *testing.T) {
 func windowsTestManifest(exe, digest string) sdkmanifest.Manifest {
 	return sdkmanifest.Manifest{
 		Schema: sdkmanifest.SchemaV1, PluginID: "io.t", Version: "1", BuildID: "b",
-		Executable: exe, SHA256: digest, ProtocolMajor: 1,
+		Executable: exe, SHA256: digest, ProtocolMajor: backendplugin.ProtocolMajorV2,
 		Platforms: []sdkmanifest.Platform{{OS: "windows", Arch: runtime.GOARCH}},
 		Exports: []sdkmanifest.Export{{
 			Kind: "t", CredentialMode: backendplugin.CredentialModeNone,

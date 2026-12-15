@@ -132,7 +132,7 @@ func (b *retainedBody) appendChunk(ctx context.Context, data, chunk []byte, maxB
 			}
 		}
 		var err error
-		data, err = b.grow(ctx, data, need, preferred, history...)
+		data, err = b.grow(ctx, data, need, preferred, true, history...)
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func fillBodyChunk(r io.Reader, buf []byte) (int, error) {
 	return n, nil
 }
 
-func (b *retainedBody) grow(ctx context.Context, data []byte, need, preferred int, history ...*historyCapture) ([]byte, error) {
+func (b *retainedBody) grow(ctx context.Context, data []byte, need, preferred int, countReject bool, history ...*historyCapture) ([]byte, error) {
 	capacity, release, ok, err := b.limiter.TryRetainUpTo(ctx, int64(need), int64(preferred))
 	if len(history) == 1 && history[0] != nil && history[0].supported && err == nil {
 		h := history[0]
@@ -174,6 +174,9 @@ func (b *retainedBody) grow(ctx context.Context, data []byte, need, preferred in
 		}
 	}
 	if d := decodeqos.Decide(ok, err); d.Status != 0 {
+		if countReject && !ok && err == nil {
+			b.limiter.RecordSaturatedReject()
+		}
 		return nil, retainedAdmissionError{d}
 	}
 	old := b.release
@@ -192,6 +195,9 @@ func (b *retainedBody) reserve(ctx context.Context, size int64) (func(), error) 
 	}
 	release, ok, err := b.limiter.TryRetain(ctx, size)
 	if d := decodeqos.Decide(ok, err); d.Status != 0 {
+		if !ok && err == nil {
+			b.limiter.RecordSaturatedReject()
+		}
 		return nil, retainedAdmissionError{d}
 	}
 	return release, nil
@@ -355,10 +361,8 @@ func captureCanonical(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		c.history.onEvent(ctx, ev)
 		if ev.TopLevel && ev.Key == modelMember {
 			switch ev.Type {
-			case jsonshape.EventString:
+			case jsonshape.EventString, jsonshape.EventNumber, jsonshape.EventTrue, jsonshape.EventFalse, jsonshape.EventNull, jsonshape.EventObjectEnd, jsonshape.EventArrayEnd:
 				c.modelSpan = ev.Span
-			case jsonshape.EventNumber, jsonshape.EventTrue, jsonshape.EventFalse, jsonshape.EventNull, jsonshape.EventObjectEnd, jsonshape.EventArrayEnd:
-				c.modelSpan = jsonshape.Span{}
 			}
 		}
 		kind := fields.selectFragment(ev)
@@ -538,31 +542,46 @@ func (s *CanonicalSpillDecode) Close() error {
 // for route selection. The caller runs it before a compact rewrite can move the
 // members it was recorded against.
 func (c *canonicalCapture) requestModel(ctx context.Context) bodyModel {
-	if !c.modelScanned {
+	raw, known := c.scannedModelRaw(ctx)
+	if !known {
 		return bodyModel{}
 	}
-	if c.modelSpan.Length <= 0 {
-		// The completed scan saw no such top-level member.
+	if raw == nil {
 		return bodyModel{ok: true}
 	}
+	return modelFromRawValue(raw)
+}
+
+// scannedModelRaw materializes the raw value bytes of the top-level model
+// member the completed capture scan recorded against the original body. The
+// second result reports scan evidence, not presence: a nil slice with true
+// means the member is absent, while false means the scan supplied no usable
+// evidence and callers must fall back to reading the body. The bytes borrow
+// capture storage and stay valid for the synchronous decode that consumes
+// them, mirroring requestModel's lifetime.
+func (c *canonicalCapture) scannedModelRaw(ctx context.Context) ([]byte, bool) {
+	if !c.modelScanned || c.scanErr != nil {
+		return nil, false
+	}
+	if c.modelSpan.Length <= 0 {
+		return nil, true
+	}
 	if c.modelSpan.Offset < 0 || c.modelSpan.Offset+c.modelSpan.Length > c.size {
-		return bodyModel{}
+		return nil, false
 	}
 	tailOffset := c.size - int64(len(c.tail))
 	if c.modelSpan.Offset >= tailOffset {
 		start := c.modelSpan.Offset - tailOffset
-		return modelFromRawValue(c.tail[start : start+c.modelSpan.Length])
+		return c.tail[start : start+c.modelSpan.Length], true
 	}
 	if c.modelSpan.Length > retainedBodyChunk {
-		return bodyModel{}
+		return nil, false
 	}
 	buf := make([]byte, int(c.modelSpan.Length))
 	if _, err := io.ReadFull(c.section(ctx, c.modelSpan.Offset, c.modelSpan.Length), buf); err != nil {
-		// No scan evidence: route selection falls back to the historical
-		// whole-body read, which fails the same way when the capture is unreadable.
-		return bodyModel{}
+		return nil, false
 	}
-	return modelFromRawValue(buf)
+	return buf, true
 }
 
 func (c *canonicalCapture) append(ctx context.Context, session *spill.Session, retained *retainedBody, limit, hint int64, chunk []byte, shortTail, last bool) error {
@@ -599,7 +618,7 @@ func (c *canonicalCapture) append(ctx context.Context, session *spill.Session, r
 		// straight to the short-tail limit instead: the limit is only a soft
 		// preference (TryRetainUpTo mandates just this chunk), and the buffer
 		// is then reused for every subsequent spill block.
-		grown, err := retained.grow(ctx, c.tail, len(chunk), int(shortTailLimit), c.history)
+		grown, err := retained.grow(ctx, c.tail, len(chunk), int(shortTailLimit), true, c.history)
 		if err != nil {
 			return err
 		}
@@ -647,7 +666,9 @@ func (c *canonicalCapture) shrinkStaging(ctx context.Context, retained *retained
 	if len(c.tail) == cap(c.tail) {
 		return
 	}
-	small, err := retained.grow(ctx, c.tail, len(c.tail), len(c.tail))
+	// Optional shrink: a saturated grow here skips the shrink and keeps the
+	// larger staging charge; it is not a request reject, so it is uncounted.
+	small, err := retained.grow(ctx, c.tail, len(c.tail), len(c.tail), false)
 	if err == nil {
 		c.tail = small
 	}
