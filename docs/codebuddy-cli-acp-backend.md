@@ -69,12 +69,16 @@ The connector disables background tasks in the subprocess environment and
 does not enable ACP filesystem or terminal delegation, multitasking, or Agent
 Teams. It can reuse a live conversation only when AIProxer supplies an
 authoritative session identity. Cancellation and incomplete turns retire the
-affected runtime. Each instance keeps at most four conversation runtimes.
-A new conversation can evict the oldest idle runtime; if no slot frees within
-five seconds, the request fails rather than starting another process.
+affected runtime. Each instance keeps at most four conversation runtimes
+by default (`max_runtimes` raises or lowers the bound; zero selects the
+default bound and a negative value is rejected). A new conversation can
+evict the oldest idle runtime; if no slot frees within the claim wait
+(five seconds by default, `claim_wait_seconds`), the request fails rather
+than starting another process.
 Idle runtimes are retired automatically after `stale_kill_delay_seconds`, or
 `idle_timeout_seconds` if only that timer is set. By default, retirement occurs
-after five minutes of inactivity. Resuming CodeBuddy sessions after a proxy
+after five minutes of inactivity. Set `stale_kill_delay_seconds: 0` to
+disable stale retirement. Resuming CodeBuddy sessions after a proxy
 restart is not supported.
 
 ## Verification scope

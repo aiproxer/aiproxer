@@ -45,24 +45,28 @@ type AmbiguousAppendReconcilerConfig struct {
 
 // AmbiguousAppendReconciler owns candidate runtime pins after an ambiguous append
 // until durable state is definitive. Exactly one tracked worker processes a
-// WorkID-keyed queue; no per-item goroutines. Memory stays bounded by Capacity;
-// capacity waiters block in Take without an overflow queue or extra goroutines.
+// WorkID-keyed queue; no per-item goroutines. Memory stays bounded by
+// 2*Capacity items: live callers stop at Capacity, and only a
+// non-reserved caller whose context ends while the queue is full may
+// enter the soft second half.
 //
 // Ownership contract for Take:
-//   - Once Take receives an already-ambiguous append, queue-capacity
-//     backpressure is independent of request cancellation. A canceled or
-//     deadline-exceeded caller context never releases the candidate pin, never
-//     removes the WorkID, and never returns a cancellation error from the
-//     capacity wait. The blocked Take call remains the owner until capacity
-//     opens (ownership transfers to the process worker) or the same WorkID is
-//     already owned by the reconciler (safe duplicate/conflict resolution).
+//   - Once Take receives an already-ambiguous append, cancellation alone never
+//     releases the candidate pin and never drops the WorkID. A canceled or
+//     deadline-exceeded non-reserved caller transfers ownership into the
+//     queue's soft capacity (Take returns nil), or, when soft capacity is
+//     also full, remains the owner in the capacity wait until room opens.
+//     A caller already parked on capacity keeps ownership across Shutdown
+//     until the drain admits it. The pin is released without transfer only
+//     on validation errors, duplicate/conflict resolution against an
+//     existing owner, or ErrNotRunning when no live worker can accept
+//     ownership — each exactly once with an explicit error.
 //   - Before a successful Take return, the caller owns the candidate pin.
 //     Validation errors and ErrNotRunning release that pin exactly once.
-//     Production starts the reconciler before HTTP admission and shuts it down
-//     only after handlers/generations drain, so Take must not observe
-//     not-running while capacity-blocked; that release path is only for the
-//     impossible misconfiguration of calling Take when the reconciler is not
-//     accepting.
+//     Non-Try IntentService accepts append first and reach Take only on an
+//     ambiguous outcome; Try accepts reserve capacity before appending and
+//     never wait here. A live-context wait keeps backpressure; a canceled
+//     wait transfers into soft capacity instead of parking forever.
 //   - After a successful Take return, the reconciler owns the candidate pin
 //     until adoption, conflict, terminal classification, or definitive insert.
 //     Worker store operations use a private process context, not the request.
@@ -82,6 +86,7 @@ type AmbiguousAppendReconciler struct {
 
 	items     map[string]*ambiguousItem
 	reserved  int
+	waiting   int // Take callers parked on space; keeps a draining worker alive
 	accepting bool
 	started   bool
 	stopping  bool // graceful drain requested; empty => stop worker
@@ -224,17 +229,30 @@ func (s *appendSlot) releaseLocked() {
 	r.signalWakeLocked()
 }
 
+// idleLocked reports no queued items, reservations, or parked Take
+// waiters. Counting waiters keeps a draining worker alive until every
+// caller parked on capacity has transferred ownership or exited, so
+// Shutdown cannot stop the worker out from under a parked caller.
 func (r *AmbiguousAppendReconciler) idleLocked() bool {
-	return len(r.items) == 0 && r.reserved == 0
+	return len(r.items) == 0 && r.reserved == 0 && r.waiting == 0
 }
 
 // Take transfers candidate ownership into the reconciler queue.
 //
-// Same-WorkID duplicate detection runs before capacity wait and releases the
-// loser only when an existing reconciler item already owns that WorkID.
-// Conflict likewise releases the loser. Queue-full waits ignore request
-// cancellation. A caller with a pre-append reservation can hand off during
-// shutdown and never waits for queue capacity.
+// Same-WorkID duplicate detection runs before the capacity wait and
+// releases the loser only when an existing reconciler item already owns
+// that WorkID. Conflict likewise releases the loser. A caller with a
+// pre-append reservation can hand off during shutdown and never waits for
+// queue capacity.
+//
+// A non-reserved caller that finds the queue full waits for capacity. If
+// its context ends first, ownership transfers into soft capacity (up to
+// 2*Capacity items total) instead of parking the caller goroutine, and
+// Take returns nil. If soft capacity is also full, the caller keeps
+// ownership and keeps waiting; dropping the pin would lose a possibly
+// committed append. Callers parked on capacity keep ownership across
+// Shutdown: the worker does not stop until every parked caller has
+// transferred ownership or exited.
 //
 // On ErrNotRunning / validation errors the still-caller-owned pin is released
 // exactly once. After success the reconciler owns the pin until a definitive
@@ -265,20 +283,54 @@ func (r *AmbiguousAppendReconciler) Take(ctx context.Context, amb AmbiguousAppen
 	}
 	now := r.now()
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	overCapacity := false
+	defer func() {
+		r.mu.Unlock()
+		if overCapacity {
+			slog.Warn("terminalwork: ambiguous append handoff moved to soft capacity", "work_id", workID)
+		}
+	}()
 	reserved := slot != nil && slot.reconciler == r && !slot.released
+	// Callers admitted while accepting (or holding a reservation) keep
+	// their ownership claim across a Shutdown broadcast; fresh callers
+	// arriving after Shutdown begins do not (see canAccept in the loop).
+	admitted := reserved || r.accepting
+	canceled := func() bool { return ctx != nil && ctx.Err() != nil }
+	makeItem := func() *ambiguousItem {
+		item := &ambiguousItem{
+			workID:    workID,
+			record:    amb.Record,
+			pin:       amb.Pin,
+			persisted: amb.persisted,
+			nextAt:    now,
+		}
+		if amb.executableResolved != nil {
+			item.executableResolved = []func(){amb.executableResolved}
+		}
+		return item
+	}
+	// stopAfterFunc is registered lazily, only when this call is about to
+	// park on the capacity condition with a live context. Registering it
+	// unconditionally spawns a goroutine for every already-canceled
+	// context: AfterFunc runs the callback immediately, and stop cannot
+	// join an already-started callback.
+	var stopAfterFunc func() bool
+	defer func() {
+		if stopAfterFunc != nil {
+			stopAfterFunc()
+		}
+	}()
+	parked := false
+	defer func() {
+		if parked {
+			r.waiting--
+			if r.stopping && r.idleLocked() {
+				r.signalWakeLocked()
+			}
+		}
+	}()
 
 	for {
-		if !reserved && !r.accepting {
-			// Not started / not accepting: production ordering makes this
-			// unreachable for capacity-blocked ambiguous handoffs. Release
-			// here is the documented misconfiguration contract so the caller
-			// does not leak a pin when Take never transfers ownership.
-			if amb.Pin != nil {
-				amb.Pin.Release()
-			}
-			return ErrNotRunning
-		}
 		if existing, ok := r.items[workID]; ok {
 			same := terminalwork.SameIntentReplay(existing.record, amb.Record)
 			if amb.Pin != nil {
@@ -292,26 +344,50 @@ func (r *AmbiguousAppendReconciler) Take(ctx context.Context, amb AmbiguousAppen
 			}
 			return ErrIntentReplayConflict
 		}
-		if reserved || len(r.items)+r.reserved < r.capacity {
-			item := &ambiguousItem{
-				workID:    workID,
-				record:    amb.Record,
-				pin:       amb.Pin,
-				persisted: amb.persisted,
-				nextAt:    now,
+		inUse := len(r.items) + r.reserved
+		// Soft capacity: a canceled non-reserved caller may take the
+		// queue up to 2*r.capacity instead of parking forever.
+		// inUse-r.capacity stays in range for inUse >= r.capacity.
+		softRoom := canceled() && inUse >= r.capacity && inUse-r.capacity < r.capacity
+		// A fresh caller arriving during graceful drain joins the drain
+		// set only when canceled and work remains. The !idleLocked term
+		// excludes the window where the worker has decided to exit but
+		// not yet cleared started, so a handoff can never land in a dead
+		// worker. Parking sets admitted, committing this caller to the
+		// drain set.
+		canAccept := admitted || (canceled() && r.started && r.stopping && !r.idleLocked())
+		switch {
+		case !canAccept:
+			if amb.Pin != nil {
+				amb.Pin.Release()
 			}
-			if amb.executableResolved != nil {
-				item.executableResolved = []func(){amb.executableResolved}
-			}
-			r.items[workID] = item
+			return ErrNotRunning
+		case reserved || inUse < r.capacity || softRoom:
+			overCapacity = !reserved && inUse >= r.capacity
+			r.items[workID] = makeItem()
 			if reserved {
 				slot.releaseLocked()
 			}
 			r.signalWakeLocked()
 			return nil
 		}
-		// Capacity full: keep the candidate pin on this blocked call until
-		// removeLocked/Shutdown broadcasts space. No overflow queue.
+		// Queue and soft capacity are full, or the caller context is
+		// still live: this call remains the pin owner until a removal,
+		// slot release, or Shutdown broadcasts space. The lazy
+		// AfterFunc below also wakes the wait when ctx ends so the loop
+		// can transfer into soft capacity.
+		if !parked {
+			parked = true
+			admitted = true
+			r.waiting++
+		}
+		if stopAfterFunc == nil && ctx != nil && ctx.Done() != nil && !canceled() {
+			stopAfterFunc = context.AfterFunc(ctx, func() {
+				r.mu.Lock()
+				r.space.Broadcast()
+				r.mu.Unlock()
+			})
+		}
 		r.space.Wait()
 	}
 }

@@ -337,6 +337,23 @@ func TestControlPlaneRedactionDefaultValidated(t *testing.T) {
 	}
 }
 
+func TestControlPlaneMaxRetainedEventsValidated(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{ControlPlane: config.ControlPlaneConfig{Enabled: true, MaxRetainedEvents: -1}}
+	err := config.Validate(&cfg)
+	if err == nil || !strings.Contains(err.Error(), "control_plane.max_retained_events") {
+		t.Fatalf("expected max_retained_events error, got %v", err)
+	}
+	cfg.ControlPlane.MaxRetainedEvents = 0
+	if err := config.Validate(&cfg); err != nil {
+		t.Fatalf("zero max_retained_events must select the default: %v", err)
+	}
+	cfg.ControlPlane.MaxRetainedEvents = 16
+	if err := config.Validate(&cfg); err != nil {
+		t.Fatalf("positive max_retained_events must validate: %v", err)
+	}
+}
+
 func TestControlPlaneQueryRequiresControlPlaneEnabled(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{ControlPlane: config.ControlPlaneConfig{

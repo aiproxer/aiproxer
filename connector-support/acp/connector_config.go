@@ -31,7 +31,23 @@ type ConnectorConfig struct {
 	// IdleTimeout is the subprocess idle reaping timeout.
 	IdleTimeout time.Duration
 	// StaleKillDelay is the stale kill timer delay after a prompt turn.
+	// A non-positive value means unset: [BoundedPoolConfig] derives the
+	// delay from IdleTimeout or its default.
 	StaleKillDelay time.Duration
+	// StaleKillDisabled turns stale kills off entirely, regardless of
+	// StaleKillDelay. It is the explicit-disable state a zero
+	// StaleKillDelay cannot express at this layer, because zero means
+	// unset. Service YAML parsing sets it for an explicitly non-positive
+	// stale_kill_delay_seconds (see [PoolSettings]).
+	StaleKillDisabled bool
+	// MaxRuntimes bounds the live agent processes of one subprocess pool.
+	// Non-positive selects the [BoundedPoolConfig] default bound; there is
+	// deliberately no unbounded setting at this layer.
+	MaxRuntimes int
+	// ClaimWait bounds how long a turn waits for a pool slot to free before
+	// the claim is refused. Non-positive selects the [BoundedPoolConfig]
+	// default wait.
+	ClaimWait time.Duration
 }
 
 // ResolveVendorModel strips the vendor prefix from effective and applies the

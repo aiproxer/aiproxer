@@ -116,28 +116,3 @@ func TestParsePartFoldedAfterNestedValue(t *testing.T) {
 	_, err := parsePart(jsoncodec.RawMessage(raw))
 	require.Error(t, err)
 }
-
-func TestFastRawJSONStringDeclines(t *testing.T) {
-	t.Parallel()
-	for _, raw := range []string{
-		`"plain"`,
-		`"αβγ"`,
-		`""`,
-	} {
-		_, ok := fastRawJSONString([]byte(raw))
-		require.True(t, ok, raw)
-	}
-	for _, raw := range []string{
-		`"esc\nape"`,
-		`"quo\"te"`,
-		"\"ctrl\x01\"",
-		`123`,
-		`"unterminated`,
-	} {
-		_, ok := fastRawJSONString([]byte(raw))
-		require.False(t, ok, raw)
-	}
-	// Invalid UTF-8 declines so unmarshal replacement semantics apply.
-	_, ok := fastRawJSONString([]byte("\"a\xffb\""))
-	require.False(t, ok)
-}

@@ -100,7 +100,19 @@ jobs:
           set -e
           if [[ "$result" != 0 ]]; then
             echo 'Enterprise verification failed. Reproduce in a private workspace; raw diagnostics are ephemeral.' >> "$GITHUB_STEP_SUMMARY"
-            echo '::error::Enterprise verification failed; no private diagnostics are published.'
+            # Publish only strictly shaped result lines (full-line anchored:
+            # test name + duration, package + optional build-failed marker,
+            # make Error lines) so lane failures are diagnosable from the
+            # public log. Assertion payloads (indented output), source
+            # snippets, and free-form tails never match; passing-package
+            # lines are omitted so the cap cannot starve failure lines.
+            {
+              echo "Lane $VERIFY_LANE package/test results (exit $result):"
+              echo '```text'
+              grep -aE '^([[:space:]]*--- FAIL: [^[:space:]]+ \([0-9.]+s\)|FAIL[[:space:]]+[^[:space:]]+([[:space:]]+([0-9.]+s|\[(build|setup) failed\]))?|make(\[[0-9]+\])?: \*\*\* \[[^[:space:]]+:[0-9]+: [^[:space:]]+\] Error [0-9]+)$' "$scratch/private.log" | head -120 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo '::error::Enterprise verification failed; only package/test result lines are published above.'
             exit 1
           fi
           echo 'Enterprise verification passed on pinned trusted main. No private diagnostics or caches were published.' >> "$GITHUB_STEP_SUMMARY"

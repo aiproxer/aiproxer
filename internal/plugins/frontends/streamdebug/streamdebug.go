@@ -146,6 +146,16 @@ func (s *stream) traceAttrID() string {
 	return s.traceID
 }
 
+// EventReady forwards the readiness peek without logging: the debug
+// counters describe delivered events, and a peek delivers nothing.
+func (s *stream) EventReady(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	peeker, ok := s.inner.(interface{ EventReady(context.Context) bool })
+	return ok && peeker.EventReady(ctx)
+}
+
 func (s *stream) Recv(ctx context.Context) (aipapi.Event, error) {
 	ev, err := s.inner.Recv(ctx)
 	if err != nil {
