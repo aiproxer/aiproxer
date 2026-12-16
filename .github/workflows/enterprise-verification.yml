@@ -94,6 +94,7 @@ jobs:
               GOMODCACHE="$native_scratch/modules/pkg/mod" \
               TMPDIR="$native_scratch/tmp" TEMP="$native_scratch/tmp" TMP="$native_scratch/tmp" \
               AIP_SCHEDULED_SCRATCH="$native_scratch" AIP_PHASE_LOG="$native_scratch/phases.log" \
+              GOMAXPROCS=2 GOFLAGS=-p=2 \
               bash "$source/scripts/scheduled-verification.sh" "$VERIFY_LANE"
           ) >"$scratch/private.log" 2>&1
           result=$?
