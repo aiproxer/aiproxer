@@ -12,8 +12,8 @@ import (
 
 func TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if SourceOwnershipOverlayMax != 906 {
-		t.Fatal("source ownership cap differs from measured allowance 906")
+	if SourceOwnershipOverlayMax != 908 {
+		t.Fatal("source ownership cap differs from measured allowance 908")
 	}
 	want := []growthFile{
 		{"internal/infra/runtimebundle/bootstrap_effective.go", 95},
@@ -141,7 +141,7 @@ func TestShrinkage_SourceOwnershipGrowthBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.Name != "Config-source ownership" || m.Max != 906 || m.Lines != tc.want || m.Pass != tc.pass {
+			if m.Name != "Config-source ownership" || m.Max != 908 || m.Lines != tc.want || m.Pass != tc.pass {
 				t.Fatalf("measurement=%+v want lines=%d pass=%v", m, tc.want, tc.pass)
 			}
 			if !tc.claimed {

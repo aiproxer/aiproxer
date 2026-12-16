@@ -808,6 +808,11 @@ func (s *Session) detach(turn *Turn) {
 
 func (t *Turn) readLoop() {
 	defer close(t.items)
+	defer func() {
+		if recover() != nil {
+			t.fail(newSidecarError("protocol_error"))
+		}
+	}()
 	var sequence uint64
 	for {
 		line, err := t.sess.proc.Recv(context.Background())

@@ -171,7 +171,15 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 		}
 	}
 	if opts.GenerationContext != nil && fallbackStore != nil {
-		_ = context.AfterFunc(opts.GenerationContext, func() { _ = fallbackStore.Close() })
+		_ = context.AfterFunc(opts.GenerationContext, func() {
+			if err := safety.Call(safety.BoundaryWorker, "openresponses_continuation_store_close", func() error {
+				return fallbackStore.Close()
+			}); err != nil {
+				if pe, ok := err.(*safety.PanicError); ok {
+					safety.LogPanic(context.Background(), diag.LoggerOrDefault(opts.Log), "continuation fallback store close panicked", pe)
+				}
+			}
+		})
 	}
 	activeClose := ownedWiring.Close
 	if opts.ContinuationWiring != nil {

@@ -1,8 +1,8 @@
 # Ingress token counting: unknown, not zero and not a refusal
 
 Token accounting measures the client-visible request size at the frontend ingress
-(`accounting.enabled: true`). The count is used by the usage-authority request
-stage and by the attempt-stage quota rules. It is **not** used by money: retail
+(`accounting.enabled: true`). The count is used by the tiered-limits admission
+checks. It is **not** used by money: retail
 rating, quotes, holds and settlement read provider evidence or the conservative
 held maximum instead.
 

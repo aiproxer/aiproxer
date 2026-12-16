@@ -134,8 +134,11 @@ func fpKey(fp domain.TokenFingerprint) string {
 	return string(fp[:])
 }
 
-func (s *Store) evictLeastRecentlyUsedLocked() {
+func (s *Store) evictLeastRecentlyUsedLocked() bool {
 	oldest := s.oldestIdleSessionLocked()
+	if oldest == nil {
+		return false
+	}
 	oldestID := oldest.rec.SessionID
 	s.idleSessions.remove(oldest)
 	s.retainedEvidenceBytes -= oldest.evidenceBytes
@@ -149,6 +152,7 @@ func (s *Store) evictLeastRecentlyUsedLocked() {
 			delete(s.byALeg, oldest.rec.ALegID)
 		}
 	}
+	return true
 }
 
 func (s *Store) itemCapReachedLocked(row *sessionRow) bool {
@@ -235,7 +239,9 @@ func (s *Store) CreateWithApproval(ctx context.Context, rec domain.CreateRecord,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.byID) == s.maxSessions {
-		s.evictLeastRecentlyUsedLocked()
+		if !s.evictLeastRecentlyUsedLocked() {
+			return domain.Record{}, nil, domain.ErrStorageUnavailable
+		}
 		evicted = true
 	}
 	s.byID[rec.SessionID] = row
@@ -400,7 +406,11 @@ func (s *Store) LoadByResumeFingerprint(ctx context.Context, fp domain.TokenFing
 	if !ok {
 		return domain.Record{}, domain.ErrSessionNotFound
 	}
-	return copyRecord(s.byID[id].rec), nil
+	row, ok := s.byID[id]
+	if !ok {
+		return domain.Record{}, domain.ErrSessionNotFound
+	}
+	return copyRecord(row.rec), nil
 }
 
 func (s *Store) LoadByALegID(ctx context.Context, aLegID string) (domain.Record, error) {
@@ -411,7 +421,11 @@ func (s *Store) LoadByALegID(ctx context.Context, aLegID string) (domain.Record,
 	if !ok {
 		return domain.Record{}, domain.ErrSessionNotFound
 	}
-	return copyRecord(s.byID[id].rec), nil
+	row, ok := s.byID[id]
+	if !ok {
+		return domain.Record{}, domain.ErrSessionNotFound
+	}
+	return copyRecord(row.rec), nil
 }
 
 func (s *Store) TouchActivity(ctx context.Context, id domain.SessionID, at time.Time, source domain.ActivitySource) error {

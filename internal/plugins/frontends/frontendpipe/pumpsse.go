@@ -128,7 +128,11 @@ type onceCloseStream struct {
 }
 
 func (s *onceCloseStream) Close() error {
-	s.once.Do(func() { s.err = s.EventStream.Close() })
+	s.once.Do(func() {
+		s.err = safety.Call(safety.BoundaryWorker, "frontendpipe_close_stream", func() error {
+			return s.EventStream.Close()
+		})
+	})
 	return s.err
 }
 

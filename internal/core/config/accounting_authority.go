@@ -239,10 +239,10 @@ func AuthorityQueryEffectivelyExposed(cfg *Config) bool {
 		strings.TrimSpace(cfg.Accounting.Authority.Query.PathPrefix) != ""
 }
 
-// The config-to-domain conversion and the rule-semantic validation now live in
-// the Enterprise tree (enterprise/internal/infra/usageauthority/configsource).
-// The open-source tree keeps the YAML surface, the provider quota window
-// policy, the timeout helpers, the query surface, and the configuration shape
+// The config-to-domain conversion and the rule-semantic validation lived in
+// the legacy Enterprise usageauthority tree and were retired with it. The
+// open-source tree keeps the YAML surface, the provider quota window policy,
+// the timeout helpers, the query surface, and the configuration shape
 // validation only.
 
 func validateAccountingAuthority(cfg *Config) error {

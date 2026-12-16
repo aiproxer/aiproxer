@@ -116,6 +116,17 @@ func newStdioTransportWithOptions(proc Process, log *slog.Logger, options Transp
 // for server requests with no active prompt). Exits cleanly on Close (stdin close
 // causes the agent to exit, which causes stdout EOF).
 func (t *stdioTransport) readLoop() {
+	defer func() {
+		if recover() != nil {
+			func() {
+				defer func() { _ = recover() }()
+				if t.log != nil {
+					t.log.Error("acp stdio: read loop recovered panic")
+				}
+			}()
+		}
+	}()
+	defer t.cleanupReadLoop()
 	scanner := bufio.NewScanner(t.proc.Stdout())
 	scanner.Buffer(make([]byte, 0, 64*1024), maxStdioLineBytes)
 	for scanner.Scan() {
@@ -132,7 +143,6 @@ func (t *stdioTransport) readLoop() {
 	if err := scanner.Err(); err != nil && t.log != nil {
 		t.log.Debug("acp stdio: scanner ended", "error", err)
 	}
-	t.cleanupReadLoop()
 }
 
 // routeLine classifies one JSON-RPC line and dispatches it.
@@ -253,6 +263,7 @@ func (t *stdioTransport) routeLine(line []byte) error {
 // alternative would drain stderr to EOF before Wait, but that would block Close
 // if the agent doesn't exit promptly.
 func (t *stdioTransport) drainStderr() {
+	defer func() { _ = recover() }()
 	scanner := bufio.NewScanner(t.proc.Stderr())
 	scanner.Buffer(make([]byte, 0, 4*1024), 64*1024)
 	for scanner.Scan() {

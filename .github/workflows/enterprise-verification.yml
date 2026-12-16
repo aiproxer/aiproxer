@@ -106,12 +106,15 @@ jobs:
             # public log. Assertion payloads (indented output), source
             # snippets, and free-form tails never match; passing-package
             # lines are omitted so the cap cannot starve failure lines.
+            # Tee the same block to stdout as well as the summary: summaries
+            # are web-UI only, while job logs are API-readable, and the
+            # content is identical either way.
             {
               echo "Lane $VERIFY_LANE package/test results (exit $result):"
               echo '```text'
               grep -aE '^([[:space:]]*--- FAIL: [^[:space:]]+ \([0-9.]+s\)|FAIL[[:space:]]+[^[:space:]]+([[:space:]]+([0-9.]+s|\[(build|setup) failed\]))?|make(\[[0-9]+\])?: \*\*\* \[[^[:space:]]+:[0-9]+: [^[:space:]]+\] Error [0-9]+)$' "$scratch/private.log" | head -120 || true
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY" || true
             echo '::error::Enterprise verification failed; only package/test result lines are published above.'
             exit 1
           fi

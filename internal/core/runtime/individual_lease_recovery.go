@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 )
 
@@ -142,7 +143,21 @@ func (r *IndividualLeaseRecovery) recoverLease(job individualLeaseCleanup) {
 	// A stalled call owns its slot and generation reference until it returns.
 	defer r.calls.Done()
 	defer func() { <-r.inFlight }()
+	resolvedAttempted := false
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			pe := safety.Capture(safety.BoundaryWorker, "individual_lease_recovery", recovered)
+			safety.LogPanic(r.ctx, r.log, "individual lease recovery panicked; shedding lease to TTL expiry", pe, slog.String("lease", job.release.LeaseID))
+			if !resolvedAttempted && job.resolved != nil {
+				_ = safety.Call(safety.BoundaryWorker, "individual_lease_recovery_resolve", func() error {
+					job.resolved()
+					return nil
+				})
+			}
+		}
+	}()
 	if r.ctx.Err() == nil && job.coord.RecoverIndividualLease(r.ctx, job.release) && r.ctx.Err() == nil {
+		resolvedAttempted = true
 		job.resolved()
 		return
 	}
@@ -154,6 +169,7 @@ func (r *IndividualLeaseRecovery) recoverLease(job individualLeaseCleanup) {
 		if r.log != nil {
 			r.log.Warn("individual concurrency lease release recovery shed", "lease", job.release.LeaseID)
 		}
+		resolvedAttempted = true
 		job.resolved()
 		return
 	}

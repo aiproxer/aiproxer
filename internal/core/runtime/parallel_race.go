@@ -1117,7 +1117,8 @@ func (r *parallelEvidenceReaders) track(billed bool) func() {
 	}
 	done := make(chan struct{})
 	r.done = append(r.done, done)
-	return func() { close(done) }
+	var once sync.Once
+	return func() { once.Do(func() { close(done) }) }
 }
 
 // joinAbandoned gives the existing arm readers one shared bounded window before

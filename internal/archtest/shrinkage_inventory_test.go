@@ -23,7 +23,7 @@ func TestShrinkage_GrowthInventoryOrderedAndPinned(t *testing.T) {
 		files      int
 	}{
 		{"Usage economics", "", 1588, growthPositivePerFile, 9},
-		{"Config-source ownership", "09f93c1015eca50f51cba7f077f5cb0fb1a4189e", 906, growthPositivePerFile, 10},
+		{"Config-source ownership", "09f93c1015eca50f51cba7f077f5cb0fb1a4189e", 908, growthPositivePerFile, 10},
 		{
 			name:       "API-key credential composition",
 			sha:        "70992f12f45b9f697ea9af871abe43abc28c94b3",

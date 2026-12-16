@@ -175,6 +175,82 @@ func TestRetainedGroup_PinnedReaderDefersSlabRelease(t *testing.T) {
 	}
 }
 
+func TestRetainedGroup_BorrowedSpanPinsSlabsAcrossClose(t *testing.T) {
+	ledger := NewLedger()
+	payload := bytes.Repeat([]byte("pinned-span"), SlabSize/5)
+	g, err := NewRetainedGroup(ledger, int64(len(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.WriteAt(payload, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		first := true
+		done <- g.WithSpan(0, int64(len(payload)), func([]byte) error {
+			if first {
+				first = false
+				close(entered)
+				<-unblock
+			}
+			return nil
+		})
+	}()
+	<-entered
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if used, _, _ := ledger.Stats(); used == 0 {
+		t.Fatal("close released slabs while a borrowed span was pinned")
+	}
+	close(unblock)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if used, _, _ := ledger.Stats(); used != 0 {
+		t.Fatalf("last pinned span left used=%d", used)
+	}
+}
+
+func TestRetainedGroup_WritableSpanPinsSlabsAcrossClose(t *testing.T) {
+	ledger := NewLedger()
+	g, err := NewRetainedGroup(ledger, SlabSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- g.WithWritableSpan(0, SlabSize, func(span []byte) error {
+			close(entered)
+			<-unblock
+			span[0] = 'x'
+			return nil
+		})
+	}()
+	<-entered
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if used, _, _ := ledger.Stats(); used == 0 {
+		t.Fatal("close released slabs while a writable span was pinned")
+	}
+	close(unblock)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if used, _, _ := ledger.Stats(); used != 0 {
+		t.Fatalf("last writable span left used=%d", used)
+	}
+}
+
 func TestRetainedGroup_UnsealedDiscardAndRangeValidation(t *testing.T) {
 	ledger := NewLedger()
 	g, err := NewRetainedGroup(ledger, 100)

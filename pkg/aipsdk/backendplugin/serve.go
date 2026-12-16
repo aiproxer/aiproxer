@@ -36,7 +36,11 @@ const (
 // The per-instance validator enforces the Execute limit.
 func TransportServerOptions(maxFrameBytes uint64) []grpc.ServerOption {
 	receiveLimit := max(DefaultMaxMessageBytes, min(maxFrameBytes, math.MaxInt32))
-	return []grpc.ServerOption{grpc.MaxRecvMsgSize(int(receiveLimit))}
+	return []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(int(receiveLimit)),
+		grpc.ChainUnaryInterceptor(unaryPanicRecoveryInterceptor),
+		grpc.ChainStreamInterceptor(streamPanicRecoveryInterceptor),
+	}
 }
 
 // ServeOptions configures [Serve].

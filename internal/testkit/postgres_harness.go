@@ -44,11 +44,6 @@ const (
 
 // DualPlanePostgresSearchPathGuardDirs lists strict dual-plane store packages
 // whose runtime and test SQL must not depend on session search_path state.
-//
-// The usage-authority store moved to the Enterprise tree with task 6.1; its
-// guard now lives with the store in
-// enterprise/internal/infra/usageauthority/authoritystore and calls the shared
-// AssertNoSearchPathInSources helper below.
 func DualPlanePostgresSearchPathGuardDirs() []string {
 	return []string{
 		"internal/infra/concurrencyauthority/leasestore",
@@ -59,8 +54,8 @@ func DualPlanePostgresSearchPathGuardDirs() []string {
 
 // AssertNoSearchPathInSources fails the test when any Go source file under
 // absDir references the session search_path setting. It is the single shared
-// predicate for the open-source dual-plane store guards and for the
-// Enterprise-owned usage-authority store guard, so the rule is stated once.
+// predicate for the open-source dual-plane store guards, so the rule is
+// stated once.
 func AssertNoSearchPathInSources(t *testing.T, absDir string) {
 	t.Helper()
 	if err := noSearchPathInSources(absDir); err != nil {

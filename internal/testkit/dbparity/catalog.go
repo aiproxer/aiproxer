@@ -68,7 +68,7 @@ type Inventory = Catalog
 //
 // The usage-authority family moved to the Enterprise tree with task 6.1 Slice
 // A and the billing family with task 6.3; the Enterprise catalog composes this
-// catalog with the Enterprise usage-authority and billing components.
+// catalog with the Enterprise billing components.
 func DefaultCatalog() Catalog {
 	return Catalog{
 		Components: []Component{

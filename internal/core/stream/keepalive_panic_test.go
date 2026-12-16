@@ -139,3 +139,28 @@ func TestKeepalive_innerRecvPanic_closeDoesNotLeakReader(t *testing.T) {
 	}
 	t.Fatalf("goroutine leak suspected after keepalive reader panic + Close: baseline=%d now=%d", baseline, runtime.NumGoroutine())
 }
+
+type panicCloseStream struct{}
+
+func (panicCloseStream) Recv(ctx context.Context) (aipapi.Event, error) {
+	<-ctx.Done()
+	return aipapi.Event{}, ctx.Err()
+}
+
+func (panicCloseStream) Close() error { panic("panic_close_stream_secret_payload") }
+
+func TestKeepalive_innerClosePanic_isContainedAndJoinCompletes(t *testing.T) {
+	t.Parallel()
+	ka := mustNewKeepalive(t, panicCloseStream{}, stream.KeepaliveConfig{Interval: time.Hour})
+	err := ka.Close()
+	if err == nil {
+		t.Fatal("panicking inner Close reported success")
+	}
+	var pe *safety.PanicError
+	if !errors.As(err, &pe) {
+		t.Fatalf("Close error = %T %v, want *safety.PanicError", err, err)
+	}
+	if strings.Contains(err.Error(), "panic_close_stream_secret_payload") {
+		t.Fatalf("Close error leaked panic payload: %v", err)
+	}
+}

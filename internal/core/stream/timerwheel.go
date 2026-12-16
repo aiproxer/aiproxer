@@ -95,7 +95,14 @@ func (w *TimerWheel) Close() error {
 }
 
 func (w *TimerWheel) loop() {
-	defer close(w.jobs)
+	defer func() {
+		if r := recover(); r != nil {
+			_ = safety.Capture(safety.BoundaryWorker, "stream_timerwheel_loop", r)
+		}
+		if w.jobs != nil {
+			close(w.jobs)
+		}
+	}()
 	ticker := time.NewTicker(w.tickDur)
 	defer ticker.Stop()
 	for {

@@ -108,6 +108,7 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 		return nil, fmt.Errorf("runtimebundle: nil compile context")
 	}
 	ledger := NewResourceLedger()
+	defer rollbackCandidateOnPanic(parent, ledger)
 	registerCompactionPublication(ledger, in)
 	bctx := buildContext{
 		Cfg:               cfg,

@@ -402,7 +402,7 @@ func (k *Keepalive) Close() error {
 		if k.wheelSlot != nil {
 			k.wheelSlot.Release()
 		}
-		k.shutdownErr = k.inner.Close()
+		k.shutdownErr = safety.Call(safety.BoundaryWorker, "stream_keepalive_close", func() error { return k.inner.Close() })
 		k.readerWG.Wait()
 	})
 	return k.shutdownErr

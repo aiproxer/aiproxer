@@ -125,7 +125,9 @@ func NewAmbiguousAppendReconciler(store AmbiguousAppendStore, cfg AmbiguousAppen
 		opLimit = defaultAmbiguousOpLimit
 	}
 	retryMin := max(cfg.RetryMin, 0)
-	if cfg.RetryMin == 0 && cfg.RetryMax == 0 && cfg.Clock == nil && cfg.After == nil {
+	if retryMin == 0 {
+		// A zero minimum delay makes delay(attempt) zero forever, so a store
+		// outage turns the single reconciler worker into a hot loop.
 		retryMin = defaultAmbiguousRetryMin
 	}
 	retryMax := cfg.RetryMax
