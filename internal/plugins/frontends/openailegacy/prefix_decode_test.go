@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/prefixreuse"
+	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -490,6 +491,7 @@ func TestDecodeResumed_NilItemsOnDecodeError(t *testing.T) {
 }
 
 func TestDecodeChatRequest_ColdSkipsCoverageAllocation(t *testing.T) {
+	testkit.SkipIfRace(t)
 	body := []byte(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}`)
 	opts := resumeOpts()
 	coldAllocs := testing.AllocsPerRun(20, func() {

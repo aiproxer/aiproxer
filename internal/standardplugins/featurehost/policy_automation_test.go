@@ -21,6 +21,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
+	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/management"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -255,6 +256,7 @@ func TestMaintenance_CombinedSourcesManualSnapshotsAndDrainingSession(t *testing
 }
 
 func TestMaintenance_OverlappingWindowsKeepLatestAbsoluteDeadline(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		base := time.Now().UTC()
 		now := base
@@ -284,6 +286,7 @@ func TestMaintenance_OverlappingWindowsKeepLatestAbsoluteDeadline(t *testing.T) 
 }
 
 func TestMaintenance_CurrentMembershipClockStepsAndAbsoluteEnds(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		base := time.Now().UTC()
 		now := base

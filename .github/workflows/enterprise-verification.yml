@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           umask 077
           scratch=$(mktemp -d "$RUNNER_TEMP/enterprise-check.XXXXXX")
-          trap 'rm -rf -- "$scratch" >/dev/null 2>&1' EXIT
+          trap 'rm -rf -- "$scratch" >/dev/null 2>&1 || true' EXIT
           set +e
           (
             set -euo pipefail
