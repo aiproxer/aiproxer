@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
@@ -259,6 +260,7 @@ func TestCallFromInvocation_ReturnedRawJSONCopiesAreIsolated(t *testing.T) {
 // still failing if the clone-of-clone pattern returns. Not parallel:
 // AllocsPerRun reads process-wide counters.
 func TestCallFromInvocation_RawJSONPayloadsAreCopiedOnce(t *testing.T) {
+	testkit.SkipIfRace(t)
 	inv := rawJSONRichInvocation()
 	const maxAllocsPerCall = 82 // measured: 93 before the copy-once fix, 74 after it (go1.26)
 	var callErr error

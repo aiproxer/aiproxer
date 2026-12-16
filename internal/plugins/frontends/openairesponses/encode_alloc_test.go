@@ -5,11 +5,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 //nolint:paralleltest // allocation budget is sensitive to cross-test scheduling vs httptest/pool state
 func TestWriteStreamSSE_AllocBudget_textOnly(t *testing.T) {
+	testkit.SkipIfRace(t)
 	const n = 200
 	events := make([]aipapi.Event, 0, n+3)
 	events = append(
