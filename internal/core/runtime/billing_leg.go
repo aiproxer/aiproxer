@@ -178,6 +178,16 @@ func billingLegRecord(draft billingLegDraft) usageevidence.CallLegUsageRecord {
 	// re-derive the decision from Surfaced/Outcome heuristics.
 	customerCharge := draft.surfaced == usageevidence.SurfacedYes
 	record.CustomerChargeApplies = &customerCharge
+	// Freeze the backend-facing wire model (Primary.WireModel(): the bound
+	// native id when a registry mapped this leaf, else the logical model)
+	// so charging can key wholesale pricing on the id the provider was
+	// actually sent, for every family. ModelID above stays the logical
+	// Primary.Model that retail pricing and identity use.
+	wireModel := strings.TrimSpace(draft.primary.WireModel())
+	if wireModel == "" {
+		wireModel = model
+	}
+	record.WireModel = &wireModel
 	return record
 }
 
@@ -813,6 +823,14 @@ func (e *Executor) appendIndependentTerminalLegWithObservations(ctx context.Cont
 	// the decision is sealed with the record.
 	noCustomerCharge := false
 	leg.CustomerChargeApplies = &noCustomerCharge
+	// Seal the wire-model carrier exactly like billingLegRecord does, so
+	// this fallback path satisfies the same all-terminal-paths invariant:
+	// Primary.WireModel() (bound native id, else logical), never nil here.
+	wireModel := strings.TrimSpace(primary.WireModel())
+	if wireModel == "" {
+		wireModel = model
+	}
+	leg.WireModel = &wireModel
 	var callID usageevidence.BillingCallID
 	if state != nil {
 		callID = state.callID

@@ -49,6 +49,9 @@ func (p *Plugin) observeTurn(ctx context.Context, meta compaction.PreservationMe
 }
 
 func (p *Plugin) addTurnLocked(key turnKey, now time.Time) (*turnRecord, bool) {
+	if p.turns == nil {
+		p.turns = make(map[turnKey]*turnRecord)
+	}
 	var displaced bool
 	if len(p.turns) >= maxCorrelatedTurns {
 		oldest, ok := p.turnOrder.Front().Value.(*turnRecord)
