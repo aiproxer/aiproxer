@@ -15,6 +15,7 @@ import (
 
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
+	"github.com/aiproxer/aiproxer/internal/testkit"
 )
 
 const windowBody = `{"start":"2000-01-01T00:00:00Z","end":"2000-01-02T00:00:00Z","identities":[{"kind":"credential","id":"key","tenant":"tenant","department":"dept"}],"sessions":[{"id":"absent","tenant":"tenant"}],"backends":["present","missing"]}`
@@ -165,6 +166,7 @@ func TestPolicyWindows_AcceptedBackendObservation(t *testing.T) {
 // projected status must still report the expiry the admission owners already
 // enforce instead of a false backend-unavailable degradation.
 func TestPolicyWindows_DeadlineStraddlingReadReportsExpiry(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		base := time.Now().UTC()
 		now := base

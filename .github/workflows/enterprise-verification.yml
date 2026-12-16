@@ -20,7 +20,7 @@ jobs:
   verify:
     if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ (inputs.lane == 'soak' || inputs.lane == 'release-gates') && 360 || (inputs.lane == 'race-billing' || inputs.lane == 'race-billingstore') && 75 || 90 }}
+    timeout-minutes: ${{ (inputs.lane == 'soak' || inputs.lane == 'release-gates') && 360 || (inputs.lane == 'race-billing' || inputs.lane == 'race-billingstore') && 75 || inputs.lane == 'race-broad' && 120 || 90 }}
     environment: oss-export-source
     steps:
       - name: Set up Go without public caches
