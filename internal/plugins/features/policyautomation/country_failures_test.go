@@ -8,9 +8,11 @@ import (
 	"time"
 
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
+	"github.com/aiproxer/aiproxer/internal/testkit"
 )
 
 func TestCountry_UnknownPanicAndLostReadinessNeverRenewPromotion(t *testing.T) {
+	testkit.SkipIfRace(t)
 	for _, failure := range []string{"unknown", "unknown_code", "panic", "unready"} {
 		t.Run(failure, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

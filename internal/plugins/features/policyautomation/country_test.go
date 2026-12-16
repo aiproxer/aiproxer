@@ -13,6 +13,7 @@ import (
 
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
+	"github.com/aiproxer/aiproxer/internal/testkit"
 )
 
 type countryPort struct {
@@ -42,6 +43,7 @@ func countryService(t *testing.T, owner *coregeoip.IPBlocks, country *countryPor
 }
 
 func TestCountry_CadenceTTLAndAbsoluteCandidateFreshness(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		owner := coregeoip.NewIPBlocks(time.Now)
 		calls, downloads := 0, 0
@@ -109,6 +111,7 @@ func TestCountry_CadenceTTLAndAbsoluteCandidateFreshness(t *testing.T) {
 }
 
 func TestCountry_SelectionChangeUnknownPanicEmptyAndIndependentOwners(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		owner := coregeoip.NewIPBlocks(time.Now)
 		manual := netip.MustParsePrefix("198.51.100.2/32")
@@ -192,6 +195,7 @@ func TestCountry_SelectionChangeUnknownPanicEmptyAndIndependentOwners(t *testing
 }
 
 func TestCountry_HostOnlyCandidateAndNormalizedIdempotence(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		owner := coregeoip.NewIPBlocks(time.Now)
 		downloads, lookups := 0, 0

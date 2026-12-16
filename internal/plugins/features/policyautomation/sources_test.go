@@ -18,6 +18,7 @@ import (
 
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
+	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/management"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
@@ -55,6 +56,7 @@ func putSource(t *testing.T, s *policyautomation.Service, id string, def policya
 }
 
 func TestService_FailureAndIdenticalPutNeverRenewAbsoluteFreshness(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		owner := coregeoip.NewIPBlocks(time.Now)
 		fail := false
@@ -106,6 +108,7 @@ func TestService_FailureAndIdenticalPutNeverRenewAbsoluteFreshness(t *testing.T)
 }
 
 func TestService_EmptySuccessClearsOnlyItsSourceAndCanonicalizes(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		owner := coregeoip.NewIPBlocks(time.Now)
 		if _, err := owner.Put(netip.MustParsePrefix("192.0.2.0/24"), 0, ""); err != nil {
