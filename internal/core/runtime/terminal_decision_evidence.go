@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -127,9 +128,9 @@ func terminalDecisionLineage(request requestTerminalFacts, attempt *attemptSessi
 
 func terminalDecisionObjective(items []aipapi.Item) (string, error) {
 	var text strings.Builder
-	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Role == aipapi.RoleUser {
-			if err := appendTerminalDecisionItem(&text, items[i]); err != nil || text.Len() > 0 {
+	for _, item := range slices.Backward(items) {
+		if item.Role == aipapi.RoleUser {
+			if err := appendTerminalDecisionItem(&text, item); err != nil || text.Len() > 0 {
 				return boundedTerminalDecisionText(text.String()), err
 			}
 		}

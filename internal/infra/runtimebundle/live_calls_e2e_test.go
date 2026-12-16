@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -162,9 +163,7 @@ plugins:
 				t.Fatal(err)
 			}
 			defer func() { _ = response.Body.Close() }()
-			for k, v := range response.Header {
-				rec.Header()[k] = v
-			}
+			maps.Copy(rec.Header(), response.Header)
 			rec.WriteHeader(response.StatusCode)
 			if _, err := io.Copy(rec, response.Body); err != nil {
 				t.Fatal(err)

@@ -156,8 +156,7 @@ func TestKeepalive_innerClosePanic_isContainedAndJoinCompletes(t *testing.T) {
 	if err == nil {
 		t.Fatal("panicking inner Close reported success")
 	}
-	var pe *safety.PanicError
-	if !errors.As(err, &pe) {
+	if _, ok := errors.AsType[*safety.PanicError](err); !ok {
 		t.Fatalf("Close error = %T %v, want *safety.PanicError", err, err)
 	}
 	if strings.Contains(err.Error(), "panic_close_stream_secret_payload") {

@@ -337,10 +337,9 @@ var RetiredPackageDirs = []string{
 	"internal/core/interleavedthinking",
 	"internal/core/keepwarm",
 	"internal/core/terminaldecisionpolicy",
-	// The billing spool and the billing admin handlers moved to the Enterprise
-	// tree with open-core-billing-split task 6.2.
+	// The billing spool moved to the Enterprise tree with
+	// open-core-billing-split task 6.2.
 	"internal/infra/billingspool",
-	"internal/stdhttp/admin/billing",
 	// The billing domain, composition and admission moved with task 6.5.
 	"internal/core/billing",
 	"internal/infra/billingcompose",

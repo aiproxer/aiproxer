@@ -75,8 +75,7 @@ func buildNativeHistoryWithPrior(call *aipapi.Call, prior []nativeItemDigest) (N
 		// the same category table as direct validation so legacy-form
 		// fixtures (malformed/oversized opaque reasoning) keep their
 		// established error categories.
-		var validation *aipapi.ValidationError
-		if errors.As(err, &validation) {
+		if _, ok := errors.AsType[*aipapi.ValidationError](err); ok {
 			return NativeHistory{}, nativeHistoryErrorForValidation(err)
 		}
 		return NativeHistory{}, nativeHistoryErrorForBuild(err)

@@ -31,9 +31,6 @@ func TokenExpiry(now time.Time, expiresIn int64, fallback time.Duration) time.Ti
 	if expiresIn <= 0 {
 		return now.Add(fallback)
 	}
-	seconds := expiresIn
-	if seconds > MaxTokenLifetimeSeconds {
-		seconds = MaxTokenLifetimeSeconds
-	}
+	seconds := min(expiresIn, MaxTokenLifetimeSeconds)
 	return now.Add(time.Duration(seconds) * time.Second)
 }

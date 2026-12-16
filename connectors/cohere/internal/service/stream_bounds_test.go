@@ -65,7 +65,7 @@ func TestSSEChatStream_StreamErrIsStickyAfterEOF(t *testing.T) {
 
 func TestSSEChatStream_CyclesToolCallsWithoutTrippingIndexCap(t *testing.T) {
 	s := newSSEChatStream(context.Background(), io.NopCloser(strings.NewReader("")))
-	for i := 0; i < maxCohereToolSlots+100; i++ {
+	for i := range maxCohereToolSlots + 100 {
 		raw := jsoncodec.RawMessage(fmt.Sprintf(`{"id":"id-%d","function":{"name":"f"}}`, i))
 		s.handleStreamEvent("tool-call-start", i, "", "", raw, "", "", "")
 		s.handleStreamEvent("tool-call-end", i, "", "", jsoncodec.RawMessage(""), "", "", "")

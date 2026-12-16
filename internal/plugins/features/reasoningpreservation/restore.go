@@ -2,6 +2,7 @@ package reasoningpreservation
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -71,8 +72,7 @@ func restoreWithCandidates(in RestoreInput, classified []ClassifiedTurn, candida
 	restoredCount := 0
 	restoredBytes := 0
 	restoredIDs := map[string]struct{}{}
-	for i := len(candidates) - 1; i >= 0; i-- {
-		c := candidates[i]
+	for _, c := range slices.Backward(candidates) {
 		items, bytes, err := insertItemPlacements(work.Items, c, c.Artifact.Reasoning)
 		if err != nil {
 			return applyStateErrorPolicy(in.OnStateError)

@@ -42,8 +42,7 @@ func TestMalformedInputDoesNotInvokeCallbacks(t *testing.T) {
 					entry.name, input, err, value.V.calls, globalCallbackInvocations.Load(),
 				)
 			}
-			var syntax *json.SyntaxError
-			if reflect.TypeOf(err) != reflect.TypeOf(syntax) {
+			if reflect.TypeOf(err) != reflect.TypeFor[*json.SyntaxError]() {
 				t.Fatalf("%s input=%q error type=%T", entry.name, input, err)
 			}
 		}

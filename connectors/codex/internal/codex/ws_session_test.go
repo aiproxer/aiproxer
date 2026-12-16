@@ -150,7 +150,7 @@ func TestParkedInSameGoroutine_MatchesOnlyWithinOneGoroutine(t *testing.T) {
 // stack dump contains both owner and parked. Matching across the whole
 // dump could credit a sibling goroutine's parked frame to this test.
 func parkedInSameGoroutine(stack []byte, owner, parked string) bool {
-	for _, block := range strings.Split(string(stack), "\n\n") {
+	for block := range strings.SplitSeq(string(stack), "\n\n") {
 		if strings.Contains(block, owner) && strings.Contains(block, parked) {
 			return true
 		}

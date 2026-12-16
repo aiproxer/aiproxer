@@ -11,10 +11,7 @@ import (
 )
 
 func paddedJSONBody(prefix, suffix string, total int) string {
-	pad := total - len(prefix) - len(suffix)
-	if pad < 0 {
-		pad = 0
-	}
+	pad := max(total-len(prefix)-len(suffix), 0)
 	return prefix + strings.Repeat("a", pad) + suffix
 }
 

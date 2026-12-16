@@ -2,6 +2,7 @@ package usageevidence
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -162,9 +163,7 @@ func (lu *LegUsage) clone() *LegUsage {
 	out := *lu
 	if lu.ToolCalls != nil {
 		out.ToolCalls = make(map[string]int64, len(lu.ToolCalls))
-		for kind, count := range lu.ToolCalls {
-			out.ToolCalls[kind] = count
-		}
+		maps.Copy(out.ToolCalls, lu.ToolCalls)
 	}
 	return &out
 }

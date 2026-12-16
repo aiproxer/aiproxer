@@ -67,8 +67,10 @@ const (
 	// the neutral delegated authorization seam, the contained owned block
 	// controls and the deadline-accurate policy status projection, with no
 	// unused reserve. The affinity registry extraction out of
-	// shared_mutable.go re-pins the measured size.
-	LiveCallManagementGrowthOverlayMax = 5265
+	// shared_mutable.go re-pins the measured size; a further one-line
+	// shrinkage in the pinned tree (already on main before Phase 10 B1-C1b)
+	// re-pins it again.
+	LiveCallManagementGrowthOverlayMax = 5264
 
 	// NativeRouteDelegationBaselineSHA is the main tree this seam was cut from.
 	NativeRouteDelegationBaselineSHA = "6d618aa348f51342ae46fef177bb7fcbfb52a21a"
@@ -151,7 +153,6 @@ var growthOverlaySpecs = []growthOverlaySpec{
 			{path: "internal/infra/runtimebundle/observation_economic_bridge.go", baseline: 0},
 			{path: "internal/infra/runtimebundle/operator_reports.go", baseline: 0},
 			{path: "internal/infra/runtimebundle/shadow_v2_compose.go", baseline: 0},
-			{path: "internal/stdhttp/admin/billing/operator.go", baseline: 0},
 			{path: "pkg/aipruntime/billing.go", baseline: 0},
 			{path: "internal/infra/runtimebundle/production_options.go", baseline: 80},
 			{path: "internal/infra/runtimebundle/process_billing.go", baseline: 75},

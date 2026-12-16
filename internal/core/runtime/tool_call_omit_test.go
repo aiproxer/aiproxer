@@ -304,8 +304,7 @@ func TestToolCallAssembler_OmitLegacyNonBindingDispositionsUnchanged(t *testing.
 			return toolcall.Result{Action: toolcall.ActionReject, ReasonCode: "no"}, nil
 		}})
 		_, err := a.ingest(ctx, finish, toolcall.Meta{}, nil)
-		var reject *toolcall.RejectError
-		if !errors.As(err, &reject) {
+		if _, ok := errors.AsType[*toolcall.RejectError](err); !ok {
 			t.Fatalf("reject err = %v, want RejectError", err)
 		}
 		if ev, ok := a.popDrain(); ok {

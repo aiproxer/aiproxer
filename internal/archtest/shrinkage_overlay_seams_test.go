@@ -14,9 +14,8 @@ func TestShrinkage_BillingHostOverlayOnlyCreditsMeasuredPaths(t *testing.T) {
 	root := t.TempDir()
 	want := []string{
 		"internal/infra/runtimebundle/billing_compose.go",
-		"internal/stdhttp/admin/billing/commands.go",
 	}
-	for _, path := range append(slices.Clone(want), "enterprise/internal/stdhttp/admin/billing/commands.go") {
+	for _, path := range append(slices.Clone(want), "enterprise/internal/compose/commands.go") {
 		file := filepath.Join(root, path)
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			t.Fatal(err)

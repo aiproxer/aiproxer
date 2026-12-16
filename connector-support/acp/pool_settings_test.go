@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-func secondsPtr(v float64) *float64 { return &v }
-
 // TestPoolSettingsResolve pins the shared YAML-to-ConnectorConfig boundary
 // every ACP CLI connector service uses: unset stale kill derives at the
 // pool layer, an explicit non-positive stale_kill_delay_seconds disables
@@ -30,7 +28,7 @@ func TestPoolSettingsResolve(t *testing.T) {
 	})
 	for _, value := range []float64{0, -1} {
 		cfg := ConnectorConfig{}
-		if err := (PoolSettings{IdleTimeoutS: 45, StaleKillDelayS: secondsPtr(value)}).Resolve(&cfg); err != nil {
+		if err := (PoolSettings{IdleTimeoutS: 45, StaleKillDelayS: new(value)}).Resolve(&cfg); err != nil {
 			t.Fatalf("Resolve(%v): %v", value, err)
 		}
 		if !cfg.StaleKillDisabled {
@@ -43,7 +41,7 @@ func TestPoolSettingsResolve(t *testing.T) {
 	t.Run("representable values land unchanged", func(t *testing.T) {
 		t.Parallel()
 		var cfg ConnectorConfig
-		settings := PoolSettings{IdleTimeoutS: 1.5, StaleKillDelayS: secondsPtr(0.2), MaxRuntimes: 7, ClaimWaitS: 2.5}
+		settings := PoolSettings{IdleTimeoutS: 1.5, StaleKillDelayS: new(0.2), MaxRuntimes: 7, ClaimWaitS: 2.5}
 		if err := settings.Resolve(&cfg); err != nil {
 			t.Fatalf("Resolve: %v", err)
 		}
@@ -63,8 +61,8 @@ func TestPoolSettingsResolve(t *testing.T) {
 		cases := []PoolSettings{
 			{IdleTimeoutS: 1e10},
 			{IdleTimeoutS: math.NaN()},
-			{StaleKillDelayS: secondsPtr(1e10)},
-			{StaleKillDelayS: secondsPtr(math.Inf(1))},
+			{StaleKillDelayS: new(1e10)},
+			{StaleKillDelayS: new(math.Inf(1))},
 			{ClaimWaitS: 1e10},
 			{ClaimWaitS: 1e-10},
 			{ClaimWaitS: math.NaN()},

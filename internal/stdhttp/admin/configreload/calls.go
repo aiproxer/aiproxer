@@ -2,6 +2,7 @@ package configreload
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -104,9 +105,7 @@ func parseReadCallFilters(raw string) (url.Values, int, bool) {
 	if !ok {
 		return nil, 0, false
 	}
-	for key, values := range read {
-		base[key] = values
-	}
+	maps.Copy(base, read)
 	return base, limit, true
 }
 

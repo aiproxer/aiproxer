@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,7 +160,7 @@ func (t *turnTerminal) finalizeTokenAccounting(ctx context.Context, attempt *att
 	// from the retained usage deltas in order and output counting reads the
 	// full released text through OutputText below.
 	retained := p.seenEventsCopy()
-	events := append(retained[:len(retained):len(retained)], finish)
+	events := append(slices.Clip(retained), finish)
 	result, err := p.streamUsage.Reconstruct(ctx, accountingstream.Input{
 		Backend:    strings.TrimSpace(attempt.cand.Primary.Backend),
 		Model:      strings.TrimSpace(attempt.cand.Primary.Model),
