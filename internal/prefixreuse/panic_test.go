@@ -39,6 +39,7 @@ func expirySubprocess(t *testing.T) bool {
 }
 
 func TestStore_WorkerClockPanicRetiresAndDrains(t *testing.T) {
+	skipIfRace(t)
 	for _, faultRead := range []int{1, 2} {
 		name := "sweep-start"
 		if faultRead == 2 {

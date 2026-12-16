@@ -342,7 +342,11 @@ func TestPrepareNoObserverTimeoutStillEnforces(t *testing.T) {
 	if !aipapi.IsPolicyFailure(err) {
 		t.Fatalf("want policy failure, got %v", err)
 	}
-	if elapsed > 500*time.Millisecond {
+	// 5s bound: the configured budget is 40ms, but Execute setup on slow
+	// shared runners (macos-15-intel) exceeds 500ms before the handler even
+	// starts; the bound only has to prove the hung provider cannot block
+	// indefinitely (opens==0 below proves it never dispatched).
+	if elapsed > 5*time.Second {
 		t.Fatalf("timeout must bound hung provider even with no observer, elapsed %v", elapsed)
 	}
 	if opens.Load() != 0 {

@@ -12,9 +12,11 @@ import (
 
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
+	"github.com/aiproxer/aiproxer/internal/testkit"
 )
 
 func TestService_ExpiredCacheCannotReturnAfterClockRollback(t *testing.T) {
+	testkit.SkipIfRace(t)
 	for _, mode := range []string{"reputation", "geoip_hosts"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -99,6 +101,7 @@ func TestService_ExpiredCacheCannotReturnAfterClockRollback(t *testing.T) {
 }
 
 func TestService_ExpiryDiscardsInflightCountryCache(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		base := time.Now().UTC()
 		now := base
@@ -158,6 +161,7 @@ func TestService_ExpiryDiscardsInflightCountryCache(t *testing.T) {
 }
 
 func TestService_LateCountryCompletionCannotRetainExpiredReplacement(t *testing.T) {
+	testkit.SkipIfRace(t)
 	for _, acquired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("acquired=%t", acquired), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

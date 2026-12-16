@@ -226,15 +226,31 @@ func TestService_ContextBoundStartupStopsBeforeSpawn(t *testing.T) {
 	svc, adapter, _, _ := serviceFixture(t, "api_key")
 	key := startupContextKey{}
 	observed := false
+	probeStarted := make(chan struct{})
 	svc.deps.identity.Probe = func(ctx context.Context, _, _ string, _ []string) ([]byte, error) {
 		observed = ctx.Value(key) == "turn"
+		close(probeStarted)
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
 	inst := configureColdFixture(t, svc, "api_key")
-	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), key, "turn"), 50*time.Millisecond)
+	// Cancel explicitly once the probe is blocked instead of racing a
+	// short timer against pre-probe work, which exceeds 50ms on slow
+	// windows runners and fails before the probe ever runs.
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key, "turn"))
 	defer cancel()
-	_, err := inst.eng.Open(ctx, turnCall())
+	openErr := make(chan error, 1)
+	go func() {
+		_, err := inst.eng.Open(ctx, turnCall())
+		openErr <- err
+	}()
+	select {
+	case <-probeStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("probe was not reached within 10s")
+	}
+	cancel()
+	err := <-openErr
 	if err == nil || adapter.starts != 0 || !observed {
 		t.Fatalf("startup ignored lifecycle context: %v", err)
 	}

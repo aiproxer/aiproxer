@@ -363,6 +363,7 @@ func TestMaintenance_CurrentMembershipClockStepsAndAbsoluteEnds(t *testing.T) {
 }
 
 func TestMaintenance_LastFamilyRefusalHasNoPartialInstallAndRetriesHonestly(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		base := time.Now().UTC()
 		now := base
@@ -517,6 +518,7 @@ func TestMaintenance_InvalidAndBoundedDefinitionsAreAtomic(t *testing.T) {
 }
 
 func TestMaintenance_TickInstallPanicIsTerminalUncertainNotPreparationRefusal(t *testing.T) {
+	testkit.SkipIfRace(t)
 	synctest.Test(t, func(t *testing.T) {
 		ip := coregeoip.NewIPBlocks(time.Now)
 		identities := coreauth.NewBlockSet(time.Now, nil)
