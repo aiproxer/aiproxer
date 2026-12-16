@@ -68,7 +68,7 @@ func sortHooks[T hookParticipant](h []T) []T {
 
 func requireNonNilAttemptTransforms(in []request.AttemptTransform) []request.AttemptTransform {
 	for _, t := range in {
-		if t == nil {
+		if isNilValue(t) {
 			panic("extensions: SnapshotOptions.AttemptTransforms contains nil entry")
 		}
 	}
@@ -77,7 +77,7 @@ func requireNonNilAttemptTransforms(in []request.AttemptTransform) []request.Att
 
 func requireNonNilStreamObserverFactories(in []response.StreamObserverFactory) []response.StreamObserverFactory {
 	for _, f := range in {
-		if f == nil {
+		if isNilValue(f) {
 			panic("extensions: SnapshotOptions.StreamObserverFactories contains nil entry")
 		}
 	}

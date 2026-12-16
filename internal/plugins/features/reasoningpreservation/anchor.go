@@ -211,11 +211,7 @@ func clonePart(p aipapi.Part) aipapi.Part {
 		out.Content = append(jsoncodec.RawMessage(nil), p.Content...)
 	}
 	if p.Reasoning != nil {
-		rp := *p.Reasoning
-		if p.Reasoning.Opaque != nil {
-			rp.Opaque = append(jsoncodec.RawMessage(nil), p.Reasoning.Opaque...)
-		}
-		out.Reasoning = &rp
+		out.Reasoning = cloneReasoningPartForView(p.Reasoning)
 	}
 	return out
 }

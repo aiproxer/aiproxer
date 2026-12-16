@@ -249,8 +249,12 @@ func reservationExpiry(now time.Time, policy StoragePolicy) time.Time {
 	return now.Add(defaultMemoryReservationTTL)
 }
 
-// SetClock replaces the store clock for deterministic tests.
+// SetClock replaces the store clock for deterministic tests. A nil clock is
+// ignored so the store always retains a callable time source.
 func (s *MemoryStore) SetClock(now func() time.Time) {
+	if now == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.now = now

@@ -188,6 +188,10 @@ func (l CallLegUsageRecord) Clone() CallLegUsageRecord {
 		charge := *l.CustomerChargeApplies
 		out.CustomerChargeApplies = &charge
 	}
+	if l.WireModel != nil {
+		wire := *l.WireModel
+		out.WireModel = &wire
+	}
 	return out
 }
 

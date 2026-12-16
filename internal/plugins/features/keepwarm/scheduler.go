@@ -383,7 +383,7 @@ func (m *Manager) nextOperationLocked(epoch EpochRevision, seq uint64) string {
 func (m *Manager) runRenewalJob(parent context.Context, job *renewJob) {
 	defer m.finishJob()
 	if failure := m.contain(metricRenewalJobPanic, operationRenewalJob, func() { m.execute(parent, job) }); failure != nil {
-		m.abandonRenewalJob(job)
+		_ = m.contain(metricRenewalJobPanic, operationRenewalJob, func() { m.abandonRenewalJob(job) })
 	}
 }
 
@@ -476,7 +476,7 @@ func (m *Manager) execute(parent context.Context, job *renewJob) {
 		m.metric("accounting_usage_unknown")
 	}
 	if failure := m.contain(metricCompletionPanic, operationRenewalCompletion, func() { m.apply(job, resp, err, &record) }); failure != nil {
-		m.abandonRenewalJob(job)
+		_ = m.contain(metricRenewalJobPanic, operationRenewalJob, func() { m.abandonRenewalJob(job) })
 	}
 }
 

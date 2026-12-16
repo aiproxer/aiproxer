@@ -119,8 +119,18 @@ type CallLegUsageRecord struct {
 	// records sealed before the carrier existed; those keep their
 	// historical fingerprint and readers fall back to Surfaced.
 	CustomerChargeApplies *bool `json:"customer_charge_applies,omitempty"`
-	OperatorRateRef       VersionRef
-	Workload              WorkloadIdentity
+	// WireModel is the additive native/wire model id frozen at record
+	// construction (Phase 9, #3219): routing Primary.WireModel() for the
+	// dispatched leg — the backend-facing id actually sent to the provider,
+	// which differs from ModelID (the logical Primary.Model) whenever a
+	// registry binding, prefixed inventory or versioned provider id maps
+	// the logical model to a native one. Charging keys wholesale pricing
+	// on this carrier for every family; ModelID stays the logical identity
+	// for retail. Nil on records sealed before the carrier existed; those
+	// keep their historical fingerprint and readers fall back to ModelID.
+	WireModel       *string `json:"wire_model,omitempty"`
+	OperatorRateRef VersionRef
+	Workload        WorkloadIdentity
 }
 
 func CallUsageKey(callID BillingCallID) (string, error) {
@@ -432,6 +442,12 @@ func (l CallLegUsageRecord) SemanticFingerprint() (string, error) {
 		// identical so legacy records keep their stored fingerprints.
 		c.string("customer-charge-applies")
 		c.boolean(*l.CustomerChargeApplies)
+	}
+	if l.WireModel != nil {
+		// Additive, same rule as CustomerChargeApplies: a nil carrier
+		// leaves the pre-image byte-for-byte identical.
+		c.string("wire-model")
+		c.string(*l.WireModel)
 	}
 	if l.AttemptSeq > 0 {
 		c.u64(uint64(l.AttemptSeq))

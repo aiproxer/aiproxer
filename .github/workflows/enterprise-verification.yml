@@ -93,7 +93,7 @@ jobs:
               GOWORK=off GOCACHE="$native_scratch/cache" GOPATH="$native_scratch/modules" \
               GOMODCACHE="$native_scratch/modules/pkg/mod" \
               TMPDIR="$native_scratch/tmp" TEMP="$native_scratch/tmp" TMP="$native_scratch/tmp" \
-              AIP_SCHEDULED_SCRATCH="$native_scratch" \
+              AIP_SCHEDULED_SCRATCH="$native_scratch" AIP_PHASE_LOG="$native_scratch/phases.log" \
               bash "$source/scripts/scheduled-verification.sh" "$VERIFY_LANE"
           ) >"$scratch/private.log" 2>&1
           result=$?
@@ -114,6 +114,12 @@ jobs:
               echo '```text'
               grep -aE '^([[:space:]]*--- FAIL: [^[:space:]]+ \([0-9.]+s\)|FAIL[[:space:]]+[^[:space:]]+([[:space:]]+([0-9.]+s|\[(build|setup) failed\]))?|make(\[[0-9]+\])?: \*\*\* \[[^[:space:]]+:[0-9]+: [^[:space:]]+\] Error [0-9]+)$' "$scratch/private.log" | head -120 || true
               echo '```'
+              if [[ -f "$scratch/phases.log" ]]; then
+                echo "Lane $VERIFY_LANE last executed commands:"
+                echo '```text'
+                tail -150 "$scratch/phases.log" | grep -a '^+' || true
+                echo '```'
+              fi
             } | tee -a "$GITHUB_STEP_SUMMARY" || true
             echo '::error::Enterprise verification failed; only package/test result lines are published above.'
             exit 1
