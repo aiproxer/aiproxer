@@ -153,7 +153,7 @@ func TestWatchLifecycle_SameServerRestartRotatesIncarnation(t *testing.T) {
 		br  *bufio.Reader
 	}
 	extra := make([]held, 0, 31)
-	for i := 0; i < 31; i++ {
+	for i := range 31 {
 		r, b := openWatchStream(t, srv.Addr(), "?view=active", nil)
 		if r.StatusCode != http.StatusOK {
 			t.Fatalf("fresh incarnation watch %d status=%d", i, r.StatusCode)
@@ -304,7 +304,7 @@ func TestWatchLifecycle_RacingWatchVsShutdown(t *testing.T) {
 
 	var wg sync.WaitGroup
 	results := make(chan string, 16)
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -649,7 +649,7 @@ func TestSessionReadFence_CloseTerminalIdempotent(t *testing.T) {
 	f := newSessionReadFence()
 	f.closeTerminal()
 	f.closeTerminal()
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		_, ok, closing := f.admitClaim(func() {}, nil)
 		if ok || !closing {
 			t.Fatalf("closed incarnation must report closing, got ok=%v closing=%v", ok, closing)

@@ -48,7 +48,7 @@ func (u *unwrapLayer) Unwrap() http.ResponseWriter { return u.inner }
 
 func wrapDistinct(base http.ResponseWriter, depth int) http.ResponseWriter {
 	w := base
-	for i := 0; i < depth; i++ {
+	for range depth {
 		inner := w
 		w = &unwrapLayer{ResponseWriter: inner, inner: inner}
 	}
@@ -363,7 +363,7 @@ func TestFetchWatchFrameDetachedAndBounded(t *testing.T) {
 func TestSessionReadFenceTerminalAdmission(t *testing.T) {
 	f := newSessionReadFence()
 	f.closeTerminal()
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		_, ok, closing := f.admitClaim(func() {}, nil)
 		if ok || !closing {
 			t.Fatalf("closed incarnation must report closing, got ok=%v closing=%v", ok, closing)

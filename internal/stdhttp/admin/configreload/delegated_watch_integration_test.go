@@ -343,7 +343,7 @@ func testDelegatedWatchTwoHosts(t *testing.T, admin, runtimeDSN, connectionMode 
 
 	chatOwnA2 := testkit.OpenPausedChat(ctx, t, a.Data.Client(), a.Data.URL, "upstream:live-model", "deleg-own-a2", keyA)
 	ownSeenGlobal, ownSeenScoped := false, false
-	for i := 0; i < 40 && !(ownSeenGlobal && ownSeenScoped); i++ {
+	for i := 0; i < 40 && (!ownSeenGlobal || !ownSeenScoped); i++ {
 		if !ownSeenGlobal {
 			ev := visibilityfixture.ReadEvent(t, globalBR)
 			if ev.Type == "snapshot" && !ev.Reset {
@@ -376,7 +376,7 @@ func testDelegatedWatchTwoHosts(t *testing.T, admin, runtimeDSN, connectionMode 
 	chatForeignB.Finish()
 	b.Close()
 	lostScoped, lostGlobal := false, false
-	for i := 0; i < 40 && !(lostScoped && lostGlobal); i++ {
+	for i := 0; i < 40 && (!lostScoped || !lostGlobal); i++ {
 		if !lostGlobal {
 			ev := visibilityfixture.ReadEvent(t, globalBR)
 			if ev.Type == "snapshot" && !ev.Reset {

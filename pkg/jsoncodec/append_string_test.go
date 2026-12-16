@@ -80,7 +80,7 @@ func TestAppendJSONStringMatchesStdlib(t *testing.T) {
 		"surrogate bytes \xed\xa0\x80 end",
 		"{\"already\":\"json\"}",
 	}
-	for b := 0; b < 256; b++ {
+	for b := range 256 {
 		cases = append(cases, string([]byte{byte(b)}), "x"+string([]byte{byte(b)})+"y")
 	}
 	rng := rand.New(rand.NewPCG(1, 2))

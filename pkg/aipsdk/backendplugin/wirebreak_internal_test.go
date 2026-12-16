@@ -9,15 +9,13 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func wireStrPtr(s string) *string { return &s }
-
 func wireItemsOnlyInvocation() Invocation {
 	return Invocation{
 		RequestID: "r10a", AttemptID: "a10a", ALegID: "aleg", BLegID: "bleg",
 		CanonicalModelID: "model-1",
 		Items: []InvocationItem{{
 			Kind: "message", ID: "m1", Status: "completed", Role: RoleUser,
-			Content: []InvocationContentPart{{Kind: PartKindText, Text: wireStrPtr("hello")}},
+			Content: []InvocationContentPart{{Kind: PartKindText, Text: new("hello")}},
 		}},
 		Options: GenerationOptions{ResponseSchemaJSON: RawJSONAbsentValue()},
 	}

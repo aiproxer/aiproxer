@@ -378,7 +378,7 @@ plugins:
 		req.Header.Set("Authorization", "Bearer "+token)
 		res, err := server.Client().Do(req)
 		require.NoError(t, err)
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		require.Equal(t, http.StatusOK, res.StatusCode)
 		reader := bufio.NewReader(res.Body)
 		for {

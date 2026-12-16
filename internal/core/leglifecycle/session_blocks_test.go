@@ -52,7 +52,7 @@ func TestSessionBlock_CapacityAndTTLErrorsArePreserved(t *testing.T) {
 	if !errors.Is(err, ErrSessionBlockTTL) || c.SessionBlocked("ttl") {
 		t.Fatalf("ttl: %v", err)
 	}
-	for i := 0; i < maxSessionBlocks; i++ {
+	for i := range maxSessionBlocks {
 		c.mu.Lock()
 		err := c.putSessionBlockLocked(fmt.Sprintf("s-%d", i), "", time.Second)
 		c.mu.Unlock()

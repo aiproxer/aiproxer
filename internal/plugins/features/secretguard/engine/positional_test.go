@@ -90,7 +90,7 @@ func TestMatcher_ScanOccurrencesAndFindingsDuplicatePrimaryNameOrderMatchesScanS
 	input := "value-one-111 then value-two-2222 then value-two-2222"
 	wantAliases := []string{"z-two", "z-one"}
 	wantCounts := []int{2, 1}
-	for trial := 0; trial < 8; trial++ {
+	for trial := range 8 {
 		_, fused := matcher.ScanOccurrencesAndFindings(input)
 		for name, findings := range map[string][]sdk.Finding{"fused": fused, "scan": matcher.ScanString(input)} {
 			if len(findings) != 2 {

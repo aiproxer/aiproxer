@@ -204,7 +204,7 @@ func testVisibilityTwoHosts(t *testing.T, adminDSN, runtimeDSN, connectionMode s
 		if err != nil {
 			t.Fatal("protected HTTP read failed")
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20+1))
 		if err != nil {
 			t.Fatal(err)
@@ -538,7 +538,7 @@ func testVisibilityWatchStaleOutage(t *testing.T, adminDSN, runtimeDSN, connecti
 		t.Fatalf("full watch status=%d %s", full.StatusCode, body)
 	}
 	var sourceA, sourceB string
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		ev := visibilityfixture.ReadEvent(t, br)
 		if ev.Type != "snapshot" {
 			continue

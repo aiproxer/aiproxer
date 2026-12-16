@@ -19,7 +19,7 @@ import (
 // while still forcing a failure if a future change grows marginal
 // allocation back toward startup-dominated levels.
 //
-//nolint:paralleltest // runtime.MemStats TotalAlloc is process-wide; parallel tests would pollute the measurement
+// runtime.MemStats TotalAlloc is process-wide; parallel tests would pollute the measurement
 func TestMatchedCanonicalHostAllocBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipped in short mode (slow); run without -short for full coverage")

@@ -195,7 +195,7 @@ func hasUnknownExactReasoningTopLevelField(canon []byte) bool {
 	escaped := false
 	expectingKey := false
 	keyStart := -1
-	for i := 0; i < len(canon); i++ {
+	for i := range canon {
 		c := canon[i]
 		if inString {
 			if escaped {

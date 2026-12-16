@@ -153,7 +153,7 @@ func TestAttachedListener_RestartRetainsAuthority(t *testing.T) {
 		_ = resp.Body.Close()
 		return resp.StatusCode
 	}
-	for incarnation := 0; incarnation < 2; incarnation++ {
+	for incarnation := range 2 {
 		if err := srv.Start(ctx); err != nil {
 			t.Fatal(err)
 		}

@@ -20,7 +20,7 @@ func benchmarkAcquireRelease(b *testing.B, unique bool) {
 		// unexported maxRetainedTerminalLeases) so every timed iteration
 		// exercises FIFO eviction instead of cold map growth.
 		const warmupRetained = 1024
-		for i := 0; i < warmupRetained; i++ {
+		for i := range warmupRetained {
 			id := fmt.Sprintf("bench-warm-%d", i)
 			if _, err := store.Acquire(ctx, acquireCmd(id, "req-"+id, now, time.Minute)); err != nil {
 				b.Fatalf("warmup acquire: %v", err)

@@ -156,7 +156,7 @@ func BenchmarkRecorder_PostHookStream_boundaryFinish(b *testing.B) {
 
 func accumulatedTextForBench() string {
 	var sb strings.Builder
-	for i := 0; i < 1500; i++ {
+	for i := range 1500 {
 		sb.WriteString(deltaText(i))
 	}
 	return sb.String()

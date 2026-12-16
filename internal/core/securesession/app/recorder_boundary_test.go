@@ -56,7 +56,7 @@ func TestRecorder_BoundaryMode_onlyBoundariesRecorded(t *testing.T) {
 		Now: base, SessionID: sid, TurnID: "t1", BLegID: "b1", BackendID: "be",
 		Policy: pol, EventKind: "response_started", EventPayloadJSON: `{"kind":"response_started","message_index":0}`,
 	})
-	for i := 0; i < textDeltas; i++ {
+	for i := range textDeltas {
 		d := deltaText(i)
 		fullText.WriteString(d)
 		record(app.StreamEventRecordInput{
@@ -66,7 +66,7 @@ func TestRecorder_BoundaryMode_onlyBoundariesRecorded(t *testing.T) {
 		})
 	}
 	var fullReasoning strings.Builder
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		d := fmt.Sprintf("reason-%d", i)
 		fullReasoning.WriteString(d)
 		record(app.StreamEventRecordInput{
@@ -300,10 +300,10 @@ func TestRecorder_BoundaryMode_capHoldsMoreTurns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for turn := 0; turn < turns; turn++ {
+		for turn := range turns {
 			turnID := domain.TurnID(fmt.Sprintf("turn-%d", turn))
 			var text strings.Builder
-			for i := 0; i < deltasPerTurn; i++ {
+			for i := range deltasPerTurn {
 				d := deltaText(i)
 				text.WriteString(d)
 				if err := rec.RecordPostHookStreamEvent(ctx, app.StreamEventRecordInput{
@@ -370,14 +370,14 @@ func TestRecorder_BoundaryMode_toolHeavyTurnCapCharge(t *testing.T) {
 			return in
 		}
 		events := make([]app.StreamEventRecordInput, 0, textDeltas+2*toolPairs+1)
-		for i := 0; i < textDeltas; i++ {
+		for i := range textDeltas {
 			events = append(events, collect(app.StreamEventRecordInput{
 				Now: time.Unix(int64(1000+i), 0), SessionID: "placeholder", TurnID: "t1", BLegID: "b1", BackendID: "be",
 				Policy: pol, EventKind: "text_delta",
 				EventPayloadJSON: fmt.Sprintf(`{"delta":%q,"kind":"text_delta","message_index":0}`, chunk),
 			}))
 		}
-		for i := 0; i < toolPairs; i++ {
+		for i := range toolPairs {
 			callID := fmt.Sprintf("c%d", i)
 			for _, kind := range []string{"tool_call_started", "tool_call_finished"} {
 				events = append(events, collect(app.StreamEventRecordInput{

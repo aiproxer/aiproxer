@@ -49,7 +49,7 @@ func TestProjectCOW_UntouchedItemsShared(t *testing.T) {
 	if got := call.Items[last].Content[0].Text; got != big {
 		t.Fatal("Project mutated the caller's slottable text")
 	}
-	for i := 0; i < last; i++ {
+	for i := range last {
 		if call.Items[i].Content[0].Text != small {
 			t.Fatalf("Project mutated untouched item %d", i)
 		}

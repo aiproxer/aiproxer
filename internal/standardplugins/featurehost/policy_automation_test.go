@@ -472,9 +472,9 @@ func TestMaintenance_InvalidAndBoundedDefinitionsAreAtomic(t *testing.T) {
 		}
 		f.remove(t, "accepted")
 		// 256 distinct full keys, not 256 textual IDs. All definitions are expired.
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			candidate := policyautomation.WindowDefinition{Start: base.Add(-2 * time.Hour), End: base.Add(-time.Hour)}
-			for j := 0; j < 64; j++ {
+			for j := range 64 {
 				candidate.Identities = append(candidate.Identities, policyautomation.IdentityTarget{Kind: "credential", ID: "same", Qualifier: scope.Qualifier{Tenant: scope.Known(fmt.Sprintf("tenant-%d", i*64+j))}})
 			}
 			f.put(t, fmt.Sprintf("keys-%d", i), candidate)
@@ -587,9 +587,9 @@ func TestMaintenance_SessionAndBackendDefinitionCapacityIncludesInactiveKeys(t *
 						d.Backends = append(d.Backends, id)
 					}
 				}
-				for i := 0; i < 4; i++ {
+				for i := range 4 {
 					d := policyautomation.WindowDefinition{Start: base.Add(time.Hour), End: base.Add(2 * time.Hour)}
-					for j := 0; j < 64; j++ {
+					for j := range 64 {
 						add(&d, fmt.Sprintf("target-%d", i*64+j))
 					}
 					f.put(t, fmt.Sprintf("definition-%d", i), d)

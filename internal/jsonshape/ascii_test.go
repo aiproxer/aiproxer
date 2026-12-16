@@ -9,8 +9,8 @@ import (
 
 func TestUnescapedASCIIPrefixMatchesScalar(t *testing.T) {
 	for _, html := range []bool{false, true} {
-		for off := 0; off < 32; off++ {
-			for value := 0; value < 256; value++ {
+		for off := range 32 {
+			for value := range 256 {
 				input := bytes.Repeat([]byte{'a'}, 40)
 				input[off] = byte(value)
 				want := scalarPrefix(input, html)
@@ -46,8 +46,8 @@ func scalarPrefix(s []byte, html bool) int {
 
 func TestNonEscapablePrefixMatchesScalar(t *testing.T) {
 	for _, html := range []bool{false, true} {
-		for off := 0; off < 32; off++ {
-			for value := 0; value < 256; value++ {
+		for off := range 32 {
+			for value := range 256 {
 				input := bytes.Repeat([]byte{'a'}, 40)
 				input[off] = byte(value)
 				want := scalarNonEscapable(input, html)

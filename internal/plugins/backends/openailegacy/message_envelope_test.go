@@ -14,8 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func strptr(s string) *string { return &s }
-
 func TestMessageEnvelopeChatCandidateRecordedBody(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		t.Run(map[bool]string{false: "inline only", true: "request and inline"}[explicit], func(t *testing.T) {
@@ -35,9 +33,9 @@ func TestMessageEnvelopeChatCandidateRecordedBody(t *testing.T) {
 					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "same"}}},
 				},
 			}
-			aipapi.SetMessageEnvelopes(call.Items[0:1], aipapi.Message{Role: aipapi.RoleDeveloper, Name: strptr(""), Parts: []aipapi.Part{aipapi.TextPart("inline")}}, aipapi.MessageOriginMessages)
-			aipapi.SetMessageEnvelopes(call.Items[1:2], aipapi.Message{Role: aipapi.RoleUser, Name: strptr("user"), Parts: []aipapi.Part{aipapi.TextPart("question")}}, aipapi.MessageOriginMessages)
-			aipapi.SetMessageEnvelopes(call.Items[2:6], aipapi.Message{Role: aipapi.RoleAssistant, Name: strptr("agent"), Metadata: map[string]string{"proxy-private": "must-not-leak"}, Parts: []aipapi.Part{
+			aipapi.SetMessageEnvelopes(call.Items[0:1], aipapi.Message{Role: aipapi.RoleDeveloper, Name: new(""), Parts: []aipapi.Part{aipapi.TextPart("inline")}}, aipapi.MessageOriginMessages)
+			aipapi.SetMessageEnvelopes(call.Items[1:2], aipapi.Message{Role: aipapi.RoleUser, Name: new("user"), Parts: []aipapi.Part{aipapi.TextPart("question")}}, aipapi.MessageOriginMessages)
+			aipapi.SetMessageEnvelopes(call.Items[2:6], aipapi.Message{Role: aipapi.RoleAssistant, Name: new("agent"), Metadata: map[string]string{"proxy-private": "must-not-leak"}, Parts: []aipapi.Part{
 				aipapi.TextPart("before"),
 				{Kind: aipapi.PartJSON, ToolCallID: "a", ToolName: "first", Content: []byte("{}")},
 				{Kind: aipapi.PartJSON, ToolCallID: "b", ToolName: "second", Content: []byte("[]")},

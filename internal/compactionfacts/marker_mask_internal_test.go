@@ -142,13 +142,13 @@ func TestMaskCombinationSeededSequences(t *testing.T) {
 		string([]byte{0xFF, 'x'}), "\n", "checkpoint",
 	}
 	rng := rand.New(rand.NewSource(20261209))
-	for seq := 0; seq < 300; seq++ {
+	for range 300 {
 		nItems := rng.Intn(7)
 		items := make([]aipapi.Item, 0, nItems)
-		for i := 0; i < nItems; i++ {
+		for range nItems {
 			nParts := rng.Intn(4)
 			parts := make([]aipapi.ContentPart, 0, nParts)
-			for p := 0; p < nParts; p++ {
+			for range nParts {
 				part := aipapi.ContentPart{Kind: aipapi.ContentPartText}
 				part.Text = fragments[rng.Intn(len(fragments))] + fragments[rng.Intn(len(fragments))]
 				if rng.Intn(3) == 0 {

@@ -244,7 +244,7 @@ func TestPrepareWatermarkMemoCloneIsolationAndClose(t *testing.T) {
 	}
 
 	call.Items = append(call.Items, textItem("new", aipapi.RoleUser, "Decision: add another fixture."))
-	for run := 0; run < 2; run++ {
+	for run := range 2 {
 		got, err := Prepare(ctx, Input{Call: call, Existing: first.Envelope, WatermarkMemo: NewWatermarkMemo(ctx, lookup, false)})
 		require.NoError(t, err)
 		want, err := Prepare(ctx, Input{Call: call, Existing: first.Envelope})
