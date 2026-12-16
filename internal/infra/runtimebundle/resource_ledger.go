@@ -333,16 +333,18 @@ type safeLedgerStartError struct{ cause error }
 func (safeLedgerStartError) Error() string   { return "runtimebundle: ledger start failed" }
 func (e safeLedgerStartError) Unwrap() error { return e.cause }
 
-func safeLedgerStart(ctx context.Context, e *ledgerEntry) (err error) {
+func safeLedgerStart(ctx context.Context, e *ledgerEntry) error {
 	if e == nil || e.start == nil {
 		return nil
 	}
-	defer func() {
-		if recover() != nil {
-			err = errors.New("runtimebundle: lifecycle start failed")
-		}
-	}()
-	return e.start(ctx)
+	return safety.Call(safety.BoundaryWorker, "ledger_start", func() error { return e.start(ctxOrBackground(ctx)) })
+}
+
+func rollbackCandidateOnPanic(parent context.Context, ledger *ResourceLedger) {
+	if r := recover(); r != nil {
+		_ = ledger.Rollback(parent)
+		panic(r)
+	}
 }
 
 // beginStopPhase locks, waits, and returns cached/in-flight/done outcomes. Caller holds l.mu on proceed.

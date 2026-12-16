@@ -581,14 +581,21 @@ type ssePredictionStream struct {
 	currentData  strings.Builder
 }
 
+// maxSSEFrameBytes bounds the reassembled data payload of one SSE frame so a
+// provider stream that never sends the blank-line terminator cannot grow the
+// connector's memory without bound.
+const maxSSEFrameBytes = 1 << 20
+
 func newSSEPredictionStream(ctx context.Context, body io.ReadCloser, cancelURL, token string, httpClient *http.Client) *ssePredictionStream {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxSSEFrameBytes+1024)
 	return &ssePredictionStream{
 		ctx:        ctx,
 		body:       body,
 		cancelURL:  cancelURL,
 		token:      token,
 		httpClient: httpClient,
-		scanner:    bufio.NewScanner(body),
+		scanner:    scanner,
 	}
 }
 
@@ -656,11 +663,23 @@ func (s *ssePredictionStream) Recv(ctx context.Context) (aipapi.Event, error) {
 		} else if after, ok := strings.CutPrefix(line, "data:"); ok {
 			chunk := after
 			chunk = strings.TrimPrefix(chunk, " ")
+			needed := len(chunk)
+			if s.currentData.Len() > 0 {
+				needed++
+			}
+			if s.currentData.Len()+needed > maxSSEFrameBytes {
+				s.finished = true
+				return aipapi.Event{}, fmt.Errorf("replicate: SSE frame exceeds %d bytes", maxSSEFrameBytes)
+			}
 			if s.currentData.Len() > 0 {
 				s.currentData.WriteString("\n")
 			}
 			s.currentData.WriteString(chunk)
 		}
+	}
+
+	if err := s.scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
+		return aipapi.Event{}, err
 	}
 
 	// Handle trailing un-delimited data if any before EOF

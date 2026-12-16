@@ -710,7 +710,14 @@ func (p *RuntimePool) retireAsync(key RuntimeKey, rt *SubprocessRuntime, detache
 		detached.done = done
 	}
 	go func() {
-		err := p.retireDetached(key, detached)
+		err := func() (err error) {
+			defer func() {
+				if recover() != nil {
+					err = errors.New("acp pool: retirement panicked")
+				}
+			}()
+			return p.retireDetached(key, detached)
+		}()
 		rt.mu.Lock()
 		if err != nil {
 			rt.cleanupErr = errors.Join(rt.cleanupErr, err)

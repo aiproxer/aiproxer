@@ -262,6 +262,7 @@ func (p *Process) SendContext(ctx context.Context, value any) error {
 
 func (p *Process) writeLoop() {
 	defer close(p.writerDone)
+	defer func() { _ = recover() }()
 	for {
 		select {
 		case req := <-p.sends:
@@ -420,6 +421,14 @@ func (p *Process) exitError() error {
 func (p *Process) readLines(r io.ReadCloser) {
 	defer func() { _ = r.Close() }()
 	defer close(p.lines)
+	defer func() {
+		if recover() != nil {
+			select {
+			case p.lines <- lineResult{err: errors.New("claudeagentmodel: sidecar reader failed")}:
+			default:
+			}
+		}
+	}()
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64<<10), MaxFrameBytes)
 	stopped := false
@@ -446,6 +455,7 @@ func (p *Process) readLines(r io.ReadCloser) {
 
 func (p *Process) readStderr(r io.ReadCloser) {
 	defer func() { _ = r.Close() }()
+	defer func() { _ = recover() }()
 	// Drain to EOF so a normally noisy child never sees EPIPE; stderrBuffer
 	// retains only the bounded, redacted diagnostic window.
 	_, _ = io.Copy(p.stderr, r)

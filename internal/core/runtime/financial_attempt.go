@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -435,15 +436,17 @@ func (f *financialAttempt) RecordSendDisposition(ctx context.Context, receipt bi
 	send.done = make(chan struct{})
 	f.mu.Unlock()
 
-	err := f.control.RecordDisposition(ctx, billingport.SendDispositionInput{
-		StoreID:     f.storeID,
-		AccountID:   f.accountID,
-		CallID:      f.callID,
-		BLegID:      f.bLegID,
-		SendOrdinal: receipt.SendOrdinal,
-		State:       string(disposition.State),
-		EvidenceKey: disposition.EvidenceKey,
-		ReasonCode:  disposition.ReasonCode,
+	err := safety.Call(safety.BoundaryWorker, "record_send_disposition", func() error {
+		return f.control.RecordDisposition(ctx, billingport.SendDispositionInput{
+			StoreID:     f.storeID,
+			AccountID:   f.accountID,
+			CallID:      f.callID,
+			BLegID:      f.bLegID,
+			SendOrdinal: receipt.SendOrdinal,
+			State:       string(disposition.State),
+			EvidenceKey: disposition.EvidenceKey,
+			ReasonCode:  disposition.ReasonCode,
+		})
 	})
 
 	f.mu.Lock()

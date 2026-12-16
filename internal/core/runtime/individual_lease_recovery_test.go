@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -132,6 +133,54 @@ func TestIndividualLeaseRecovery_RequeueShedReleasesHold(t *testing.T) {
 	}
 	if got := st.executableReconciliations.Load(); got != individualLeasePendingLimit {
 		t.Fatalf("outstanding resolution holds = %d, want %d (shed job must release its hold)", got, individualLeasePendingLimit)
+	}
+}
+
+type panickingLeaseLogHandler struct{}
+
+func (panickingLeaseLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (panickingLeaseLogHandler) Handle(context.Context, slog.Record) error {
+	panic("log sink boom")
+}
+
+func (h panickingLeaseLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h panickingLeaseLogHandler) WithGroup(string) slog.Handler { return h }
+
+func TestIndividualLeaseRecovery_PanicDuringShedLoggingStillReleasesHold(t *testing.T) {
+	recovery := &IndividualLeaseRecovery{
+		ctx: context.Background(), done: make(chan struct{}),
+		inFlight: make(chan struct{}, individualLeaseRetryLimit),
+	}
+	st := &requestAuthorityState{ExecutableGen: &snapshotgen.ExecutableGeneration{}}
+	failing := &generationHandoffLease{releaseErr: errors.New("authority store unavailable")}
+	coord := &authoritycoord.RequestCoordinator{Concurrency: failing, CleanupTimeout: time.Hour}
+
+	queued := make([]authority.LeaseRelease, individualLeasePendingLimit)
+	for i := range queued {
+		queued[i] = authority.LeaseRelease{LeaseID: fmt.Sprintf("queued-%d", i), RequestID: "request"}
+	}
+	if !recovery.take(st, coord, queued) {
+		t.Fatal("take rejected the queued batch")
+	}
+	recovery.log = slog.New(panickingLeaseLogHandler{})
+	job := individualLeaseCleanup{
+		coord: coord, release: authority.LeaseRelease{LeaseID: "panic-shed-me", RequestID: "request"},
+		resolved: st.holdExecutableResolution(),
+	}
+	// Mirror retry(): the job owns an in-flight slot for its duration.
+	recovery.inFlight <- struct{}{}
+	recovery.calls.Add(1)
+	// The shed path's Warn log panics; recovery must contain it and still
+	// release the job's generation hold exactly once.
+	recovery.recoverLease(job)
+
+	if len(recovery.pending) != individualLeasePendingLimit {
+		t.Fatalf("pending = %d, want cap %d (panicked job must shed, not requeue)", len(recovery.pending), individualLeasePendingLimit)
+	}
+	if got := st.executableReconciliations.Load(); got != individualLeasePendingLimit {
+		t.Fatalf("outstanding resolution holds = %d, want %d (panicked shed job must release its hold)", got, individualLeasePendingLimit)
 	}
 }
 

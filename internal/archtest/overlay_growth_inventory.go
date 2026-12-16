@@ -19,8 +19,9 @@ const (
 	SourceOwnershipGrowthBaselineSHA = "09f93c1015eca50f51cba7f077f5cb0fb1a4189e"
 	// SourceOwnershipOverlayMax pins measured source/publication ownership growth,
 	// including the host admission attachment and #2476's 80-line local policy integration.
-	// Only actual growth is credited.
-	SourceOwnershipOverlayMax = 906
+	// Only actual growth is credited. The crash-hunt slice adds two net lines in
+	// resource_ledger.go for panic-preserving start and compile-rollback recovery.
+	SourceOwnershipOverlayMax = 908
 
 	// CredentialCompositionGrowthBaselineSHA identifies the immutable pre-task-2
 	// tree used for the credential-contract composition per-file baselines.

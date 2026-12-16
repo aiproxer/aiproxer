@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // TimeoutBudgetSource is a frozen per-request source of evaluation timeouts for
@@ -159,7 +161,9 @@ func RunDecisionProviderWithDeadlineGuarded[T any](ctx context.Context, deadline
 	done := make(chan result, 1)
 	go func() {
 		defer guard.finish(stage, providerID)
-		v, err := call(childCtx)
+		v, err := safety.CallValue(safety.BoundaryExtension, "decision_provider", func() (T, error) {
+			return call(childCtx)
+		})
 		done <- result{value: v, err: err}
 	}()
 	providerResult := func(r result) TimeoutResult[T] {

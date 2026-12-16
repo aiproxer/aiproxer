@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -383,15 +384,29 @@ type sseChatStream struct {
 	toolIDs map[int]string
 	// pendingArgs buffers arguments deltas that arrive before their
 	// tool-call-start event, flushed in order when the start arrives.
-	pendingArgs map[int][]string
-	toolOrder   []int
+	pendingArgs         map[int][]string
+	pendingToolArgBytes int
+	toolOrder           []int
+	streamErr           error
 }
 
+const (
+	maxCohereSSELineBytes        = 1 << 20
+	maxCohereToolSlots           = 4096
+	maxCoherePendingToolArgBytes = 16 << 20
+	// pendingToolArgEntryOverhead charges each buffered pre-start arguments
+	// delta for its slice slot and string header, so many tiny deltas cannot
+	// retain far more memory than the byte cap nominally allows.
+	pendingToolArgEntryOverhead = 16
+)
+
 func newSSEChatStream(ctx context.Context, body io.ReadCloser) *sseChatStream {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxCohereSSELineBytes)
 	return &sseChatStream{
 		ctx:     ctx,
 		body:    body,
-		scanner: bufio.NewScanner(body),
+		scanner: scanner,
 	}
 }
 
@@ -412,6 +427,7 @@ func (s *sseChatStream) finishOpenToolCalls() {
 	}
 	s.toolIDs = nil
 	s.pendingArgs = nil
+	s.pendingToolArgBytes = 0
 	s.toolOrder = nil
 }
 
@@ -433,6 +449,10 @@ func (s *sseChatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	if !s.started {
 		s.started = true
 		return aipapi.Event{Kind: aipapi.EventResponseStarted}, nil
+	}
+
+	if s.streamErr != nil {
+		return aipapi.Event{}, s.streamErr
 	}
 
 	for {
@@ -483,6 +503,9 @@ func (s *sseChatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 		}
 		s.handleStreamEvent(ev.Type, ev.Index, ev.Delta.Message.Content.Text, ev.Delta.Message.ToolPlan,
 			ev.Delta.Message.ToolCalls, ev.Delta.Text, ev.Text, ev.Delta.FinishReason)
+		if s.streamErr != nil {
+			return aipapi.Event{}, s.streamErr
+		}
 	}
 
 	if err := s.scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
@@ -547,6 +570,10 @@ func (s *sseChatStream) handleStreamEvent(
 				s.toolIDs = make(map[int]string)
 			}
 			if _, seen := s.toolIDs[index]; !seen {
+				if len(s.toolOrder) >= maxCohereToolSlots {
+					s.streamErr = fmt.Errorf("cohere: stream exceeds %d tool call indexes", maxCohereToolSlots)
+					return
+				}
 				s.toolOrder = append(s.toolOrder, index)
 			}
 			s.toolIDs[index] = id
@@ -554,6 +581,7 @@ func (s *sseChatStream) handleStreamEvent(
 				Kind: aipapi.EventToolCallStarted, ToolCallID: id, ToolName: tc.Function.Name,
 			})
 			for _, args := range s.pendingArgs[index] {
+				s.pendingToolArgBytes -= len(args) + pendingToolArgEntryOverhead
 				s.pending = append(s.pending, aipapi.Event{
 					Kind: aipapi.EventToolCallArgsDelta, ToolCallID: id, Delta: args,
 				})
@@ -576,12 +604,24 @@ func (s *sseChatStream) handleStreamEvent(
 			if s.pendingArgs == nil {
 				s.pendingArgs = make(map[int][]string)
 			}
+			if _, seen := s.pendingArgs[index]; !seen && len(s.toolIDs)+len(s.pendingArgs) >= maxCohereToolSlots {
+				s.streamErr = fmt.Errorf("cohere: stream exceeds %d tool call indexes", maxCohereToolSlots)
+				return
+			}
+			if s.pendingToolArgBytes+len(tc.Function.Arguments)+pendingToolArgEntryOverhead > maxCoherePendingToolArgBytes {
+				s.streamErr = fmt.Errorf("cohere: pending tool arguments exceed %d bytes", maxCoherePendingToolArgBytes)
+				return
+			}
+			s.pendingToolArgBytes += len(tc.Function.Arguments) + pendingToolArgEntryOverhead
 			s.pendingArgs[index] = append(s.pendingArgs[index], tc.Function.Arguments)
 		}
 		return
 	case "tool-call-end":
 		if id := s.toolIDs[index]; id != "" {
 			delete(s.toolIDs, index)
+			if pos := slices.Index(s.toolOrder, index); pos >= 0 {
+				s.toolOrder = slices.Delete(s.toolOrder, pos, pos+1)
+			}
 			s.pending = append(s.pending, aipapi.Event{
 				Kind: aipapi.EventToolCallFinished, ToolCallID: id,
 			})

@@ -31,6 +31,11 @@ const (
 // callers always see the default.
 var wsFirstEventTimeout = 30 * time.Second
 
+// wsMaxMessageBytes bounds one upstream WebSocket frame. gorilla's default
+// read limit is unlimited, so a hostile or corrupt upstream frame could
+// allocate without bound and kill the connector process.
+var wsMaxMessageBytes int64 = 32 << 20
+
 var errWSPreviousResponseNotFound = errors.New("websocket previous response not found")
 
 // wsEndpoint converts an HTTPS Codex base URL into the WebSocket scheme used by
@@ -524,6 +529,7 @@ func dialCodexWebSocket(ctx context.Context, client *http.Client, url string, cf
 		}
 		return nil, nil, newWSTransportError(fmt.Errorf("websocket dial: %w", err))
 	}
+	conn.SetReadLimit(wsMaxMessageBytes)
 	return conn, resp, nil
 }
 

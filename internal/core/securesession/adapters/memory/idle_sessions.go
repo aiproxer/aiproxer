@@ -45,6 +45,9 @@ func (idx *idleSessionIndex) touch(row *sessionRow, at time.Time) {
 
 func (s *Store) oldestIdleSessionLocked() *sessionRow {
 	if len(s.idleSessions.wall) == 0 {
+		if len(s.idleSessions.monotonic) == 0 {
+			return nil
+		}
 		return s.idleSessions.monotonic[0]
 	}
 	if len(s.idleSessions.monotonic) == 0 {

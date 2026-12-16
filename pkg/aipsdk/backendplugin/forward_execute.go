@@ -47,7 +47,7 @@ func ForwardExecute(stream ExecuteStream, open OpenManagedStream) error {
 	ms, err := open(stream.Context(), *start.frame.Invocation, start.call)
 	if err != nil {
 		if ms != nil {
-			defer func() { _ = ms.Close() }()
+			defer closeExecuteStreamGuarded(ms)
 			if evidenceErr := forwardAllAccountingEvidence(sequencer, ms, negotiation); evidenceErr != nil {
 				return evidenceErr
 			}
@@ -242,7 +242,7 @@ func preOutputPluginError(err error) *PluginError {
 func forwardLegacyExecute(stream ExecuteStream, sequencer *frameSequencer, ms aipapi.ManagedEventStream, negotiation Negotiation) error {
 	ctx := stream.Context()
 	var closeOnce sync.Once
-	closeManaged := func() { closeOnce.Do(func() { _ = ms.Close() }) }
+	closeManaged := func() { closeManagedStreamOnce(&closeOnce, ms) }
 	defer closeManaged()
 
 	committed := false
@@ -253,7 +253,7 @@ func forwardLegacyExecute(stream ExecuteStream, sequencer *frameSequencer, ms ai
 		case <-ctx.Done():
 			cancelCtx, cancelFn := fallbackCancelContext(ctx)
 			defer cancelFn()
-			_ = ms.Cancel(cancelCtx, aipapi.CancelCause{Kind: aipapi.CancelContextDone, Detail: "plugin_cancel"})
+			_ = invokeManagedCancel(cancelCtx, ms, aipapi.CancelCause{Kind: aipapi.CancelContextDone, Detail: "plugin_cancel"})
 			closeManaged()
 		case <-stopWatch:
 		}

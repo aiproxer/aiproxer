@@ -142,3 +142,13 @@ func TestWebSocketHandler_ReconcilesExplicitQueueWithMountedMessageLimit(t *test
 		}
 	}
 }
+
+func TestWebSocketHandler_ClampsProgrammaticQueuedTurnBound(t *testing.T) {
+	t.Parallel()
+	h := NewWebSocketHandler(WebSocketHandlerConfig{
+		Config: Config{WebSocket: WebSocketConfig{MaxQueuedTurns: MaxAllowedQueuedTurns + 512}},
+	})
+	if got := h.bounds.maxQueuedTurns; got != MaxAllowedQueuedTurns {
+		t.Fatalf("maxQueuedTurns = %d, want clamp %d", got, MaxAllowedQueuedTurns)
+	}
+}

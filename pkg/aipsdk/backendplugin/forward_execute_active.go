@@ -104,11 +104,20 @@ func (c *cancellationLifecycle) start(run func(controlCancelReq) cancelWorkerRes
 	c.mu.Unlock()
 
 	go func() {
-		result := run(req)
-		c.mu.Lock()
-		c.result = result
-		close(c.done)
-		c.mu.Unlock()
+		var result cancelWorkerResult
+		defer func() {
+			if recover() != nil {
+				result = cancelWorkerResult{
+					res:    aipapi.CancelResult{Mode: aipapi.CancelModeTransport, Err: errors.New("backendplugin: cancellation panicked")},
+					reason: req.reason,
+				}
+			}
+			c.mu.Lock()
+			c.result = result
+			close(c.done)
+			c.mu.Unlock()
+		}()
+		result = run(req)
 	}()
 	return true
 }
@@ -201,7 +210,7 @@ func effectiveCancellationTiming(streamCtx context.Context, req controlCancelReq
 // The calling goroutine acts as coordinator and is the sole sender through sequencer.
 func forwardActiveExecute(stream ExecuteStream, sequencer *frameSequencer, ms aipapi.ManagedEventStream, negotiation Negotiation) error {
 	var closeOnce sync.Once
-	closeManaged := func() { closeOnce.Do(func() { _ = ms.Close() }) }
+	closeManaged := func() { closeManagedStreamOnce(&closeOnce, ms) }
 	defer closeManaged()
 
 	// Initial accounting evidence created while opening is sent before any canonical frames.
@@ -219,7 +228,7 @@ func forwardActiveExecute(stream ExecuteStream, sequencer *frameSequencer, ms ai
 		go func() {
 			defer close(closerDone)
 			<-execCtx.Done()
-			_ = closer.Close()
+			closeExecuteStreamGuarded(closer)
 		}()
 	}
 
@@ -237,6 +246,14 @@ func forwardActiveExecute(stream ExecuteStream, sequencer *frameSequencer, ms ai
 
 	// 1. Client-control reader: owns ExecuteStream.Recv post-START.
 	wg.Go(func() {
+		defer func() {
+			if recover() != nil {
+				select {
+				case controlObsCh <- controlObservation{err: errors.New("backendplugin: control reader panicked")}:
+				case <-execCtx.Done():
+				}
+			}
+		}()
 		for {
 			if execCtx.Err() != nil {
 				return
@@ -273,6 +290,14 @@ func forwardActiveExecute(stream ExecuteStream, sequencer *frameSequencer, ms ai
 
 	// 2. Upstream reader: owns ManagedEventStream.Recv.
 	wg.Go(func() {
+		defer func() {
+			if recover() != nil {
+				select {
+				case upstreamObsCh <- upstreamObservation{kind: upstreamObsError, err: errors.New("backendplugin: upstream reader panicked")}:
+				case <-upstreamStopped:
+				}
+			}
+		}()
 		for {
 			if execCtx.Err() != nil {
 				return

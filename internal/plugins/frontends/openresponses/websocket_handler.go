@@ -457,7 +457,7 @@ func wsBoundsFromConfig(c WebSocketConfig) wsBounds {
 	if err != nil || idle <= 0 {
 		idle = 5 * time.Minute
 	}
-	queued := max(c.MaxQueuedTurns, 1)
+	queued := min(max(c.MaxQueuedTurns, 1), MaxAllowedQueuedTurns)
 	queuedBytes := c.MaxQueuedBytes
 	if queuedBytes < 1 {
 		queuedBytes = DefaultMaxQueuedBytes

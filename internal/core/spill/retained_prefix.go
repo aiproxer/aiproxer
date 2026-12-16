@@ -85,19 +85,39 @@ func (g *RetainedGroup) Len() int64 { return g.size }
 // Bytes returns the group's retained charge.
 func (g *RetainedGroup) Bytes() int64 { return g.charge }
 
-// WriteAt copies p at off. It is valid only while staging, before Seal.
-func (g *RetainedGroup) WriteAt(p []byte, off int64) (int, error) {
+// pin retains the group's slabs across one borrowed operation. The caller
+// must call releaseReader when the operation finishes, including on panic.
+func (g *RetainedGroup) pin() (arena, error) {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.closed || g.released {
-		g.mu.Unlock()
-		return 0, ErrRetainedClosed
+		return arena{}, ErrRetainedClosed
+	}
+	g.readers++
+	return g.arena, nil
+}
+
+// pinWritable is pin for staging operations that reject sealed groups.
+func (g *RetainedGroup) pinWritable() (arena, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed || g.released {
+		return arena{}, ErrRetainedClosed
 	}
 	if g.sealed {
-		g.mu.Unlock()
-		return 0, ErrRetainedSealed
+		return arena{}, ErrRetainedSealed
 	}
-	arena := g.arena
-	g.mu.Unlock()
+	g.readers++
+	return g.arena, nil
+}
+
+// WriteAt copies p at off. It is valid only while staging, before Seal.
+func (g *RetainedGroup) WriteAt(p []byte, off int64) (int, error) {
+	arena, err := g.pinWritable()
+	if err != nil {
+		return 0, err
+	}
+	defer g.releaseReader()
 	if off < 0 || off > g.size || int64(len(p)) > g.size-off {
 		return 0, ErrSpillInput
 	}
@@ -120,43 +140,34 @@ func (g *RetainedGroup) Seal() error {
 
 // ReadAt satisfies io.ReaderAt over the group's logical bytes.
 func (g *RetainedGroup) ReadAt(p []byte, off int64) (int, error) {
-	g.mu.Lock()
-	if g.closed || g.released {
-		g.mu.Unlock()
-		return 0, ErrRetainedClosed
+	arena, err := g.pin()
+	if err != nil {
+		return 0, err
 	}
-	arena := g.arena
-	g.mu.Unlock()
+	defer g.releaseReader()
 	return arena.ReadAt(p, off)
 }
 
 // WithSpan visits the borrowed slab spans of [off, off+length) without
 // copying. The visitor must not retain the spans.
 func (g *RetainedGroup) WithSpan(off, length int64, visit func([]byte) error) error {
-	g.mu.Lock()
-	if g.closed || g.released {
-		g.mu.Unlock()
-		return ErrRetainedClosed
+	arena, err := g.pin()
+	if err != nil {
+		return err
 	}
-	arena := g.arena
-	g.mu.Unlock()
+	defer g.releaseReader()
 	return arena.forEachSpan(off, length, visit)
 }
 
 // WithWritableSpan visits the staging spans a writer fills in place. It is
-// valid only before Seal and must not run concurrently with Close.
+// valid only before Seal; a concurrent Close is safe because the visit holds
+// a pin until it returns.
 func (g *RetainedGroup) WithWritableSpan(off, length int64, visit func([]byte) error) error {
-	g.mu.Lock()
-	if g.closed || g.released {
-		g.mu.Unlock()
-		return ErrRetainedClosed
+	arena, err := g.pinWritable()
+	if err != nil {
+		return err
 	}
-	if g.sealed {
-		g.mu.Unlock()
-		return ErrRetainedSealed
-	}
-	arena := g.arena
-	g.mu.Unlock()
+	defer g.releaseReader()
 	return arena.forEachSpan(off, length, visit)
 }
 
