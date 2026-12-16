@@ -17,7 +17,6 @@ import (
 func TestQwenOAuthRefresher_UnrepresentableExpiresInNeverYieldsPastExpiry(t *testing.T) {
 	t.Parallel()
 	for _, expiresIn := range []int64{math.MaxInt64, math.MaxInt64/2 + 1, int64(math.MaxInt64) / int64(time.Second)} {
-		expiresIn := expiresIn
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/api/v1/oauth2/token" {
 				http.NotFound(w, r)

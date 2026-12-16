@@ -17,8 +17,7 @@ func TestRunDecisionProviderWithDeadline_PanickingProviderReturnsContainedError(
 	if res.Err == nil {
 		t.Fatal("panicking provider reported success")
 	}
-	var pe *safety.PanicError
-	if !errors.As(res.Err, &pe) {
+	if _, ok := errors.AsType[*safety.PanicError](res.Err); !ok {
 		t.Fatalf("error = %T, want *safety.PanicError", res.Err)
 	}
 	if res.TimedOut || res.ParentCanceled || res.ProviderStillRunning {

@@ -55,7 +55,6 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 		{path: "internal/infra/runtimebundle/observation_economic_bridge.go", baseline: 0},
 		{path: "internal/infra/runtimebundle/operator_reports.go", baseline: 0},
 		{path: "internal/infra/runtimebundle/shadow_v2_compose.go", baseline: 0},
-		{path: "internal/stdhttp/admin/billing/operator.go", baseline: 0},
 		{path: "pkg/aipruntime/billing.go", baseline: 0},
 		{path: "internal/infra/runtimebundle/production_options.go", baseline: 80},
 		{path: "internal/infra/runtimebundle/process_billing.go", baseline: 75},

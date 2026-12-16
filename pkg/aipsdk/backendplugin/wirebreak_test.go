@@ -81,7 +81,7 @@ func TestWireBreak_RawOutputNegotiatedRoundTrip(t *testing.T) {
 	// Fixture sanity (green at HEAD): a correlated toolcall+result call validates.
 	_ = wireRawCall(t, "{}", false)
 
-	dtoField, ok := reflect.TypeOf(backendplugin.InvocationToolResult{}).FieldByName("RawOutput")
+	dtoField, ok := reflect.TypeFor[backendplugin.InvocationToolResult]().FieldByName("RawOutput")
 	if !ok {
 		t.Fatalf("InvocationToolResult.RawOutput carrier field missing at HEAD (proto field 5 + DTO field land in 10D)")
 	}
@@ -123,7 +123,7 @@ func TestWireBreak_RawOutputNegotiatedRoundTrip(t *testing.T) {
 
 func TestWireBreak_RawOutputProtoCarrierField(t *testing.T) {
 	t.Parallel()
-	if _, ok := reflect.TypeOf(backendpluginv1.InvocationToolResult{}).FieldByName("RawOutput"); !ok {
+	if _, ok := reflect.TypeFor[backendpluginv1.InvocationToolResult]().FieldByName("RawOutput"); !ok {
 		t.Fatalf("proto InvocationToolResult.raw_output (field 5) missing at HEAD")
 	}
 }

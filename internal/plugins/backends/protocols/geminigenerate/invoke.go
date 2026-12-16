@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -329,7 +330,7 @@ func buildContents(messages []aipapi.Message) ([]*genai.Content, error) {
 	}
 	for i := range b.nContents {
 		c := &b.contents[i]
-		c.Parts = c.Parts[:len(c.Parts):len(c.Parts)]
+		c.Parts = slices.Clip(c.Parts)
 	}
 	return b.contentPtrs[:b.nContents:b.nContents], nil
 }

@@ -1,6 +1,7 @@
 package codexclientcompat
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -57,12 +58,8 @@ func readCompatTextItems(items []aipapi.Item) (compatText, error) {
 }
 
 func (t *compatText) merge(other compatText) {
-	for marker, found := range other.folded {
-		t.folded[marker] = found
-	}
-	for marker, found := range other.exact {
-		t.exact[marker] = found
-	}
+	maps.Copy(t.folded, other.folded)
+	maps.Copy(t.exact, other.exact)
 	t.nonBlank = t.nonBlank || other.nonBlank
 }
 

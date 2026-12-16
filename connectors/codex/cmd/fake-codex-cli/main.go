@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,11 +17,9 @@ import (
 // Spawns a long-lived grandchild so process-tree Kill can be proven.
 func main() {
 	// Self-spawned sleeper grandchild: native on every OS, no shell.
-	for _, a := range os.Args[1:] {
-		if a == "--fake-sleep" {
-			time.Sleep(2 * time.Minute)
-			return
-		}
+	if slices.Contains(os.Args[1:], "--fake-sleep") {
+		time.Sleep(2 * time.Minute)
+		return
 	}
 	pidFile := strings.TrimSpace(os.Getenv("FAKE_CODEX_PID_FILE"))
 	childPIDFile := strings.TrimSpace(os.Getenv("FAKE_CODEX_CHILD_PID_FILE"))

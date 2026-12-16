@@ -2,6 +2,7 @@ package conversationprojection
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -275,9 +276,7 @@ func carriedAnchorsForReassert(snap Snapshot, provenance []OverlayProvenance, fr
 			out[ov.OverlayID] = anchor
 		}
 	}
-	for overlayID, anchor := range deriveCarriedAnchors(envelopeSnap, provenance, frozenEnvelope, cleanedEnvelope) {
-		out[overlayID] = anchor
-	}
+	maps.Copy(out, deriveCarriedAnchors(envelopeSnap, provenance, frozenEnvelope, cleanedEnvelope))
 	return out
 }
 

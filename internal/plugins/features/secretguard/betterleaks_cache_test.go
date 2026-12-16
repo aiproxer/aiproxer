@@ -320,15 +320,13 @@ func TestScanFragmentsScopedConcurrentCleanScans(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			result, err := scanner.scanFragments(context.Background(), "session-a", []LogicalFragment{fragment})
 			if err == nil && len(result.Findings) != 0 {
 				err = fmt.Errorf("clean fragment produced %d findings", len(result.Findings))
 			}
 			errs <- err
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)

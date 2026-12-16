@@ -294,8 +294,8 @@ func TestFingerprintSourcesCarryExplicitVersionMarkers(t *testing.T) {
 // archived census itself stays untouched; this explicit map is the deletion
 // disposition the test verifies instead of silently skipping the row.
 var phase1CensusRemovedByC = map[string]string{
-	"internal/infra/runtimebundle/process_billing.go": "enterprise/internal/compose/binding.go#billingOwnedResources",
-	"internal/stdhttp/admin/billing/handler.go":       "enterprise/internal/stdhttp/admin/billing/handler.go#handleAccountReport",
+	"internal/infra/runtimebundle/process_billing.go": "enterprise/internal/compose/charging.go#ComposeCharging",
+	"internal/stdhttp/admin/billing/handler.go":       "enterprise/internal/infra/billingstore/reports.go#AccountReport",
 }
 
 // phase1CensusMovedTrees maps census source trees that moved whole to the

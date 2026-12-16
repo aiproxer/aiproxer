@@ -187,10 +187,7 @@ func (l *Ledger) acquireRun(n int64) ([]*slab, bool) {
 			}
 		}
 		if b == nil {
-			capacity := int64(blockSlabs)
-			if n > capacity {
-				capacity = n
-			}
+			capacity := max(n, int64(blockSlabs))
 			b = &slabBlock{data: make([]byte, capacity*SlabSize)}
 		}
 		l.curBlock = b

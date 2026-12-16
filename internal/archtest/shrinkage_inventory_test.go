@@ -22,7 +22,7 @@ func TestShrinkage_GrowthInventoryOrderedAndPinned(t *testing.T) {
 		accounting growthAccounting
 		files      int
 	}{
-		{"Usage economics", "", 1588, growthPositivePerFile, 9},
+		{"Usage economics", "", 1588, growthPositivePerFile, 8},
 		{"Config-source ownership", "09f93c1015eca50f51cba7f077f5cb0fb1a4189e", 908, growthPositivePerFile, 10},
 		{
 			name:       "API-key credential composition",
@@ -34,7 +34,7 @@ func TestShrinkage_GrowthInventoryOrderedAndPinned(t *testing.T) {
 		{"Open-core seam growth", "413c4a9a7516f07dccece56c3110510cace140b9", 172, growthPositivePerFile, 7},
 		{"Open-core admin seam growth", "cbd1762ddabccfef071d60924cb98c0539228e15", 240, growthSignedNet, 9},
 		{"Open-core serve growth", "92cba5a2203e681903db52e5dfd760dedb2ce2b1", 436, growthSignedNet, 4},
-		{"Live call management growth", "988a68a32104ce8a8bc990f1b6731ba7bbb072ab", 5265, growthSignedNet, 30},
+		{"Live call management growth", "988a68a32104ce8a8bc990f1b6731ba7bbb072ab", 5264, growthSignedNet, 30},
 		{"Native route delegation growth", "6d618aa348f51342ae46fef177bb7fcbfb52a21a", 312, growthSignedNet, 5},
 		{"Host admission seam growth", "54a174fdb29c04bac850fb6c7dfbdcfba2e7e35b", 301, growthSignedNet, 9},
 		{"Ingress admission seam growth", "569fa9f0ace8404be46c9a2189153282a414d4c1", 115, growthSignedNet, 3},
