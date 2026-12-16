@@ -98,6 +98,7 @@ jobs:
           ) >"$scratch/private.log" 2>&1
           result=$?
           set -e
+          echo "lane $VERIFY_LANE finished (exit $result)"
           if [[ "$result" != 0 ]]; then
             echo 'Enterprise verification failed. Reproduce in a private workspace; raw diagnostics are ephemeral.' >> "$GITHUB_STEP_SUMMARY"
             # Publish only strictly shaped result lines (full-line anchored:
@@ -106,9 +107,10 @@ jobs:
             # public log. Assertion payloads (indented output), source
             # snippets, and free-form tails never match; passing-package
             # lines are omitted so the cap cannot starve failure lines.
-            # Tee the same block to stdout as well as the summary: summaries
-            # are web-UI only, while job logs are API-readable, and the
-            # content is identical either way.
+            # The block is written to a scratch file first, then catted to
+            # stdout (job log) and appended to the summary: summaries are
+            # web-UI only, while job logs are API-readable.
+            diag="$scratch/diag.txt"
             {
               echo "Lane $VERIFY_LANE package/test results (exit $result):"
               echo '```text'
@@ -120,7 +122,9 @@ jobs:
                 tail -150 "$scratch/phases.log" | grep -a '^+' || true
                 echo '```'
               fi
-            } | tee -a "$GITHUB_STEP_SUMMARY" || true
+            } > "$diag" || true
+            cat "$diag" || true
+            cat "$diag" >> "$GITHUB_STEP_SUMMARY" || true
             echo '::error::Enterprise verification failed; only package/test result lines are published above.'
             exit 1
           fi
