@@ -101,7 +101,7 @@ jobs:
           set -e
           echo "lane $VERIFY_LANE finished (exit $result)"
           if [[ "$result" != 0 ]]; then
-            echo 'Enterprise verification failed. Reproduce in a private workspace; raw diagnostics are ephemeral.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Enterprise verification failed. Reproduce in a private workspace; raw diagnostics are ephemeral.' >> "$GITHUB_STEP_SUMMARY" || true
             # Publish only strictly shaped result lines (full-line anchored:
             # test name + duration, package + optional build-failed marker,
             # make Error lines) so lane failures are diagnosable from the
@@ -129,4 +129,4 @@ jobs:
             echo '::error::Enterprise verification failed; only package/test result lines are published above.'
             exit 1
           fi
-          echo 'Enterprise verification passed on pinned trusted main. No private diagnostics or caches were published.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Enterprise verification passed on pinned trusted main. No private diagnostics or caches were published.' >> "$GITHUB_STEP_SUMMARY" || true
