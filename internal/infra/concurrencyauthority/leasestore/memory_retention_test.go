@@ -56,7 +56,7 @@ func retentionAcquireRule(t *testing.T, s *MemoryStore, leaseID, ruleID string, 
 func retentionChurnReleased(t *testing.T, s *MemoryStore, prefix, ruleID string, count int, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	for i := 0; i < count; i++ {
+	for i := range count {
 		id := fmt.Sprintf("%s-%04d", prefix, i)
 		retentionAcquireRule(t, s, id, ruleID, now, time.Minute, 100000)
 		_, err := s.Release(ctx, app.ReleaseCommand{LeaseID: id, Now: now})
@@ -93,7 +93,7 @@ func TestMemoryStore_RetainedReleasedLeasesAreBoundedAndRecentKeepSemantics(t *t
 
 	retentionAcquire(t, s, "live-keeper", now, time.Hour, 100000)
 	const churn = retainedTerminalClaimCap + 64
-	for i := 0; i < churn; i++ {
+	for i := range churn {
 		id := fmt.Sprintf("rel-%04d", i)
 		retentionAcquire(t, s, id, now, time.Minute, 100000)
 		rel, err := s.Release(ctx, app.ReleaseCommand{LeaseID: id, Now: now})
@@ -149,7 +149,7 @@ func TestMemoryStore_RetainedExpiredLeasesAreBoundedByReclaim(t *testing.T) {
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 
 	const churn = retainedTerminalClaimCap + 32
-	for i := 0; i < churn; i++ {
+	for i := range churn {
 		retentionAcquire(t, s, fmt.Sprintf("exp-%04d", i), now, time.Second, 100000)
 	}
 	later := now.Add(2 * time.Second)
@@ -207,7 +207,7 @@ func TestMemoryStore_RetainedTerminalSetsEvictAtomically(t *testing.T) {
 	retentionAcquireSet(t, s, "live-set", "live", now)
 
 	const churnSets = retainedTerminalClaimCap/2 + 32
-	for i := 0; i < churnSets; i++ {
+	for i := range churnSets {
 		setID := fmt.Sprintf("set-%04d", i)
 		retentionAcquireSet(t, s, setID, fmt.Sprintf("m%04d", i), now)
 		rel, err := s.ReleaseSet(ctx, app.ReleaseSetCommand{SetID: setID, Now: now})
@@ -262,7 +262,7 @@ func TestMemoryStore_TerminalMemberOfLiveSetIsNotEvicted(t *testing.T) {
 	require.True(t, rel.Applied)
 
 	const churn = retainedTerminalClaimCap + 64
-	for i := 0; i < churn; i++ {
+	for i := range churn {
 		id := fmt.Sprintf("churn-%04d", i)
 		retentionAcquire(t, s, id, now, time.Minute, 100000)
 		_, err := s.Release(ctx, app.ReleaseCommand{LeaseID: id, Now: now})
@@ -296,7 +296,7 @@ func TestMemoryStore_TerminalQueueBoundedUnderSameIDLeaseCycles(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 
-	for i := 0; i < 3*retainedTerminalClaimCap; i++ {
+	for range 3 * retainedTerminalClaimCap {
 		retentionAcquire(t, s, "cycle-id", now, time.Minute, 100000)
 		_, err := s.Release(ctx, app.ReleaseCommand{LeaseID: "cycle-id", Now: now})
 		require.NoError(t, err)
@@ -379,7 +379,7 @@ func TestMemoryStore_LiveSetTerminalMembersDoNotConsumeRetentionBudget(t *testin
 	ctx := context.Background()
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 
-	for i := 0; i < retainedTerminalClaimCap; i++ {
+	for i := range retainedTerminalClaimCap {
 		prefix := fmt.Sprintf("blk-%04d", i)
 		retentionAcquireSet(t, s, "blocked-"+prefix, prefix, now)
 		_, err := s.Release(ctx, app.ReleaseCommand{LeaseID: prefix + "-a", Now: now})
@@ -584,14 +584,14 @@ func TestMemoryStore_AllTerminalSetMembersCountAgainstRetentionBudget(t *testing
 	ctx := context.Background()
 	now := time.Date(2026, 7, 14, 12, 0, 0, 0, time.UTC)
 
-	for i := 0; i < retainedTerminalClaimCap; i++ {
+	for i := range retainedTerminalClaimCap {
 		prefix := fmt.Sprintf("atc-%04d", i)
 		retentionAcquireSet(t, s, "atc-set-"+prefix, prefix, now)
 		_, err := s.Release(ctx, app.ReleaseCommand{LeaseID: prefix + "-a", Now: now})
 		require.NoError(t, err)
 	}
 	retentionChurnReleased(t, s, "atc-churn", "retention-rule", retainedTerminalClaimCap+64, now)
-	for i := 0; i < retainedTerminalClaimCap; i++ {
+	for i := range retainedTerminalClaimCap {
 		prefix := fmt.Sprintf("atc-%04d", i)
 		_, err := s.Release(ctx, app.ReleaseCommand{LeaseID: prefix + "-b", Now: now})
 		require.NoError(t, err)
@@ -754,7 +754,7 @@ func TestMemoryStore_RetentionInvariantsHoldUnderSeededRandomOps(t *testing.T) {
 	leaseGen := make(map[string]int64)
 	seq := 0
 
-	for op := 0; op < 700; op++ {
+	for op := range 700 {
 		s := stores[rng.IntN(len(stores))]
 		now = now.Add([]time.Duration{0, 0, 5 * time.Second, 30 * time.Second, 75 * time.Second}[rng.IntN(5)])
 		opNow := now
@@ -833,7 +833,7 @@ func TestMemoryStore_RetentionInvariantsHoldUnderSeededRandomOps(t *testing.T) {
 				leaseGen[s.cfg.StoreID+"\x00"+id] = res.Lease.Generation
 			}
 		default:
-			for i := 0; i < 24; i++ {
+			for i := range 24 {
 				id := fmt.Sprintf("rnd-churn-%d-%02d", seq, i)
 				retentionAcquireRule(t, s, id, "retention-rule", now, time.Minute, 100000)
 				_, err := s.Release(ctx, app.ReleaseCommand{LeaseID: id, Now: opNow})

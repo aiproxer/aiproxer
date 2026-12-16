@@ -9,8 +9,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
 )
 
-func ptrIntForPolicyTest(v int) *int { return &v }
-
 // The decode queue lives in the process-owned limiter (built once at
 // startup, borrowed by every generation), so queue-bound changes are
 // restart-required exactly like server.max_concurrent_decodes (#3126).
@@ -25,15 +23,15 @@ func TestClassify_DecodeQueueLimitsAreRestartRequired(t *testing.T) {
 		{
 			name: "waiters unset to explicit",
 			mutate: func(_, candidate *config.Config) {
-				candidate.Server.MaxDecodeWaiters = ptrIntForPolicyTest(500)
+				candidate.Server.MaxDecodeWaiters = new(500)
 			},
 			want: "server.max_decode_waiters",
 		},
 		{
 			name: "waiters explicit zero (strict) differs from unset",
 			mutate: func(active, candidate *config.Config) {
-				active.Server.MaxDecodeWaiters = ptrIntForPolicyTest(10000)
-				candidate.Server.MaxDecodeWaiters = ptrIntForPolicyTest(0)
+				active.Server.MaxDecodeWaiters = new(10000)
+				candidate.Server.MaxDecodeWaiters = new(0)
 			},
 			want: "server.max_decode_waiters",
 		},
@@ -67,8 +65,8 @@ func TestClassify_DecodeQueueLimitsUnchangedIsNoOp(t *testing.T) {
 
 	active := baseConfig()
 	candidate := baseConfig()
-	active.Server.MaxDecodeWaiters = ptrIntForPolicyTest(0)
-	candidate.Server.MaxDecodeWaiters = ptrIntForPolicyTest(0)
+	active.Server.MaxDecodeWaiters = new(0)
+	candidate.Server.MaxDecodeWaiters = new(0)
 	active.Server.MaxDecodeWait = "3s"
 	candidate.Server.MaxDecodeWait = "3s"
 	changes, err := configreload.Classify(active, candidate)

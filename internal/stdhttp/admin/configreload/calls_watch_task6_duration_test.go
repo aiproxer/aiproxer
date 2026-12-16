@@ -101,7 +101,7 @@ func TestWatchLifecycle_SlowReaderIsolatedByWriteDeadline(t *testing.T) {
 	srv := startTask6Server(t, terminationTestCoordinator{Coordinator: coord})
 
 	const held = 490
-	for i := 0; i < held; i++ {
+	for i := range held {
 		obs := coord.StartObservedALeg(fmt.Sprintf("slow-held-%04d", i), false, leglifecycle.LiveFacts{Principal: "slow", Credential: "slow-key", Frontend: "http"})
 		defer obs.End()
 	}

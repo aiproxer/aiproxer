@@ -82,7 +82,7 @@ func TestValidate_serverLimitsNegativeRejected(t *testing.T) {
 		{"concurrent", config.ServerConfig{MaxConcurrentDecodes: -1}},
 		{"inflight", config.ServerConfig{MaxInflightDecodeBytes: -1}},
 		{"pending", config.ServerConfig{MaxPendingWireEvents: -1}},
-		{"decode_waiters", config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(-1)}},
+		{"decode_waiters", config.ServerConfig{MaxDecodeWaiters: new(-1)}},
 		{"decode_wait", config.ServerConfig{MaxDecodeWait: "bogus"}},
 		{"decode_wait_zero", config.ServerConfig{MaxDecodeWait: "0s"}},
 	}
@@ -116,8 +116,6 @@ func TestValidate_serverLimitsExplicitCustomPreserved(t *testing.T) {
 		t.Fatalf("custom limits mutated: %+v", cfg.Server)
 	}
 }
-
-func ptrIntForTest(v int) *int { return &v }
 
 // Not parallel: pins process-wide GOMAXPROCS to exercise the formula edges.
 func TestServerConfig_effectiveMaxConcurrentDecodesFormula(t *testing.T) {
@@ -157,7 +155,7 @@ func TestServerConfig_effectiveDecodeQueueLimits(t *testing.T) {
 		t.Fatalf("unset EffectiveMaxDecodeWait() = %v, want %v", got, config.DefaultMaxDecodeWait)
 	}
 
-	strict := config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(0), MaxDecodeWait: "500ms"}
+	strict := config.ServerConfig{MaxDecodeWaiters: new(0), MaxDecodeWait: "500ms"}
 	if got := strict.EffectiveMaxDecodeWaiters(); got != 0 {
 		t.Fatalf("explicit zero EffectiveMaxDecodeWaiters() = %d, want 0 (strict fail-fast)", got)
 	}
@@ -165,12 +163,12 @@ func TestServerConfig_effectiveDecodeQueueLimits(t *testing.T) {
 		t.Fatalf("EffectiveMaxDecodeWait() = %v, want 500ms", got)
 	}
 
-	custom := config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(42)}
+	custom := config.ServerConfig{MaxDecodeWaiters: new(42)}
 	if got := custom.EffectiveMaxDecodeWaiters(); got != 42 {
 		t.Fatalf("EffectiveMaxDecodeWaiters() = %d, want 42", got)
 	}
 
-	negative := config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(-3), MaxDecodeWait: "-1s"}
+	negative := config.ServerConfig{MaxDecodeWaiters: new(-3), MaxDecodeWait: "-1s"}
 	if got := negative.EffectiveMaxDecodeWaiters(); got != 0 {
 		t.Fatalf("negative EffectiveMaxDecodeWaiters() = %d, want 0 clamped (strict)", got)
 	}

@@ -619,7 +619,7 @@ func TestLegProviderSourcesDeterministicOnSequenceTies(t *testing.T) {
 			Sequence: 5, Revision: 1, Origin: metering.OriginProvider, MappingRef: "anthropic.messages.v2",
 		})
 	}
-	for attempt := 0; attempt < 25; attempt++ {
+	for attempt := range 25 {
 		sources := legProviderSources(observations)
 		if len(sources) != len(wantOrder) {
 			t.Fatalf("attempt %d: sources = %d, want %d", attempt, len(sources), len(wantOrder))

@@ -56,7 +56,7 @@ func TestDelegatedObservationIdentity_CounterGapsHiddenHTTPAndWatch(t *testing.T
 					if result, err := permit.Commit(new(bulkTestAttempt)); err != nil || result.Canceled {
 						t.Fatalf("commit: %+v %v", result, err)
 					}
-					for i := 0; i < gaps; i++ {
+					for i := range gaps {
 						tenant := "t2"
 						if !grant.Scope.Department.IsUnknown() && i%2 == 0 {
 							tenant = "t1"

@@ -58,7 +58,7 @@ func TestDimensionsKeyMatchesQueryEscapeForBoundaryBytes(t *testing.T) {
 		"\x80\xff",
 		"a~b-c_d.e",
 	}
-	for i := 0; i < 256; i++ {
+	for i := range 256 {
 		cases = append(cases, fmt.Sprintf("x%cy", byte(i)))
 	}
 	for _, value := range cases {

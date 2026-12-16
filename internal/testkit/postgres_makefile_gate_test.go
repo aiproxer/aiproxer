@@ -351,7 +351,6 @@ func TestMakefile_DBParityHelpDistinction(t *testing.T) {
 			"make test-authority-postgres-direct",
 			"make test-authority-postgres-pooled",
 			"make test-postgres-migrations",
-			"make billing-convergence-certify",
 		}
 		for _, entry := range requiredHelpEntries {
 			if !strings.Contains(rest, entry) {

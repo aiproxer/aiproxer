@@ -209,7 +209,7 @@ func TestAdminIPBlocks_PutErrorCategories(t *testing.T) {
 	}
 
 	// ErrIPBlockCapacity: fill to MaxIPBlocks, then try a new entry
-	for i := 0; i < coregeoip.MaxIPBlocks; i++ {
+	for i := range coregeoip.MaxIPBlocks {
 		p := netip.MustParsePrefix(fmt.Sprintf("10.%d.%d.0/24", i/256, i%256))
 		if _, err := blocks.Put(p, 0, ""); err != nil {
 			t.Fatalf("fill blocks[%d]: %v", i, err)

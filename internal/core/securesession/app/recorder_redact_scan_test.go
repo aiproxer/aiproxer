@@ -30,7 +30,7 @@ func TestScanDigestKeys_DepthBoundary(t *testing.T) {
 		"mixed arrays and objects": func(n int) string {
 			var b strings.Builder
 			b.WriteString(`{"k":`)
-			for i := 0; i < n; i++ {
+			for i := range n {
 				if i%2 == 0 {
 					b.WriteByte('[')
 				} else {

@@ -52,7 +52,7 @@ func TestParsePartScanRetainedArgsSurviveSourceMutation(t *testing.T) {
 	require.NoError(t, err)
 	i := bytes.Index(raw, []byte("AAAA"))
 	require.GreaterOrEqual(t, i, 0)
-	for j := 0; j < 4; j++ {
+	for j := range 4 {
 		raw[i+j] = 'Z'
 	}
 	require.Contains(t, string(part.Content), "AAAA")

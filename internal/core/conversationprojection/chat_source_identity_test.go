@@ -227,7 +227,7 @@ func TestChatSourceIdentity_ExclusionMarksOnlyAffectedResultGroup(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, out.Items, 4)
 	want := aipapi.CloneCall(call).Items[1:]
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		want[i].MessageEnvelope.ToolCorrelationUnavailable = true
 	}
 	require.Equal(t, want, out.Items, "the flag is group-wide, but unrelated native correlation and exact arguments stay unchanged")

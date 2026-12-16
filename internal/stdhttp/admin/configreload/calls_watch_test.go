@@ -158,7 +158,7 @@ func TestCallsWatch_LiveUpdateFiltersRedaction(t *testing.T) {
 	strange := coord.StartObservedALeg("watch-strange", false, leglifecycle.LiveFacts{Principal: "alice", Credential: "key", Frontend: "http", Agent: "http://evil/x"})
 	defer strange.End()
 	var second watchTestEvent
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		second = readWatchEvent(t, br)
 		if second.typ == "snapshot" {
 			break
@@ -349,7 +349,7 @@ func TestCallsWatch_AdmissionSharedAndReleased(t *testing.T) {
 		br  *bufio.Reader
 	}
 	heldStreams := make([]held, 0, 32)
-	for i := 0; i < 32; i++ {
+	for i := range 32 {
 		headers := map[string]string{}
 		if i == 0 {
 			headers["X-Test-Watch-Exit"] = "target"

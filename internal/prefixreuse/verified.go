@@ -367,7 +367,7 @@ func (s *Store) stageDecodedFrom(ctx context.Context, in ProbeInput, current His
 		return nil, false
 	}
 	reuse := base.items
-	for i := 0; i < reuse; i++ {
+	for i := range reuse {
 		item, ok := base.itemAt(i)
 		if !ok || decoded[i].SourceIndex != i || decoded[i].Outcome != item.decoded.Outcome {
 			return nil, false

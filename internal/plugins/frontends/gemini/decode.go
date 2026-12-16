@@ -581,7 +581,7 @@ func parsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 	var members [8]partMemberSpan
 	if n, ok := scanObjectMemberSpans(raw, members[:]); ok {
 		var keys [8]partKeySpan
-		for i := 0; i < n; i++ {
+		for i := range n {
 			keys[i] = partKeySpan{members[i].keyLo, members[i].keyHi}
 		}
 		if hasFoldedPartKeyVariantSpans(raw, keys[:n]) {
@@ -804,7 +804,7 @@ func scanPartTopLevelKeys(raw []byte) ([8]partKeySpan, int, bool) {
 	var members [8]partMemberSpan
 	n, ok := scanObjectMemberSpans(raw, members[:])
 	var keys [8]partKeySpan
-	for i := 0; i < n; i++ {
+	for i := range n {
 		keys[i] = partKeySpan{members[i].keyLo, members[i].keyHi}
 	}
 	return keys, n, ok

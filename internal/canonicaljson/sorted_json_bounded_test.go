@@ -200,7 +200,7 @@ func repeatedArray(elem string, count int) string {
 	var b strings.Builder
 	b.Grow(count * (len(elem) + 1))
 	b.WriteByte('[')
-	for i := 0; i < count; i++ {
+	for i := range count {
 		if i != 0 {
 			b.WriteByte(',')
 		}
@@ -215,7 +215,7 @@ func wideObject(keys int) string {
 	var b strings.Builder
 	b.Grow(keys * (len(value) + 16))
 	b.WriteByte('{')
-	for i := 0; i < keys; i++ {
+	for i := range keys {
 		if i != 0 {
 			b.WriteByte(',')
 		}
@@ -229,7 +229,7 @@ func smallObjectArray(count int) string {
 	var b strings.Builder
 	b.Grow(count * 28)
 	b.WriteByte('[')
-	for i := 0; i < count; i++ {
+	for i := range count {
 		if i != 0 {
 			b.WriteByte(',')
 		}
@@ -252,7 +252,7 @@ func compactWideObject(keys int) string {
 	var b strings.Builder
 	b.Grow(keys*11 + 2)
 	b.WriteByte('{')
-	for i := 0; i < keys; i++ {
+	for i := range keys {
 		if i != 0 {
 			b.WriteByte(',')
 		}
@@ -273,12 +273,12 @@ func alternatingChain(depth int, leaf string) string {
 func nestedWideObjects(children, keys int) string {
 	var b strings.Builder
 	b.WriteByte('{')
-	for c := 0; c < children; c++ {
+	for c := range children {
 		if c != 0 {
 			b.WriteByte(',')
 		}
 		fmt.Fprintf(&b, `"c%03d":{`, c)
-		for k := 0; k < keys; k++ {
+		for k := range keys {
 			if k != 0 {
 				b.WriteByte(',')
 			}

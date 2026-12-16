@@ -271,7 +271,7 @@ func testClusterWatchSourceLoss(t *testing.T, admin, runtimeDSN, connectionMode 
 	checkFrame(first.Data)
 	seenA, seenB := false, false
 	var sourceB string
-	for i := 0; i < 30 && !(seenA && seenB); i++ {
+	for i := 0; i < 30 && (!seenA || !seenB); i++ {
 		if i > 0 {
 			ev := visibilityfixture.ReadEvent(t, br)
 			if ev.Type != "snapshot" {

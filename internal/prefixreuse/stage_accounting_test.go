@@ -293,7 +293,7 @@ func TestStageIdenticalReplayAdoptsVerifiedSegments(t *testing.T) {
 	f.start(t)
 	seedDecoded(t, f, view, items)
 	before := f.b.Stats().Bytes
-	for replay := uint64(0); replay < 3; replay++ {
+	for replay := range uint64(3) {
 		req := input(10 + replay)
 		l := f.acquire(t, 10+replay)
 		prefix, err := l.Verify(t.Context(), req, view)

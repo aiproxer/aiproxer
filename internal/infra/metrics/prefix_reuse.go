@@ -8,7 +8,7 @@ import (
 // RegisterPrefixReuse borrows only the process budget, never a generation store.
 // Called once during unpublished process construction, not candidate compilation.
 func (b *Bundle) RegisterPrefixReuse(budget *prefixreuse.Budget) {
-	for d := prefixreuse.Decision(0); d < prefixreuse.DecisionLimit; d++ {
+	for d := range prefixreuse.DecisionLimit {
 		b.Registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Namespace: namespace, Name: "prefix_reuse_decisions_total",
 			Help:        "Content-free prefix decisions. Decode reasons partition enabled HTTP decode opportunities; lookup hits are not codec resumes.",
