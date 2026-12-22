@@ -188,7 +188,7 @@ func TestMeteringCheckpoint_EmptyContinuationCustomerUsageRemainsPreSubmit(t *te
 		Workspace: workspace.NewResolverChain([]aipworkspace.Resolver{voidWS{}}),
 	})
 	ex.SecureSession = testSecureManager(t, memory.New(memory.Options{SimulateDurable: true}), store)
-	ex.StreamUsage = accountingstream.New(&checkpointCustomerCounter{stubStreamCounter{output: accountingapp.CountResult{OutputTokens: 2}}}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&checkpointCustomerCounter{stubStreamCounter{output: accountingapp.CountResult{OutputTokens: 2}}})
 	rec := &recordingMeter{}
 	ex.MeteringRecorder = rec
 	ex.Backends = map[string]execbackend.Backend{
@@ -236,7 +236,7 @@ func TestMeteringCheckpoint_DetachedCustomerUsageRemainsPreSubmit(t *testing.T) 
 	ex := TestExecutor()
 	ex.Store = store
 	ex.Bus = hooks.New(hooks.Config{SubmitHooks: []sdkhooks.SubmitHook{mutateSubmitHook{}}})
-	ex.StreamUsage = accountingstream.New(&checkpointCustomerCounter{stubStreamCounter{output: accountingapp.CountResult{OutputTokens: 2}}}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&checkpointCustomerCounter{stubStreamCounter{output: accountingapp.CountResult{OutputTokens: 2}}})
 	rec := &recordingMeter{}
 	ex.MeteringRecorder = rec
 	ex.Backends = map[string]execbackend.Backend{

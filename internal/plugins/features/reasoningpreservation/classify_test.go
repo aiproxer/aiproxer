@@ -74,6 +74,8 @@ func classifyTurns(t *testing.T, messages []aipapi.Message, artifacts []reasonin
 			class = reasoningpreservation.ClassMissing
 		case reasoningpreservation.OutcomePreserved:
 			class = reasoningpreservation.ClassPreserved
+		case reasoningpreservation.OutcomeLossyEcho:
+			class = reasoningpreservation.ClassLossyEcho
 		case reasoningpreservation.OutcomeConflicting:
 			class = reasoningpreservation.ClassConflicting
 		case reasoningpreservation.OutcomeAmbiguous:
@@ -141,7 +143,7 @@ func TestClassifyItemTurns_conflictingContent(t *testing.T) {
 	}
 }
 
-func TestClassifyItemTurns_conflictingPlacement(t *testing.T) {
+func TestClassifyItemTurns_lossyPlacement(t *testing.T) {
 	t.Parallel()
 	stored := reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "stored-thought", "", nil)
 	anchor := anchorFor(t, aipapi.TextPart("before"), aipapi.TextPart("after"))
@@ -157,12 +159,16 @@ func TestClassifyItemTurns_conflictingPlacement(t *testing.T) {
 		aipapi.TextPart("after"),
 	)
 	got := classifyTurns(t, []aipapi.Message{client}, artifacts)
-	if len(got) != 1 || got[0].Classification != reasoningpreservation.ClassConflicting {
-		t.Fatalf("got=%+v want conflicting placement", got)
+	// Same reasoning part placed after "before" instead of at the recorded
+	// boundary: ordinal plaintext identity makes it a derivable lossy echo;
+	// the upgrade restores the recorded boundary. No identity proof beyond
+	// plaintext is needed.
+	if len(got) != 1 || got[0].Classification != reasoningpreservation.ClassLossyEcho {
+		t.Fatalf("got=%+v want lossy_echo placement", got)
 	}
 }
 
-func TestClassifyItemTurns_conflictingDialect(t *testing.T) {
+func TestClassifyItemTurns_lossyDialect(t *testing.T) {
 	t.Parallel()
 	anchor := anchorFor(t, aipapi.TextPart("visible answer"))
 	artifacts := []reasoningpreservation.TurnArtifact{
@@ -174,8 +180,11 @@ func TestClassifyItemTurns_conflictingDialect(t *testing.T) {
 		aipapi.TextPart("visible answer"),
 	)
 	got := classifyTurns(t, []aipapi.Message{client}, artifacts)
-	if len(got) != 1 || got[0].Classification != reasoningpreservation.ClassConflicting {
-		t.Fatalf("got=%+v want conflicting dialect", got)
+	// Same extracted plaintext in a different dialect is a derivable lossy
+	// echo (e.g. a chat-frontend text echo of a foreign-dialect artifact),
+	// not a conflict: plaintext equality is dialect-agnostic.
+	if len(got) != 1 || got[0].Classification != reasoningpreservation.ClassLossyEcho {
+		t.Fatalf("got=%+v want lossy_echo dialect", got)
 	}
 }
 

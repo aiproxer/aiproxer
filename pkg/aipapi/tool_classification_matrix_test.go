@@ -47,6 +47,7 @@ var harnessAliasMatrix = []harnessAlias{
 	{"codex", "apply_patch", aipapi.ToolCategoryFileEdit, true},
 	{"codex", "grep", aipapi.ToolCategoryFileSearch, false},
 	{"codex", "glob", aipapi.ToolCategoryFileSearch, false},
+	{"codex", "shell", aipapi.ToolCategoryOSCommand, true},
 	{"codex", "web_search", aipapi.ToolCategoryWebAccess, false},
 	{"codex", "notebook_read", aipapi.ToolCategoryFileRead, false},
 	{"codex", "notebook_edit", aipapi.ToolCategoryFileEdit, true},
@@ -77,6 +78,11 @@ var harnessAliasMatrix = []harnessAlias{
 	{"pi", "background_process", aipapi.ToolCategoryOSCommand, true},
 	{"pi", "interactive_terminal", aipapi.ToolCategoryOSCommand, true},
 	{"pi", "powershell", aipapi.ToolCategoryOSCommand, true},
+
+	// Goose developer extension (text file reads go through shell).
+	{"goose", "shell", aipapi.ToolCategoryOSCommand, true},
+	{"goose", "edit", aipapi.ToolCategoryFileEdit, true},
+	{"goose", "tree", aipapi.ToolCategoryFileSearch, false},
 
 	// Cline.
 	{"cline", "execute_command", aipapi.ToolCategoryOSCommand, true},

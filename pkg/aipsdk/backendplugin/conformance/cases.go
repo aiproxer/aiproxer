@@ -28,6 +28,8 @@ func RunWith(ctx context.Context, svc backendplugin.Service, opts Options) Repor
 	rep.Results = append(rep.Results, caseEconomicV2Contract())
 	if !opts.SkipExecute {
 		rep.Results = append(rep.Results, caseExecuteOrdering(ctx, svc, opts))
+		rep.Results = append(rep.Results, caseAccountingEvidenceNegotiated(ctx, svc, opts))
+		rep.Results = append(rep.Results, caseAccountingEvidenceUnnegotiated(ctx, svc, opts))
 	}
 	rep.Results = append(rep.Results, caseCountBilling(ctx, svc, opts))
 	rep.Results = append(rep.Results, caseClose(ctx, svc, opts))

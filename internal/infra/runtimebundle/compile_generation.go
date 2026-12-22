@@ -242,7 +242,6 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 			KeepaliveWheel:       keepaliveWheel,
 			IdentityBlocks:       identityBlocksForGeneration(cand),
 			SecureSessionStore:   cand.security.secureSessionStore,
-			UsageAuthority:       adaptAccountingAuthorityQueries(cand.process.usageAuthority),
 			ConcurrencyAuthority: cpadmin.AdaptConcurrencyAuthorityQueries(cand.process.concurrencyAuthority),
 			GeoIP:                geoInput,
 			IPBlocks:             cand.process.ipBlocks,
@@ -344,11 +343,6 @@ func compileGenerationCandidate(ctx context.Context, in GenerationCompileInput, 
 		src = ps.cfg
 	}
 	if err := src.ControlPlane.ValidateAsyncOptionalUsage(); err != nil {
-		return generationCandidate{}, nil, err
-	}
-	// Structural guard for every compile path: a candidate that requires
-	// accounting-authority evidence needs the captured port to receive it.
-	if err := validateRequiredAuthorityEvidenceWiring(src, ps.UsageAuthority); err != nil {
 		return generationCandidate{}, nil, err
 	}
 	frozen, err := freezeConfig(src)

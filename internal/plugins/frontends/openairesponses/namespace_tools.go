@@ -3,6 +3,7 @@ package openairesponses
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/toolprovenance"
@@ -89,12 +90,8 @@ func (m *namespaceToolMapping) clone() *namespaceToolMapping {
 	}
 	out := newNamespaceToolMapping()
 	out.namespaceCount, out.memberCount, out.historyMembers = m.namespaceCount, m.memberCount, m.historyMembers
-	for k, v := range m.byProjected {
-		out.byProjected[k] = v
-	}
-	for k, v := range m.byOrigin {
-		out.byOrigin[k] = v
-	}
+	maps.Copy(out.byProjected, m.byProjected)
+	maps.Copy(out.byOrigin, m.byOrigin)
 	for k := range m.declared {
 		out.declared[k] = struct{}{}
 	}

@@ -15,10 +15,11 @@ import (
 // exposes provider evidence through the host-only V2 seam. It is deliberately
 // local to the generic codec and has no concrete provider SDK dependency.
 type providerEventStream struct {
-	mu     sync.Mutex
-	events []aipapi.Event
-	index  int
-	closed bool
+	mu          sync.Mutex
+	events      []aipapi.Event
+	index       int
+	terminalErr error
+	closed      bool
 	*coremetering.ProviderEvidenceBuffer
 }
 
@@ -29,8 +30,27 @@ var (
 )
 
 func newProviderEventStream(events []aipapi.Event, mapping string) aipapi.ManagedEventStream {
-	s := &providerEventStream{events: append([]aipapi.Event(nil), events...), ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer()}
-	for index, event := range s.events {
+	s := &providerEventStream{
+		events:                 append([]aipapi.Event(nil), events...),
+		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
+	}
+	return addProviderEvidenceDrafts(s, events, mapping)
+}
+
+// newProviderEventStreamPreOutputFailure retains provider usage evidence from a
+// failed response resource without emitting any canonical event: the failed
+// attempt is recoverable pre-output, so the runtime fails over and records the
+// incurred provider cost from the retained economic observation.
+func newProviderEventStreamPreOutputFailure(events []aipapi.Event, mapping string, terminalErr error) aipapi.ManagedEventStream {
+	s := &providerEventStream{
+		terminalErr:            terminalErr,
+		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
+	}
+	return addProviderEvidenceDrafts(s, events, mapping)
+}
+
+func addProviderEvidenceDrafts(s *providerEventStream, events []aipapi.Event, mapping string) aipapi.ManagedEventStream {
+	for index, event := range events {
 		if event.Kind != aipapi.EventUsageDelta {
 			continue
 		}
@@ -53,6 +73,11 @@ func (s *providerEventStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.index >= len(s.events) {
+		if !s.closed && s.terminalErr != nil {
+			err := s.terminalErr
+			s.terminalErr = nil
+			return aipapi.Event{}, err
+		}
 		return aipapi.Event{}, io.EOF
 	}
 	event := s.events[s.index]

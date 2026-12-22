@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
-	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
@@ -23,8 +22,6 @@ func CompileGenerationContribution(cfg *config.Config, prod ProductionOptions, n
 	if cfg != nil {
 		if v := strings.TrimSpace(cfg.Accounting.Concurrency.SnapshotVersion); v != "" {
 			version = v
-		} else if v := strings.TrimSpace(cfg.Accounting.Authority.SnapshotVersion); v != "" {
-			version = v
 		}
 	}
 	contrib := runtimegen.GenerationContribution{
@@ -36,15 +33,6 @@ func CompileGenerationContribution(cfg *config.Config, prod ProductionOptions, n
 		AttemptRegistrations:    append([]authority.AttemptRegistration(nil), prod.AttemptRegistrations...),
 		ConcurrencyRegistration: prod.ConcurrencyRegistration,
 		MaxActiveRequests:       maxActiveFromConfig(cfg),
-	}
-	if prod.HasAuthorityOverrides() && prod.UsageLimits != nil {
-		request, attempt := runtime.UsageAuthorityRegistrations(prod.UsageLimits)
-		if len(contrib.RequestRegistrations) > 0 || contrib.ConcurrencyRegistration != nil || contrib.MaxActiveRequests > 0 {
-			contrib.RequestRegistrations = append(contrib.RequestRegistrations, *request)
-		}
-		if len(contrib.AttemptRegistrations) > 0 {
-			contrib.AttemptRegistrations = append(contrib.AttemptRegistrations, *attempt)
-		}
 	}
 	return contrib
 }

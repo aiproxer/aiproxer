@@ -161,9 +161,9 @@ func (tr *algTrace) snapshot() []algTraceItem {
 }
 
 // firstIndex returns the sequence number of the first matching observation, or -1.
-func (tr *algTrace) firstIndex(stage, kind, text string) int {
+func (tr *algTrace) firstIndex(stage, text string) int {
 	for _, it := range tr.snapshot() {
-		if it.stage == stage && it.kind == kind && it.text == text {
+		if it.stage == stage && it.kind == string(aipapi.EventTextDelta) && it.text == text {
 			return it.seq
 		}
 	}
@@ -691,8 +691,8 @@ func algAssertObservationOrder(t *testing.T, tr *algTrace, frames []algWireFrame
 	t.Helper()
 
 	items := tr.snapshot()
-	hookAt := tr.firstIndex(algTraceStageHook, string(aipapi.EventTextDelta), publishedText)
-	obsAt := tr.firstIndex(algTraceStageObserve, string(aipapi.EventTextDelta), publishedText)
+	hookAt := tr.firstIndex(algTraceStageHook, publishedText)
+	obsAt := tr.firstIndex(algTraceStageObserve, publishedText)
 	if hookAt < 0 {
 		t.Fatalf("response-part hook never observed the published text %q; trace=%+v", publishedText, items)
 	}
@@ -821,7 +821,7 @@ func TestPreferredProtocolE2E_streamedTextThenCompletionDoesNotDuplicate(t *test
 	// Row 20: the ordinary text is observed through the real seams before the
 	// backend terminal, not buffered until completion because the strategy is on.
 	items := tr.snapshot()
-	textObserved := tr.firstIndex(algTraceStageObserve, string(aipapi.EventTextDelta), algStreamedText)
+	textObserved := tr.firstIndex(algTraceStageObserve, algStreamedText)
 	if textObserved < 0 {
 		t.Fatalf("final-stream observation never observed the streamed text; trace=%+v", items)
 	}
@@ -829,7 +829,7 @@ func TestPreferredProtocolE2E_streamedTextThenCompletionDoesNotDuplicate(t *test
 	if finishObserved < 0 || textObserved >= finishObserved {
 		t.Fatalf("ordinary text must be observed before the backend terminal; text=%d finish=%d trace=%+v", textObserved, finishObserved, items)
 	}
-	textHooked := tr.firstIndex(algTraceStageHook, string(aipapi.EventTextDelta), algStreamedText)
+	textHooked := tr.firstIndex(algTraceStageHook, algStreamedText)
 	if textHooked < 0 || textHooked >= textObserved {
 		t.Fatalf("the response-part hook must run before the final-stream observation; hook=%d observe=%d trace=%+v", textHooked, textObserved, items)
 	}
@@ -1850,8 +1850,8 @@ func algAssertEarlyStreamOrder(t *testing.T, tr *algTrace, frames []algWireFrame
 	t.Helper()
 
 	items := tr.snapshot()
-	hookAt := tr.firstIndex(algTraceStageHook, string(aipapi.EventTextDelta), text)
-	obsAt := tr.firstIndex(algTraceStageObserve, string(aipapi.EventTextDelta), text)
+	hookAt := tr.firstIndex(algTraceStageHook, text)
+	obsAt := tr.firstIndex(algTraceStageObserve, text)
 	if hookAt < 0 || obsAt < 0 {
 		t.Fatalf("the streamed text never crossed both internal stages (hook=%d observe=%d); trace=%+v", hookAt, obsAt, items)
 	}

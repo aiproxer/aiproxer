@@ -340,7 +340,7 @@ func bf701PublicationStageBlocked(t *testing.T) {
 		expectedOrigin:   attempt,
 		callerFence:      func() bool { return true },
 		publishable:      blocked,
-		acceptedNormal: func(cctx context.Context, _ aipapi.Event, _ bool) error {
+		acceptedNormal: func(cctx context.Context, _ bool) error {
 			return stream.terminal.stagePendingCompletion(cctx, attempt, p, facts.terminalFacts(), pendingPublication{
 				prepared:    prep.prepared,
 				facts:       facts,

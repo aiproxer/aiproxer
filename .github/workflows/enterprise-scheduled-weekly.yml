@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [race-billing, race-billingstore, race-support, release-gates, billing-schema, vulnerability]
+        lane: [release-gates, vulnerability]
     uses: ./.github/workflows/enterprise-verification.yml
     with:
       lane: ${{ matrix.lane }}

@@ -320,9 +320,9 @@ func (ah *acceptanceHost) reload(t *testing.T) sdkreload.Result {
 }
 
 // doClient drives one client request through the real HTTP handler stack.
-func (ah *acceptanceHost) doClient(t *testing.T, method, path, body string, headers map[string]string) (int, http.Header, string) {
+func (ah *acceptanceHost) doClient(t *testing.T, path, body string, headers map[string]string) (int, http.Header, string) {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	for key, value := range headers {
 		req.Header.Set(key, value)

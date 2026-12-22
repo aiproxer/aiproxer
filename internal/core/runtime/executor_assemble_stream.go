@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
@@ -77,6 +78,7 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 		terminal:         terminal,
 		recovery:         plan.progress,
 	}
+	responsePipeline.continuationObserver, _ = routing.ContinuationSurfaceObserverFromContext(ctx)
 	terminal.spillRelease = spill.ReleaseCallback(ctx)
 	terminal.continuationTransaction = func(cctx context.Context, intent terminaldecision.ContinuationIntent) (bool, error) {
 		return runContinuationTransaction(cctx, terminal, rs, intent)
@@ -134,6 +136,9 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if !responsePipeline.continuationSuppressed {
+		notifyAttemptContinuationSurface(responsePipeline.continuationObserver, tx.slot.snapshot(), true)
 	}
 
 	return stream, nil

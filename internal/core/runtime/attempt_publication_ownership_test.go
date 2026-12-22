@@ -8,7 +8,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
@@ -157,7 +156,7 @@ func TestAcquisitionRollback_Idempotence(t *testing.T) {
 	}
 
 	// Call Rollback once
-	tx.Rollback(context.Background(), sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeFailed, aipapi.Event{})
+	tx.Rollback(context.Background(), sdkterminal.CommandBackendOpenFailure, authorityDispositionReleaseOnly, usageevidence.LegOutcomeFailed, aipapi.Event{})
 
 	if !tx.completed {
 		t.Error("expected attemptTx to be marked completed")
@@ -170,5 +169,5 @@ func TestAcquisitionRollback_Idempotence(t *testing.T) {
 	}
 
 	// Double call should be a safe no-op (idempotency check)
-	tx.Rollback(context.Background(), sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeFailed, aipapi.Event{})
+	tx.Rollback(context.Background(), sdkterminal.CommandBackendOpenFailure, authorityDispositionReleaseOnly, usageevidence.LegOutcomeFailed, aipapi.Event{})
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -140,13 +141,7 @@ func scanDigestKeys(s string) ([]string, bool) {
 			return nil, false
 		}
 		i = next
-		seen := false
-		for _, k := range keys {
-			if k == key {
-				seen = true
-				break
-			}
-		}
+		seen := slices.Contains(keys, key)
 		if !seen {
 			keys = append(keys, key)
 			if len(keys) > maxScanDigestKeys {

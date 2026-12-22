@@ -2,6 +2,7 @@ package aipruntime
 
 import (
 	"io"
+	"net/http"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
@@ -28,6 +29,16 @@ type Options struct {
 	ConfigPath string
 	// LogWriter receives bootstrap logger output; nil means discard for library use.
 	LogWriter io.Writer
+	// HTTPClient overrides the shared upstream HTTP client used by backends
+	// and verified native transports. Nil uses the standard client. The
+	// supplied transport receives provider credentials for configured
+	// upstream origins, so it must preserve request URLs and headers;
+	// rewrite destinations only at the transport boundary. It applies to
+	// the built runtime; validation and inspection entry points that build
+	// process services without a runtime keep the standard client. A
+	// non-nil HTTPClient.Timeout also bounds long-lived streaming upstream
+	// responses.
+	HTTPClient *http.Client
 
 	// MeteringRecorder overrides the config-built metering journal recorder.
 	MeteringRecorder metering.Recorder
@@ -42,8 +53,8 @@ type Options struct {
 	AttemptRegistrations    []authority.AttemptRegistration
 	ConcurrencyRegistration *authority.ConcurrencyRegistration
 
-	// UsageSnapshotSource supplies the usage-authority source-fetch metadata
-	// view for publication and RefreshSnapshots. It is not enforcement evidence;
+	// UsageSnapshotSource supplies the usage source-fetch metadata view for
+	// publication and RefreshSnapshots. It is not enforcement evidence;
 	// executable generations bind descriptor-bound registrations instead.
 	UsageSnapshotSource economics.RuleSnapshotSource
 	// ConcurrencySnapshotSource supplies the concurrency source-fetch metadata
@@ -71,30 +82,6 @@ type Options struct {
 	// EnterpriseCapabilities declares provided capabilities; nil fails closed
 	// for Enterprise-only accounting keys. BuildWithBilling declares billing.
 	EnterpriseCapabilities []EnterpriseCapability
-	// UsageLimits is the caller-owned admission, settlement, release, and usage
-	// port shared by all generations of the host. Nil admits all requests;
-	// a typed-nil port is rejected before I/O.
-	//
-	// Borrowed-attachment contract. One mutable instance is bound to exactly one
-	// host build attempt, not merely one successful host: do not share it across
-	// concurrent hosts or reuse it after a failed build or a closed host, and
-	// distinct wrappers around one mutable service do not isolate it. Before
-	// passing the port its owner must stop and join any external calls or
-	// background producers. The runtime never closes the port or its store and
-	// never registers it as an owned resource. Startup setters (the only
-	// reconfiguration surface, probed from the optional method sets below) run
-	// once before any authority operation and are never re-run during service or
-	// reload; a retained callback becomes unusable after failed assembly or host
-	// teardown and the owner retires the instance. A setter-less port is not
-	// restricted by this rule; its own storage/scope contract decides sharing.
-	//
-	// Optional surfaces, each publicly nameable by a closed module:
-	//   - controlplane.AccountingStatusReader: readiness status component;
-	//   - Limits and Decisions: protected admin queries (disabled when absent),
-	//     returning UsageLimitStatusResult and UsageDecisionHistoryResult;
-	//   - SetStageMetrics(UsageStageMetrics): process stage metrics;
-	//   - SetEvidenceSink(aipsdk/authority.EvidenceSink): process evidence.
-	UsageLimits UsageLimits
 	// IngressAdmission is borrowed for the host lifetime. It must be safe for
 	// concurrent calls and must outlive active HTTP handlers and WebSocket turns.
 	// Nil retains the stock allow-all behavior; the runtime does not close it.

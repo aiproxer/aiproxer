@@ -534,7 +534,9 @@ func TestRestore_StateError_InvalidArtifact(t *testing.T) {
 func TestRestore_Unrepresentable_UnsupportedDialect(t *testing.T) {
 	t.Parallel()
 	call, arts := missingRestoreFixture(t)
-	// Make artifact dialect unsupported: only OpenAIChatTextV1 is supported
+	// Make artifact dialect unsupported: only OpenAIChatTextV1 is supported.
+	// A signature beside plaintext is capsule-bearing and stays
+	// unbridgeable to chat.
 	arts[0].Reasoning[0].Part.Reasoning.Dialect = aipapi.ReasoningDialectAnthropicThinkingV1
 	arts[0].Reasoning[0].Part.Reasoning.Signature = "sig"
 	res, err := reasoningpreservation.RestoreMissingReasoning(reasoningpreservation.RestoreInput{
@@ -581,6 +583,30 @@ func TestPollAndRestore_UnaffectedByStateError_UnrepresentableSplit(t *testing.T
 	})
 	require.True(t, resRestore.Exclude)
 	require.Equal(t, "unrepresentable_replay", resRestore.ReasonCode)
+}
+
+// Claim: compression poll stays native-only even when a Chat
+// candidate declares a foreign dialect as bridgeable: an unsigned
+// plaintext Anthropic artifact pending compression must be skipped
+// by poll (no Poll call), because surrogate replay requires native
+// support, not a bridge declaration evaluated on the stripped call.
+// Mutant: treat declared bridgeable dialects as native support ->
+// poll proceeds.
+func TestPoll_BridgeableDialectInChatSupportSkipsPoll(t *testing.T) {
+	t.Parallel()
+	cfg := pollTestConfig(t)
+	cs := storeForSubmit(t, cfg)
+	p := reasoningpreservation.NewSessionPartition("sess-bridgeable-poll")
+	call, arts := missingRestoreFixture(t)
+	arts[0].Reasoning[0].Part.Reasoning.Dialect = aipapi.ReasoningDialectAnthropicThinkingV1
+	arts[0].CreatedAt = time.Now().UTC()
+	setupPollPendingForFixture(t, cs, p, arts[0])
+	snap, _ := cs.Snapshot(context.Background(), p)
+	poller := &pollTestPoller{result: auxiliary.PollResult{State: auxiliary.PollPending}}
+	svc := reasoningpreservation.CompressionServices{Client: poller, Poller: poller, EgressPolicy: pollTestEgress{}, Sanitizer: pollTestSan{}}
+	resPoll := reasoningpreservation.PollOnceForMatchingArtifact(context.Background(), &call, cs, p, snap, fullChatSupport(), svc)
+	require.Equal(t, reasoningpreservation.PollKindNoPending, resPoll.Kind)
+	require.Equal(t, 0, poller.PollCount(), "bridgeable-but-not-native dialect must be skipped, no poll")
 }
 
 func TestPollOnce_CompletedCarriesPollerPayload(t *testing.T) {

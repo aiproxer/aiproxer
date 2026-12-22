@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/runtimegen"
@@ -60,6 +59,15 @@ func (s remediationBindConc) ReleaseLease(context.Context, authority.LeaseReleas
 
 func (s remediationBindConc) QueryLeases(context.Context, authority.LeaseQuery) (authority.LeasePage, error) {
 	return authority.LeasePage{}, nil
+}
+
+func findBoundVersion(versions []economics.PolicySnapshotRef, evidenceID string) *economics.PolicySnapshotRef {
+	for i := range versions {
+		if versions[i].ID == evidenceID && versions[i].PolicyID == evidenceID {
+			return &versions[i]
+		}
+	}
+	return nil
 }
 
 func TestRemediation_BindBeforeAdmitUsesBoundGeneration(t *testing.T) {
@@ -127,12 +135,11 @@ func TestRemediation_BindBeforeAdmitUsesBoundGeneration(t *testing.T) {
 	if st.ExecutableGen.Version != "bind-g1" {
 		t.Fatal("in-flight binding must remain on old generation")
 	}
-	res := usagelimit.AdmissionResult{}
-	ex.applyGenerationBoundVersionFrom(st.ExecutableGen, &res)
-	if res.BoundVersion.ID != boundEvidence || res.BoundVersion.Version != "bind-g1" {
-		t.Fatalf("settlement evidence must name bound generation objects: %+v", res.BoundVersion)
+	bound := findBoundVersion(st.Decision.BoundVersions, boundEvidence)
+	if bound == nil || bound.Version != "bind-g1" {
+		t.Fatalf("settlement evidence must name bound generation objects: %+v", st.Decision.BoundVersions)
 	}
-	if res.BoundVersion.Version == pub.CurrentExecutable().Version {
+	if bound.Version == pub.CurrentExecutable().Version {
 		t.Fatal("mid-flight refresh must not rewrite bound settlement evidence")
 	}
 	coord := ex.requestCoordinatorFor(st)

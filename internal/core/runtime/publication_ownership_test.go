@@ -12,7 +12,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
@@ -96,25 +95,13 @@ func TestPublicationSchedule_CancelAfterRegisterBeforePrepare(t *testing.T) {
 	}
 
 	svc := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Reserved:       true,
-			ReservationID:  "res-1",
-			SelectedRuleID: "rule-1",
-		},
+		admitResult: testReserveRequestDecision("res-1"),
 	}
-	state := attemptAuthorityState{
-		admissionInput: usagelimit.AdmissionInput{
-			Correlation: controlplane.Correlation{TraceID: "trace-sched-1", ALegID: "aleg-sched-1", BLegID: "bleg-sched-1", RequestID: "req-sched-1"},
-		},
-		admissionResult: usagelimit.AdmissionResult{
-			Reserved:       true,
-			ReservationID:  "res-1",
-			SelectedRuleID: "rule-1",
-		},
-	}
+	state := testAuthorityStateForDecision(testReserveRequestDecision("res-1"))
+	state.correlation = controlplane.Correlation{TraceID: "trace-sched-1", ALegID: "aleg-sched-1", BLegID: "bleg-sched-1", RequestID: "req-sched-1"}
 	ex := TestExecutor()
-	ex.UsageAuthority = svc
-	lc := ex.newAttemptAuthorityLifecycle(state, routing.AttemptCandidate{Key: "backend:m", Primary: routing.Primary{Backend: "backend", Model: "m"}})
+	installTestAttemptAuthority(ex, svc)
+	lc := testAuthorityLifecycle(ex, state, routing.AttemptCandidate{Key: "backend:m", Primary: routing.Primary{Backend: "backend", Model: "m"}})
 	lc.backendAttempted.Store(true)
 
 	var billingAppends atomic.Int32

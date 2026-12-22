@@ -76,14 +76,24 @@ func geminiNativeMeasures(u *genai.GenerateContentResponseUsageMetadata) []sdkme
 	// non-zero value can be distinguished from an omitted field; the detail
 	// list is emitted independently below and must not imply an aggregate.
 	if u.ToolUsePromptTokenCount > 0 {
-		value := sdkmetering.Decimal{Coefficient: strconv.FormatInt(int64(u.ToolUsePromptTokenCount), 10)}
-		measures = append(measures, sdkmetering.Measure{
-			Key:   sdkmetering.ComponentKey{Direction: sdkmetering.DirectionInput, Component: "grounded_tool_token", Unit: sdkmetering.UnitToken, SchemaID: "gemini.usage.v2"},
-			Value: &value, Quality: sdkmetering.QualityObserved, MethodRef: "gemini.usage.grounded_tool.v2",
-		})
+		measures = append(measures, GroundedToolTokenMeasure(int64(u.ToolUsePromptTokenCount)))
 	}
 	appendMap(tool, sdkmetering.DirectionInput, "grounded_tool")
 	return measures
+}
+
+// GroundedToolTokenMeasure builds the documented V2 measure for an explicitly
+// reported grounded tool-use token count, including an explicit zero. A caller
+// whose source cannot distinguish an omitted scalar from zero (the streaming
+// SDK type) must call it only for a positive count. Streaming and native batch
+// projections share this constructor so both surfaces emit the same measure
+// identity.
+func GroundedToolTokenMeasure(tokens int64) sdkmetering.Measure {
+	value := sdkmetering.Decimal{Coefficient: strconv.FormatInt(tokens, 10)}
+	return sdkmetering.Measure{
+		Key:   sdkmetering.ComponentKey{Direction: sdkmetering.DirectionInput, Component: "grounded_tool_token", Unit: sdkmetering.UnitToken, SchemaID: "gemini.usage.v2"},
+		Value: &value, Quality: sdkmetering.QualityObserved, MethodRef: "gemini.usage.grounded_tool.v2",
+	}
 }
 
 func geminiNativeEvidence(u *genai.GenerateContentResponseUsageMetadata) []sdkmetering.SafeEvidenceField {

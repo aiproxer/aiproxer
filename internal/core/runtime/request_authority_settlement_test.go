@@ -74,12 +74,12 @@ func (p *settleRecordingRequestProvider) ReleaseRequest(context.Context, authori
 func TestSettleRequestAuthority_PassesFrontendEgressFact(t *testing.T) {
 	t.Parallel()
 
-	prov := &settleRecordingRequestProvider{id: "usage-authority-request"}
+	prov := &settleRecordingRequestProvider{id: "test-request-provider"}
 	ex := &Executor{}
 	ex.Now = func() time.Time { return time.Unix(50, 0).UTC() }
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{
 		Slots: []authoritycoord.RequestSlot{{
-			ID: "usage-authority-request", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,
+			ID: "test-request-provider", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,
 		}},
 	}
 

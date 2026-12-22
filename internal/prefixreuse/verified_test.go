@@ -27,11 +27,10 @@ func TestValueOwner_ReferenceFieldsRequireExplicitHandling(t *testing.T) {
 	} {
 		t.Run(tc.typ.Name(), func(t *testing.T) {
 			handled := make(map[string]bool)
-			for _, name := range strings.Fields(tc.fields) {
+			for name := range strings.FieldsSeq(tc.fields) {
 				handled[name] = true
 			}
-			for i := range tc.typ.NumField() {
-				field := tc.typ.Field(i)
+			for field := range tc.typ.Fields() {
 				switch field.Type.Kind() {
 				case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr, reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
 					continue

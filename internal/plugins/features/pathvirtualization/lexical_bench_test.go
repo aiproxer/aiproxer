@@ -28,6 +28,7 @@ package pathvirtualization_test
 // and is expressed in allocations, which are host-independent.
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization"
@@ -99,6 +100,7 @@ var (
 	benchSinkValue   string
 	benchSinkMatch   bool
 	benchSinkResult  pathvirtualization.ExpandResult
+	benchSinkStats   pathvirtualization.TextStats
 )
 
 // BenchmarkClassifyPathLongRoots is requirement 9.4's "path parsing" benchmark: the
@@ -187,6 +189,28 @@ func BenchmarkPathPrefixMatch(b *testing.B) {
 				benchSinkValue, benchSinkResult = mapping.ExpandPath(virtualPath)
 			}
 		})
+	}
+}
+
+// BenchmarkVirtualizeTextNoMatchTrailingSeparatorRoot measures the V2
+// no-match scan against a root spelled with a long trailing-separator run:
+// the matchable prefix is a property of the set, so one scan must pay for it
+// once per entry, not once per candidate position. A super-linear
+// implementation shows up here as ns/op growing with the separator run
+// rather than with the text alone.
+func BenchmarkVirtualizeTextNoMatchTrailingSeparatorRoot(b *testing.B) {
+	root := benchPOSIXWorktreeRoot + strings.Repeat("/", 4096)
+	set, _, err := pathvirtualization.NewMappingSet(root)
+	if err != nil {
+		b.Fatalf("NewMappingSet: %v", err)
+	}
+	if mappings := set.Mappings(); len(mappings) != 1 || !mappings[0].Active {
+		b.Fatalf("fixture root must derive one active mapping, got %+v", mappings)
+	}
+	text := strings.Repeat(" x", 2048)
+	b.ReportAllocs()
+	for b.Loop() {
+		benchSinkValue, benchSinkStats = pathvirtualization.VirtualizeText(text, set)
 	}
 }
 

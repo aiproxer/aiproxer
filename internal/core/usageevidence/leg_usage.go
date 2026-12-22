@@ -1,11 +1,15 @@
 package usageevidence
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
@@ -25,6 +29,91 @@ const LegUsageFamilyGeneric = "canonical"
 // observations when no provider usage survived.
 const LegUsageFamilyLocal = "local_boundary"
 
+// Counted keys name the non-token counted dimensions carried in
+// LegUsage.Counted. The strings are the former per-dimension JSON tag
+// names, unchanged, and mirror the enterprise rating counted keys.
+const (
+	CountedImageIn         = "image_in"
+	CountedImageOut        = "image_out"
+	CountedAudioIn         = "audio_in"
+	CountedAudioOut        = "audio_out"
+	CountedVideoInSeconds  = "video_in_seconds"
+	CountedVideoOutSeconds = "video_out_seconds"
+	CountedVideoInFrames   = "video_in_frames"
+	CountedVideoOutFrames  = "video_out_frames"
+)
+
+// reservedCountedKeys is the flat stamp namespace downstream
+// billing writes token quantities into: the token quantity names
+// plus the split-unknown and provider-reported stamps. A Counted
+// key in this set, or under the tool_calls. prefix those stamps also
+// use, would collide in that flat map and in generic counted
+// pricing, so validation rejects it. metering has no constants for
+// this stamp namespace (its Component* names, such as input_token and
+// cache_read_input_token, differ), so the carrier uses literals
+// mirroring the stamps. This set is the single source for the
+// reservation: consumers classify counted keys through
+// ClassifyCountedKey instead of mirroring it.
+var reservedCountedKeys = map[string]struct{}{
+	"input_uncached":               {},
+	"cache_read":                   {},
+	"cache_write":                  {},
+	"cache_write_5m":               {},
+	"cache_write_1h":               {},
+	"output_visible":               {},
+	"reasoning":                    {},
+	"tool_tokens":                  {},
+	"provider_reported":            {},
+	"input_uncached_split_unknown": {},
+}
+
+func isReservedCountedKey(key string) bool {
+	if strings.HasPrefix(key, "tool_calls.") {
+		return true
+	}
+	_, ok := reservedCountedKeys[key]
+	return ok
+}
+
+// CountedKeyProblem classifies a counted-dimension key for validation.
+type CountedKeyProblem int
+
+const (
+	CountedKeyOK CountedKeyProblem = iota
+	CountedKeyMalformed
+	CountedKeyReserved
+)
+
+// ClassifyCountedKey reports whether key is usable as a counted
+// dimension: malformed when it is empty, not valid UTF-8, or contains
+// whitespace, a control character, or a ':' or '/' delimiter;
+// reserved when it collides with the flat token/tool-call stamp
+// namespace. Valid UTF-8 matters because counted keys are JSON map
+// keys in the sealed carrier: encoding/json rewrites invalid bytes
+// to U+FFFD, collapsing distinct keys and orphaning the fingerprint.
+// Callers map each problem to their own error contract.
+func ClassifyCountedKey(key string) CountedKeyProblem {
+	if !countedKeySyntaxValid(key) {
+		return CountedKeyMalformed
+	}
+	if isReservedCountedKey(key) {
+		return CountedKeyReserved
+	}
+	return CountedKeyOK
+}
+
+func countedKeySyntaxValid(key string) bool {
+	if key == "" || !utf8.ValidString(key) {
+		return false
+	}
+	for _, r := range key {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == ':' || r == '/' {
+			return false
+		}
+	}
+	return true
+}
+
 // ConflictReason values mark a provider report that failed closed during
 // normalization instead of silently downgrading to an estimate. The reason
 // rides the estimated/unavailable fallback LegUsage so Phase 3+ can refuse
@@ -40,6 +129,7 @@ const (
 	LegUsageConflictTTLPartial         = "provider_ttl_breakdown_partial"
 	LegUsageConflictToolResidual       = "provider_tool_residual_ambiguous"
 	LegUsageConflictCheckedSumOverflow = "provider_checked_sum_overflow"
+	LegUsageConflictMalformedMeasure   = "provider_malformed_measure"
 )
 
 // LegUsage is the money-free, pairwise-disjoint usage quantity set for one
@@ -63,20 +153,25 @@ const (
 // present) carries LegUsageConflictTTLPartial so downstream pricing never
 // treats the present bucket as a complete cache-write split.
 type LegUsage struct {
-	Source            string           `json:"usage_source"`
-	Family            string           `json:"family,omitempty"`
-	InputUncached     Quantity         `json:"input_uncached"`
-	CacheRead         Quantity         `json:"cache_read"`
-	CacheWrite        Quantity         `json:"cache_write"`
-	CacheWrite5m      Quantity         `json:"cache_write_5m"`
-	CacheWrite1h      Quantity         `json:"cache_write_1h"`
-	OutputVisible     Quantity         `json:"output_visible"`
-	Reasoning         Quantity         `json:"reasoning"`
-	ToolTokens        Quantity         `json:"tool_tokens"`
-	ToolCalls         map[string]int64 `json:"tool_calls,omitempty"`
-	TotalTokens       Quantity         `json:"total_tokens"`
-	InputSplitUnknown bool             `json:"input_split_unknown,omitempty"`
-	ConflictReason    string           `json:"conflict_reason,omitempty"`
+	Source        string           `json:"usage_source"`
+	Family        string           `json:"family,omitempty"`
+	InputUncached Quantity         `json:"input_uncached"`
+	CacheRead     Quantity         `json:"cache_read"`
+	CacheWrite    Quantity         `json:"cache_write"`
+	CacheWrite5m  Quantity         `json:"cache_write_5m"`
+	CacheWrite1h  Quantity         `json:"cache_write_1h"`
+	OutputVisible Quantity         `json:"output_visible"`
+	Reasoning     Quantity         `json:"reasoning"`
+	ToolTokens    Quantity         `json:"tool_tokens"`
+	ToolCalls     map[string]int64 `json:"tool_calls,omitempty"`
+	// Counted carries the non-token counted dimensions (images, audio
+	// seconds, video seconds/frames, and future counted units) keyed by
+	// the Counted* constants. Every entry is a present quantity; an
+	// absent key means the dimension was not reported.
+	Counted           map[string]Quantity `json:"counted,omitempty"`
+	TotalTokens       Quantity            `json:"total_tokens"`
+	InputSplitUnknown bool                `json:"input_split_unknown,omitempty"`
+	ConflictReason    string              `json:"conflict_reason,omitempty"`
 }
 
 func validateLegUsage(lu *LegUsage) error {
@@ -114,8 +209,20 @@ func validateLegUsage(lu *LegUsage) error {
 		return fmt.Errorf("%w: leg usage tool call kinds exceed bound", ErrInvalidRecord)
 	}
 	for kind, count := range lu.ToolCalls {
-		if strings.TrimSpace(kind) == "" || kind != strings.TrimSpace(kind) || count < 0 {
+		if !countedKeySyntaxValid(kind) || count < 0 {
 			return fmt.Errorf("%w: invalid leg usage tool call %q", ErrInvalidRecord, kind)
+		}
+	}
+	if len(lu.Counted) > 64 {
+		return fmt.Errorf("%w: leg usage counted dimensions exceed bound", ErrInvalidRecord)
+	}
+	for key, q := range lu.Counted {
+		problem := ClassifyCountedKey(key)
+		if len(key) > 512 || problem == CountedKeyMalformed || !q.Present || q.Value < 0 {
+			return fmt.Errorf("%w: invalid leg usage counted dimension %q", ErrInvalidRecord, key)
+		}
+		if problem == CountedKeyReserved {
+			return fmt.Errorf("%w: leg usage counted dimension %q is reserved", ErrInvalidRecord, key)
 		}
 	}
 	return nil
@@ -140,19 +247,32 @@ func writeLegUsage(c *canonicalWriter, lu *LegUsage) {
 	c.boolean(lu.InputSplitUnknown)
 	c.string(lu.ConflictReason)
 	c.u64(uint64(len(lu.ToolCalls)))
-	for _, kind := range sortedToolCallKinds(lu.ToolCalls) {
+	for _, kind := range sortedMapKeys(lu.ToolCalls) {
 		c.string(kind)
 		c.i64(lu.ToolCalls[kind])
 	}
+	if len(lu.Counted) != 0 {
+		// Unified counted extension (#3403): written only when a counted
+		// dimension is present, so records sealed before counted usage
+		// existed keep their stored fingerprints byte-for-byte. Entries
+		// are written in sorted-key order; map iteration order must never
+		// reach the fingerprint.
+		c.string("leg-usage-counted")
+		c.u64(uint64(len(lu.Counted)))
+		for _, key := range sortedMapKeys(lu.Counted) {
+			c.string(key)
+			writeQuantity(c, lu.Counted[key])
+		}
+	}
 }
 
-func sortedToolCallKinds(calls map[string]int64) []string {
-	kinds := make([]string, 0, len(calls))
-	for kind := range calls {
-		kinds = append(kinds, kind)
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
 	}
-	slices.Sort(kinds)
-	return kinds
+	slices.Sort(keys)
+	return keys
 }
 
 func (lu *LegUsage) clone() *LegUsage {
@@ -162,9 +282,11 @@ func (lu *LegUsage) clone() *LegUsage {
 	out := *lu
 	if lu.ToolCalls != nil {
 		out.ToolCalls = make(map[string]int64, len(lu.ToolCalls))
-		for kind, count := range lu.ToolCalls {
-			out.ToolCalls[kind] = count
-		}
+		maps.Copy(out.ToolCalls, lu.ToolCalls)
+	}
+	if lu.Counted != nil {
+		out.Counted = make(map[string]Quantity, len(lu.Counted))
+		maps.Copy(out.Counted, lu.Counted)
 	}
 	return &out
 }
@@ -244,18 +366,31 @@ func DeriveLegUsage(in LegUsageInput) LegUsage {
 		family = legLatestFamilyMapping(in.Observations)
 	}
 	kind := legFamilyKindFor(family)
-	counters, fromObservations := legCountersFromInput(in)
-	conflict := ""
-	if counters.anyPresent() && legProviderSourced(in, fromObservations) {
-		if counters.anyNegative() {
-			conflict = LegUsageConflictNegativeCounter
-		} else if lu, reason := legNormalizeProvider(kind, counters, in, legScanProviderExtras(in.Observations)); reason == "" {
+	sources := legProviderSources(in.Observations)
+	counters, providerSourced, conflict := legCountersFromInput(in, sources)
+	if providerSourced && conflict == "" && counters.anyNegative() {
+		conflict = LegUsageConflictNegativeCounter
+	}
+	var extras legExtras
+	if conflict == "" && len(sources) != 0 {
+		var reason string
+		extras, reason = legScanProviderExtras(sources)
+		conflict = reason
+	}
+	if conflict == "" && (providerSourced || extras.hasPositiveCounted()) {
+		if !providerSourced {
+			// A provider observation that reports only counted units has no
+			// token counters; normalize from an empty counter set instead of
+			// carrying any non-provider V1 token projection.
+			counters = legCounters{}
+		}
+		lu, reason := legNormalizeProvider(kind, counters, in, extras)
+		if reason == "" {
 			lu.Source = LegUsageSourceProvider
 			lu.Family = legFamilyName(family)
 			return lu
-		} else {
-			conflict = reason
 		}
+		conflict = reason
 	}
 	if lu, ok := legEstimatedFromLocal(in.Observations); ok {
 		lu.ConflictReason = conflict
@@ -271,50 +406,116 @@ func legFamilyName(mapping string) string {
 	return strings.TrimSpace(mapping)
 }
 
-func legProviderSourced(in LegUsageInput, fromObservations bool) bool {
-	if fromObservations {
-		return true
+func (c *legCounters) fillMissing(observed legCounters) {
+	if !c.input.Present {
+		c.input = observed.input
 	}
-	switch in.Evidence.Source {
-	case EvidenceSourceProviderReported, EvidenceSourceProviderCountAPI:
-		return true
-	default:
-		return false
+	if !c.output.Present {
+		c.output = observed.output
+	}
+	if !c.cacheRead.Present {
+		c.cacheRead = observed.cacheRead
+	}
+	if !c.cacheWrite.Present {
+		c.cacheWrite = observed.cacheWrite
+	}
+	if !c.reasoning.Present {
+		c.reasoning = observed.reasoning
+	}
+	if !c.total.Present {
+		c.total = observed.total
 	}
 }
 
-func legCountersFromInput(in LegUsageInput) (legCounters, bool) {
+func legCountersFromInput(in LegUsageInput, sources []*metering.Observation) (legCounters, bool, string) {
 	ev := in.Evidence
-	counters := legCounters{
+	v1 := legCounters{
 		input: ev.InputTokens, output: ev.OutputTokens, cacheRead: ev.CacheReadTokens,
 		cacheWrite: ev.CacheWriteTokens, reasoning: ev.ReasoningTokens, total: ev.TotalTokens,
 	}
-	if counters.anyPresent() {
-		return counters, false
+	v1Provider := ev.Source == EvidenceSourceProviderReported || ev.Source == EvidenceSourceProviderCountAPI
+	observed, fromResponse, reason := legCountersFromSources(sources)
+	if v1Provider {
+		if reason != "" {
+			return legCounters{}, true, reason
+		}
+		// A preflight CountAPI V1 scalar must not override authoritative
+		// response-acquired V2 counters; it is only a fallback when the
+		// counters themselves came from a response-acquired observation.
+		if ev.Source == EvidenceSourceProviderCountAPI && fromResponse && observed.anyPresent() {
+			return observed, true, ""
+		}
+		counters := v1
+		counters.fillMissing(observed)
+		if !counters.anyPresent() {
+			return legCounters{}, false, ""
+		}
+		return counters, true, ""
 	}
-	obs := legLatestProviderObservation(in.Observations)
-	if obs == nil {
-		return legCounters{}, false
+	if reason != "" {
+		return legCounters{}, true, reason
 	}
+	if observed.anyPresent() {
+		return observed, true, ""
+	}
+	return v1, false, ""
+}
+
+// legCountersFromSources merges base counters across provider response
+// sources in receipt order: a later present counter wins while a later source
+// that omits a counter cannot erase one an earlier source reported.
+// ProviderCountAPI sources are fallback evidence only; they supply counters
+// only when response-acquired sources report none. The returned bool reports
+// which plane supplied the counters.
+func legCountersFromSources(sources []*metering.Observation) (legCounters, bool, string) {
+	var response, countAPI legCounters
+	for _, obs := range sources {
+		one, reason := legCountersFromObservation(obs)
+		if reason != "" {
+			return legCounters{}, false, reason
+		}
+		target := &response
+		if obs.Acquisition == metering.AcquisitionProviderCountAPI {
+			target = &countAPI
+		}
+		one.fillMissing(*target)
+		*target = one
+	}
+	if response.anyPresent() {
+		return response, true, ""
+	}
+	return countAPI, false, ""
+}
+
+func legCountersFromObservation(obs *metering.Observation) (legCounters, string) {
+	var reason string
 	read := func(component string, direction metering.FlowDirection) Quantity {
+		if reason != "" {
+			return Quantity{}
+		}
+		var found Quantity
 		for _, measure := range obs.Measures {
 			if measure.Key.Component != component || measure.Key.Direction != direction ||
 				measure.Key.Unit != metering.UnitToken || len(measure.Key.Dimensions) != 0 {
 				continue
 			}
-			if value, ok := legMeasureInt64(measure); ok {
-				return Quantity{Value: value, Present: true}
+			q, r := legMeasureQuantity(measure)
+			if r != "" {
+				reason = r
+				return Quantity{}
 			}
-			if measure.Value != nil {
-				if value, err := strconv.ParseInt(measure.Value.Coefficient, 10, 64); err == nil && measure.Value.Scale == 0 {
-					return Quantity{Value: value, Present: true}
-				}
+			if !q.Present {
+				continue
 			}
-			return Quantity{}
+			if found.Present && found.Value != q.Value {
+				reason = LegUsageConflictMalformedMeasure
+				return Quantity{}
+			}
+			found = q
 		}
-		return Quantity{}
+		return found
 	}
-	counters = legCounters{
+	counters := legCounters{
 		input:      read(metering.ComponentInputToken, metering.DirectionInput),
 		output:     read(metering.ComponentOutputToken, metering.DirectionOutput),
 		cacheRead:  read(metering.ComponentCacheReadInputToken, metering.DirectionInput),
@@ -322,18 +523,94 @@ func legCountersFromInput(in LegUsageInput) (legCounters, bool) {
 		reasoning:  read(metering.ComponentReasoningOutputToken, metering.DirectionOutput),
 		total:      read(metering.ComponentTotalToken, metering.DirectionNone),
 	}
-	return counters, true
+	return counters, reason
+}
+
+func legMeasureQuantity(measure metering.Measure) (Quantity, string) {
+	if measure.Value == nil {
+		return Quantity{}, ""
+	}
+	if measure.Value.Scale != 0 {
+		return Quantity{}, LegUsageConflictMalformedMeasure
+	}
+	value, err := strconv.ParseInt(measure.Value.Coefficient, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return Quantity{}, LegUsageConflictCheckedSumOverflow
+		}
+		return Quantity{}, LegUsageConflictMalformedMeasure
+	}
+	if value < 0 {
+		return Quantity{Value: value, Present: true}, LegUsageConflictNegativeCounter
+	}
+	return Quantity{Value: value, Present: true}, ""
+}
+
+// legMeasureCountedSeconds classifies a counted-seconds measure (audio
+// or video) in one pass over its decimal string, because the exact
+// integer reading cannot be recovered from the parsed coefficient
+// alone: 12.0 counts as 12, a coefficient overflowing int64 at scale
+// 18 can still be the exact integer 12, and a truly fractional report
+// has no carrier quantity. It returns the counted quantity when
+// integral, the canonical coefficient/scale identity of every present
+// value (so duplicate and replacement handling can tell equal
+// fractional reports from conflicting ones), and a fail-closed
+// conflict for malformed, negative, or overflowing reports — the same
+// dispositions the token and image counters give bad measures. An
+// absent value returns an empty identity and no conflict.
+func legMeasureCountedSeconds(measure metering.Measure) (Quantity, string, string) {
+	if measure.Value == nil {
+		return Quantity{}, "", ""
+	}
+	negative := false
+	digits := measure.Value.Coefficient
+	switch {
+	case strings.HasPrefix(digits, "-"):
+		negative = true
+		digits = digits[1:]
+	case strings.HasPrefix(digits, "+"):
+		digits = digits[1:]
+	}
+	if digits == "" {
+		return Quantity{}, "", LegUsageConflictMalformedMeasure
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return Quantity{}, "", LegUsageConflictMalformedMeasure
+		}
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		// Signed or scaled zero is the counted value 0.
+		return Quantity{Value: 0, Present: true}, "0", ""
+	}
+	if negative {
+		return Quantity{}, "", LegUsageConflictNegativeCounter
+	}
+	scale := int(measure.Value.Scale)
+	for scale > 0 && strings.HasSuffix(digits, "0") {
+		digits = digits[:len(digits)-1]
+		scale--
+	}
+	if scale == 0 {
+		value, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil {
+			if errors.Is(err, strconv.ErrRange) {
+				return Quantity{}, "", LegUsageConflictCheckedSumOverflow
+			}
+			return Quantity{}, "", LegUsageConflictMalformedMeasure
+		}
+		return Quantity{Value: value, Present: true}, digits, ""
+	}
+	return Quantity{}, digits + "/" + strconv.Itoa(scale), ""
 }
 
 func legMeasureInt64(measure metering.Measure) (int64, bool) {
-	if measure.Value == nil || measure.Value.Scale != 0 {
+	q, reason := legMeasureQuantity(measure)
+	if reason != "" || !q.Present {
 		return 0, false
 	}
-	value, err := strconv.ParseInt(measure.Value.Coefficient, 10, 64)
-	if err != nil || value < 0 {
-		return 0, false
-	}
-	return value, true
+	return q.Value, true
 }
 
 func legLatestFamilyMapping(observations []metering.Observation) string {
@@ -398,19 +675,28 @@ func legProviderSources(observations []metering.Observation) []*metering.Observa
 	return out
 }
 
-func legLatestProviderObservation(observations []metering.Observation) *metering.Observation {
-	sources := legProviderSources(observations)
-	if len(sources) == 0 {
-		return nil
-	}
-	return sources[len(sources)-1]
-}
-
 type legExtras struct {
 	cacheWrite5m Quantity
 	cacheWrite1h Quantity
 	grounded     Quantity
+	counted      map[string]Quantity
 	toolCalls    map[string]int64
+}
+
+// hasPositiveCounted reports whether any provider source carried a
+// positive unit-disjoint counted quantity (images, audio seconds, or
+// video seconds/frames). Such an observation is provider usage on its
+// own even when it reports no token counters. An explicit-zero-only
+// report carries no billable quantity and must not suppress the
+// estimated fallback (compatible producers may always emit a zero
+// count on text responses whose token usage is missing).
+func (e legExtras) hasPositiveCounted() bool {
+	for _, q := range e.counted {
+		if q.Present && q.Value > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func legDimension(measure metering.Measure, name string) string {
@@ -422,57 +708,352 @@ func legDimension(measure metering.Measure, name string) string {
 	return ""
 }
 
-func legScanProviderExtras(observations []metering.Observation) legExtras {
+// legCountedParseMode selects how a counted dimension's decimal measure
+// is read: plain integers, or seconds whose exact integer reading needs
+// the canonical-identity classification in legMeasureCountedSeconds.
+type legCountedParseMode int
+
+const (
+	legCountedParseInteger legCountedParseMode = iota
+	legCountedParseSeconds
+)
+
+// legCountedDescriptor is one counted dimension family: the metering
+// component/unit a dimension-less measure must carry, the carrier keys
+// for its input and output directions, and its parse mode. Adding a
+// counted dimension is one table entry here plus its Counted* key; the
+// scanner, merge, and fingerprint need no per-dimension code.
+type legCountedDescriptor struct {
+	component string
+	unit      string
+	inputKey  string
+	outputKey string
+	parse     legCountedParseMode
+}
+
+var legCountedDescriptors = []legCountedDescriptor{
+	{metering.ComponentImage, metering.UnitImage, CountedImageIn, CountedImageOut, legCountedParseInteger},
+	{metering.ComponentAudio, metering.UnitSecond, CountedAudioIn, CountedAudioOut, legCountedParseSeconds},
+	{metering.ComponentVideo, metering.UnitSecond, CountedVideoInSeconds, CountedVideoOutSeconds, legCountedParseSeconds},
+	{metering.ComponentVideo, metering.UnitFrame, CountedVideoInFrames, CountedVideoOutFrames, legCountedParseInteger},
+}
+
+// CountedDimension names one counted carrier dimension: its key in
+// LegUsage.Counted and the unit its quantity is measured in. The
+// unit strings are the metering units the dimension is scanned from.
+type CountedDimension struct {
+	Key  string
+	Unit string
+}
+
+// CountedDimensions lists every counted carrier dimension in
+// descriptor order (input before output within a family). It is the
+// single enumeration of carrier keys: consumers that price counted
+// dimensions build their tables from it instead of mirroring keys.
+func CountedDimensions() []CountedDimension {
+	dims := make([]CountedDimension, 0, 2*len(legCountedDescriptors))
+	for _, d := range legCountedDescriptors {
+		dims = append(dims, CountedDimension{Key: d.inputKey, Unit: d.unit})
+		dims = append(dims, CountedDimension{Key: d.outputKey, Unit: d.unit})
+	}
+	return dims
+}
+
+func legCountedDescriptorFor(component, unit string) (legCountedDescriptor, bool) {
+	for _, d := range legCountedDescriptors {
+		if d.component == component && d.unit == unit {
+			return d, true
+		}
+	}
+	return legCountedDescriptor{}, false
+}
+
+func (d legCountedDescriptor) key(direction metering.FlowDirection) string {
+	switch direction {
+	case metering.DirectionInput:
+		return d.inputKey
+	case metering.DirectionOutput:
+		return d.outputKey
+	}
+	return ""
+}
+
+// legCountedReading is one observation's counted reading for a carrier
+// key: the integral quantity when the report is integral, plus the
+// canonical identity for seconds readings. A fractional seconds reading
+// carries its canonical identity but no quantity, which is how
+// mergeInto knows to clear a stale integral count. The struct is
+// comparable, so duplicate detection is a single inequality: integer
+// readings differ by value, seconds readings by canonical identity
+// (integral or fractional).
+type legCountedReading struct {
+	quantity  Quantity
+	canonical string
+}
+
+// parseMeasure classifies one counted measure per the descriptor's parse
+// mode and reports whether the reading is present (an integral quantity,
+// or a seconds canonical identity). A negative counted reading surfaces
+// as LegUsageConflictMalformedMeasure: counted units are not token
+// counters, so LegUsageConflictNegativeCounter would misname the
+// failure (#3403). Other extras (TTL, tool-query, grounded) keep the
+// negative-counter naming.
+func (d legCountedDescriptor) parseMeasure(measure metering.Measure) (legCountedReading, bool, string) {
+	switch d.parse {
+	case legCountedParseSeconds:
+		value, canonical, reason := legMeasureCountedSeconds(measure)
+		if reason == LegUsageConflictNegativeCounter {
+			reason = LegUsageConflictMalformedMeasure
+		}
+		return legCountedReading{quantity: value, canonical: canonical}, canonical != "", reason
+	default:
+		value, reason := legMeasureQuantity(measure)
+		if reason == LegUsageConflictNegativeCounter {
+			reason = LegUsageConflictMalformedMeasure
+		}
+		return legCountedReading{quantity: value}, value.Present, reason
+	}
+}
+
+func legScanProviderExtras(sources []*metering.Observation) (legExtras, string) {
 	var extras legExtras
-	for _, obs := range legProviderSources(observations) {
+	for _, obs := range sources {
+		state := legObsExtras{tools: make(map[string]int64)}
 		for _, measure := range obs.Measures {
-			value, ok := legMeasureInt64(measure)
-			if !ok {
-				continue
+			if reason := state.scanMeasure(measure, &extras); reason != "" {
+				return legExtras{}, reason
 			}
-			switch measure.Key.Component {
-			case metering.ComponentCacheWriteInputToken:
-				switch legDimension(measure, "cache_lifetime") {
-				case "5m", "FIVE_MINUTES", "ephemeral_5m":
-					extras.cacheWrite5m = Quantity{Value: value, Present: true}
-				case "1h", "ONE_HOUR", "ephemeral_1h":
-					extras.cacheWrite1h = Quantity{Value: value, Present: true}
-				}
-			case metering.ComponentToolQuery:
-				if kind := legDimension(measure, "tool"); kind != "" {
-					if extras.toolCalls == nil {
-						extras.toolCalls = make(map[string]int64)
-					}
-					extras.toolCalls[kind] = value
-				}
-			case "grounded_tool_token":
-				extras.grounded = Quantity{Value: value, Present: true}
+		}
+		state.mergeInto(&extras)
+	}
+	return extras, ""
+}
+
+// legObsExtras accumulates one provider observation's extra dimensions
+// (TTL cache-write buckets, grounded tokens, counted media units, tool
+// kinds) before mergeInto folds them into the running legExtras.
+type legObsExtras struct {
+	five         Quantity
+	one          Quantity
+	grounded     Quantity
+	tools        map[string]int64
+	newToolKinds int
+	hasTTL       bool
+	// counted holds this observation's counted readings by carrier
+	// key. A fractional seconds reading carries a canonical identity
+	// but no quantity, which is how mergeInto knows to clear a stale
+	// integral count.
+	counted map[string]legCountedReading
+}
+
+func (s *legObsExtras) mergeInto(extras *legExtras) {
+	if len(s.tools) != 0 && extras.toolCalls == nil {
+		extras.toolCalls = make(map[string]int64)
+	}
+	for kind, count := range s.tools {
+		extras.toolCalls[kind] = count
+	}
+	if s.grounded.Present {
+		extras.grounded = s.grounded
+	}
+	// A newer source's counted dimensions replace the older report
+	// wholesale per key, the same replacement rule as grounded tokens.
+	// A fractional seconds reading (canonical identity, no quantity)
+	// clears the older integral count instead of leaving it to be
+	// billed. Keys are disjoint, so map iteration order cannot affect
+	// the merged result. Clearing the last key restores the nil map so
+	// the carrier's canonical empty form is nil.
+	for key, reading := range s.counted {
+		if reading.quantity.Present {
+			if extras.counted == nil {
+				extras.counted = make(map[string]Quantity, len(s.counted))
+			}
+			extras.counted[key] = reading.quantity
+		} else {
+			delete(extras.counted, key)
+			if len(extras.counted) == 0 {
+				extras.counted = nil
 			}
 		}
 	}
-	return extras
+	// A newer source that carries a TTL breakdown replaces the whole
+	// pair: mixing one bucket from an older source with a partial newer
+	// report would fabricate a split the provider never reported.
+	if s.hasTTL {
+		extras.cacheWrite5m = s.five
+		extras.cacheWrite1h = s.one
+	}
 }
 
-func legApplyExtras(lu *LegUsage, generic Quantity, extras legExtras) {
-	lu.CacheWrite5m = extras.cacheWrite5m
-	lu.CacheWrite1h = extras.cacheWrite1h
-	// TTL ownership: a carrier never carries the generic cache-write
-	// quantity together with its TTL breakdowns. When a TTL split is
-	// present the generic quantity is absent and the TTL sum is the
-	// generic quantity, so rating cannot price the same tokens twice.
-	if extras.cacheWrite5m.Present || extras.cacheWrite1h.Present {
-		lu.CacheWrite = Quantity{}
+func (s *legObsExtras) scanMeasure(measure metering.Measure, extras *legExtras) string {
+	switch measure.Key.Component {
+	case metering.ComponentCacheWriteInputToken:
+		return s.scanCacheWriteTTL(measure)
+	case metering.ComponentToolQuery:
+		return s.scanToolQuery(measure, extras)
+	case "grounded_tool_token":
+		return s.scanGrounded(measure)
 	}
-	// A partial split with no generic counter to reconstruct against keeps
-	// the present bucket and leaves the missing bucket unavailable (never
-	// a fabricated zero), stamped so pricing cannot mistake the present
-	// bucket for a complete split.
-	if !generic.Present && extras.cacheWrite5m.Present != extras.cacheWrite1h.Present {
-		lu.ConflictReason = LegUsageConflictTTLPartial
+	return s.scanCounted(measure)
+}
+
+func (s *legObsExtras) scanCacheWriteTTL(measure metering.Measure) string {
+	lifetime := legDimension(measure, "cache_lifetime")
+	if lifetime == "" {
+		return ""
 	}
-	if len(extras.toolCalls) != 0 {
-		lu.ToolCalls = extras.toolCalls
+	if measure.Key.Direction != metering.DirectionInput || measure.Key.Unit != metering.UnitToken {
+		return LegUsageConflictMalformedMeasure
 	}
+	value, reason := legMeasureQuantity(measure)
+	if reason != "" {
+		return reason
+	}
+	if !value.Present {
+		return ""
+	}
+	switch lifetime {
+	case "5m", "FIVE_MINUTES", "ephemeral_5m":
+		if s.five.Present && s.five.Value != value.Value {
+			return LegUsageConflictTTLBreakdown
+		}
+		s.five = value
+	case "1h", "ONE_HOUR", "ephemeral_1h":
+		if s.one.Present && s.one.Value != value.Value {
+			return LegUsageConflictTTLBreakdown
+		}
+		s.one = value
+	default:
+		return LegUsageConflictTTLBreakdown
+	}
+	s.hasTTL = true
+	return ""
+}
+
+func (s *legObsExtras) scanToolQuery(measure metering.Measure, extras *legExtras) string {
+	kind := legDimension(measure, "tool")
+	if kind == "" {
+		return ""
+	}
+	if strings.TrimSpace(kind) != kind {
+		return LegUsageConflictMalformedMeasure
+	}
+	value, reason := legMeasureQuantity(measure)
+	if reason != "" {
+		return reason
+	}
+	if !value.Present {
+		return ""
+	}
+	if prior, exists := s.tools[kind]; exists {
+		if prior != value.Value {
+			return LegUsageConflictMalformedMeasure
+		}
+		return ""
+	}
+	if _, global := extras.toolCalls[kind]; !global {
+		if len(extras.toolCalls)+s.newToolKinds >= 64 {
+			return LegUsageConflictMalformedMeasure
+		}
+		s.newToolKinds++
+	}
+	s.tools[kind] = value.Value
+	return ""
+}
+
+func (s *legObsExtras) scanGrounded(measure metering.Measure) string {
+	if measure.Key.Direction != metering.DirectionInput || measure.Key.Unit != metering.UnitToken || len(measure.Key.Dimensions) != 0 {
+		return ""
+	}
+	value, reason := legMeasureQuantity(measure)
+	if reason != "" {
+		return reason
+	}
+	if !value.Present {
+		return ""
+	}
+	if s.grounded.Present && s.grounded.Value != value.Value {
+		return LegUsageConflictMalformedMeasure
+	}
+	s.grounded = value
+	return ""
+}
+
+// scanCounted folds one counted-media measure into its per-observation
+// slot, selected by the descriptor table. Only dimension-less measures
+// form the counted totals the carrier prices, mirroring the grounded-
+// token rule; dimensioned or wrong-unit measures are ignored. The
+// reading is classified before the direction selects a slot, so a
+// malformed, negative, or overflowing report fails closed even when
+// its direction carries no counted key, exactly as the per-modality
+// scanners did. Duplicate readings conflict on the reading as a whole
+// (integer value, or seconds canonical identity — fractional included);
+// a fractional seconds reading carries no quantity and clears any
+// earlier integral reading in the slot.
+func (s *legObsExtras) scanCounted(measure metering.Measure) string {
+	if len(measure.Key.Dimensions) != 0 {
+		return ""
+	}
+	desc, ok := legCountedDescriptorFor(measure.Key.Component, measure.Key.Unit)
+	if !ok {
+		return ""
+	}
+	reading, present, reason := desc.parseMeasure(measure)
+	if reason != "" {
+		return reason
+	}
+	key := desc.key(measure.Key.Direction)
+	if !present || key == "" {
+		return ""
+	}
+	if prior, exists := s.counted[key]; exists && prior != reading {
+		return LegUsageConflictMalformedMeasure
+	}
+	if s.counted == nil {
+		s.counted = make(map[string]legCountedReading)
+	}
+	s.counted[key] = reading
+	return ""
+}
+
+type legCacheWriteResolved struct {
+	generic   Quantity
+	five      Quantity
+	one       Quantity
+	effective Quantity
+	partial   bool
+}
+
+// legResolveCacheWrite applies TTL ownership once for every family: a split
+// replaces the generic counter, a present generic counter must equal the sum
+// of the present buckets, and a lone bucket without a generic counter stays
+// unavailable for total reconstruction and is stamped partial by callers.
+func legResolveCacheWrite(generic Quantity, extras legExtras) (legCacheWriteResolved, string) {
+	resolved := legCacheWriteResolved{generic: generic, five: extras.cacheWrite5m, one: extras.cacheWrite1h}
+	hasSplit := resolved.five.Present || resolved.one.Present
+	if !hasSplit {
+		resolved.effective = generic
+		return resolved, ""
+	}
+	if generic.Present {
+		if reason := legTTLBreakdownConflict(generic, extras); reason != "" {
+			return legCacheWriteResolved{}, reason
+		}
+	}
+	resolved.generic = Quantity{}
+	switch {
+	case resolved.five.Present && resolved.one.Present:
+		sum, ok := legCheckedSum(resolved.five.Value, resolved.one.Value)
+		if !ok {
+			return legCacheWriteResolved{}, LegUsageConflictCheckedSumOverflow
+		}
+		resolved.effective = Quantity{Value: sum, Present: true}
+	case generic.Present:
+		resolved.effective = generic
+	default:
+		resolved.partial = true
+	}
+	return resolved, ""
 }
 
 // legOutputVisibleQuantity derives the visible output slice. When the
@@ -521,19 +1102,12 @@ func legTTLBreakdownConflict(generic Quantity, extras legExtras) string {
 func legSumParts(parts []Quantity) (int64, bool) {
 	values := make([]int64, 0, len(parts))
 	for _, part := range parts {
+		if !part.Present {
+			continue
+		}
 		values = append(values, part.Value)
 	}
 	return legCheckedSum(values...)
-}
-
-// legDisjointParts returns the parts a total can be reconstructed from.
-// Reasoning is folded into OutputVisible when the provider did not report
-// it separately, so it joins the parts only when present.
-func legDisjointParts(reasoning Quantity, parts ...Quantity) []Quantity {
-	if reasoning.Present {
-		parts = append(parts, reasoning)
-	}
-	return parts
 }
 
 func legCheckedSum(values ...int64) (int64, bool) {
@@ -554,42 +1128,99 @@ func legSubtract(a, b Quantity) (Quantity, bool) {
 	return Quantity{Value: a.Value - b.Value, Present: true}, true
 }
 
-func legAllPresent(parts ...Quantity) bool {
-	for _, p := range parts {
-		if !p.Present {
-			return false
-		}
-	}
-	return true
-}
-
 // legNormalizeProvider returns the normalized carrier, or a bounded
 // conflict reason when the provider report cannot be normalized without
 // invention (empty reason means success).
 func legNormalizeProvider(kind legFamilyKind, c legCounters, in LegUsageInput, extras legExtras) (LegUsage, string) {
+	excludeRead, excludeWrite := in.ExcludeCacheRead, in.ExcludeCacheWrite
+	includeReasoning := true
 	switch kind {
 	case legFamilyAnthropic:
-		return legNormalizeAnthropic(c, extras)
+		excludeRead, excludeWrite = true, true
 	case legFamilyBedrock:
-		return legNormalizeBedrock(c, extras)
+		excludeRead, excludeWrite = true, true
+		includeReasoning = false
 	case legFamilyGemini:
 		return legNormalizeGemini(c, extras)
-	default:
-		return legNormalizeInclusive(c, in, extras)
 	}
+	in.ExcludeCacheRead, in.ExcludeCacheWrite = excludeRead, excludeWrite
+	return legNormalizeCounters(c, in, extras, includeReasoning)
 }
 
-// legNormalizeInclusive covers OpenAI-family inclusive counters and the
-// generic canonical rule driven by the producer's exclusion declarations.
-// When both cache relations are declared exclusive, the legacy total counter
-// does not cover cache quantities (the Anthropic/Bedrock convention), so the
-// total is the disjoint sum rather than a validated provider total.
-func legNormalizeInclusive(c legCounters, in LegUsageInput, extras legExtras) (LegUsage, string) {
+// legMinimumProviderTotal returns the smallest provider total consistent with
+// the present counters: prompt is the input counter when known, else the sum
+// of its known prompt subsets; output is the output counter, or the separately
+// reported reasoning when output is absent. extra accounts for an additional
+// token family present in the provider total (Gemini grounded tools).
+func legMinimumProviderTotal(c legCounters, resolved legCacheWriteResolved, includeReasoning bool, extra Quantity) (int64, bool) {
+	var minTotal int64
+	if c.input.Present {
+		minTotal = c.input.Value
+	} else {
+		parts := make([]int64, 0, 3)
+		if c.cacheRead.Present {
+			parts = append(parts, c.cacheRead.Value)
+		}
+		switch {
+		case resolved.effective.Present:
+			parts = append(parts, resolved.effective.Value)
+		case resolved.five.Present:
+			parts = append(parts, resolved.five.Value)
+		case resolved.one.Present:
+			parts = append(parts, resolved.one.Value)
+		}
+		sum, ok := legCheckedSum(parts...)
+		if !ok {
+			return 0, false
+		}
+		minTotal = sum
+	}
+	var ok bool
+	if c.output.Present {
+		minTotal, ok = legCheckedSum(minTotal, c.output.Value)
+	} else if includeReasoning && c.reasoning.Present {
+		minTotal, ok = legCheckedSum(minTotal, c.reasoning.Value)
+	} else {
+		ok = true
+	}
+	if !ok {
+		return 0, false
+	}
+	if extra.Present {
+		return legCheckedSum(minTotal, extra.Value)
+	}
+	return minTotal, true
+}
+
+// legNormalizeCounters covers every counter-based provider family: inclusive
+// counters, exclusive-input families (Anthropic, Bedrock, and producers that
+// declare both cache relations exclusive), and generic producers driven by
+// independent exclusion declarations.
+func legNormalizeCounters(c legCounters, in LegUsageInput, extras legExtras, includeReasoning bool) (LegUsage, string) {
 	var lu LegUsage
 	lu.CacheRead = c.cacheRead
-	lu.CacheWrite = c.cacheWrite
+	resolved, reason := legResolveCacheWrite(c.cacheWrite, extras)
+	if reason != "" {
+		return LegUsage{}, reason
+	}
+	lu.CacheWrite, lu.CacheWrite5m, lu.CacheWrite1h = resolved.generic, resolved.five, resolved.one
+	if resolved.partial {
+		lu.ConflictReason = LegUsageConflictTTLPartial
+	}
+	lu.ToolCalls = extras.toolCalls
+	lu.Counted = extras.counted
+	cacheWrite := resolved.effective
 	excludeRead := in.ExcludeCacheRead
 	excludeWrite := in.ExcludeCacheWrite
+	if c.total.Present && !excludeRead && !excludeWrite {
+		minTotal, ok := legMinimumProviderTotal(c, resolved, includeReasoning, Quantity{})
+		if !ok {
+			return LegUsage{}, LegUsageConflictCheckedSumOverflow
+		}
+		if c.total.Value < minTotal {
+			return LegUsage{}, LegUsageConflictTotalMismatch
+		}
+	}
 	if c.input.Present {
 		uncached := c.input
 		ok := true
@@ -609,14 +1240,28 @@ func legNormalizeInclusive(c legCounters, in LegUsageInput, extras legExtras) (L
 			}
 		}
 		if !excludeWrite {
-			if !c.cacheWrite.Present {
+			if !cacheWrite.Present {
+				if resolved.partial {
+					partial := resolved.five
+					if !partial.Present {
+						partial = resolved.one
+					}
+					if partial.Present && (partial.Value > c.input.Value || (ok && partial.Value > uncached.Value)) {
+						return LegUsage{}, LegUsageConflictCacheOverSubset
+					}
+				}
 				ok = false
 				lu.InputSplitUnknown = true
-			} else if ok {
-				if v, subOK := legSubtract(uncached, c.cacheWrite); subOK {
-					uncached = v
-				} else {
+			} else {
+				if cacheWrite.Value > c.input.Value {
 					return LegUsage{}, LegUsageConflictCacheOverSubset
+				}
+				if ok {
+					if v, subOK := legSubtract(uncached, cacheWrite); subOK {
+						uncached = v
+					} else {
+						return LegUsage{}, LegUsageConflictCacheOverSubset
+					}
 				}
 			}
 		}
@@ -624,17 +1269,21 @@ func legNormalizeInclusive(c legCounters, in LegUsageInput, extras legExtras) (L
 			lu.InputUncached = uncached
 		}
 	}
-	if v, ok := legOutputVisibleQuantity(c.output, c.reasoning); ok {
-		lu.OutputVisible = v
+	if includeReasoning {
+		if v, ok := legOutputVisibleQuantity(c.output, c.reasoning); ok {
+			lu.OutputVisible = v
+		} else {
+			return LegUsage{}, LegUsageConflictReasoningOverrun
+		}
+		lu.Reasoning = c.reasoning
 	} else {
-		return LegUsage{}, LegUsageConflictReasoningOverrun
+		lu.OutputVisible = c.output
 	}
-	lu.Reasoning = c.reasoning
-	if reason := legTTLBreakdownConflict(c.cacheWrite, extras); reason != "" {
-		return LegUsage{}, reason
+	parts := []Quantity{lu.InputUncached, lu.CacheRead, cacheWrite, lu.OutputVisible}
+	if includeReasoning && c.reasoning.Present {
+		parts = append(parts, c.reasoning)
 	}
-	parts := legDisjointParts(c.reasoning, lu.InputUncached, lu.CacheRead, lu.CacheWrite, lu.OutputVisible)
-	if legAllPresent(parts...) {
+	if lu.InputUncached.Present && lu.OutputVisible.Present && !resolved.partial {
 		sum, ok := legSumParts(parts)
 		if !ok {
 			return LegUsage{}, LegUsageConflictCheckedSumOverflow
@@ -647,28 +1296,22 @@ func legNormalizeInclusive(c legCounters, in LegUsageInput, extras legExtras) (L
 		} else {
 			lu.TotalTokens = Quantity{Value: sum, Present: true}
 		}
-	} else if lu.InputSplitUnknown {
+	} else if lu.InputSplitUnknown && (!excludeWrite || !resolved.partial) {
 		// The cache split is unknown, but the prompt total is known: carry
 		// prompt+output as the total instead of discarding it with the
 		// uncached remainder. The prompt reconstructs from the input
-		// counter plus whichever excluded subsets are present.
+		// counter plus whichever excluded subsets are present; an omitted
+		// excluded subset contributes nothing. An excluded partial TTL split
+		// still has withheld cache-write tokens beyond the present bucket, so
+		// the total stays unavailable instead of understating them.
 		promptParts := []int64{c.input.Value}
-		promptKnown := true
-		if excludeRead {
-			if c.cacheRead.Present {
-				promptParts = append(promptParts, c.cacheRead.Value)
-			} else {
-				promptKnown = false
-			}
+		if excludeRead && c.cacheRead.Present {
+			promptParts = append(promptParts, c.cacheRead.Value)
 		}
-		if excludeWrite {
-			if c.cacheWrite.Present {
-				promptParts = append(promptParts, c.cacheWrite.Value)
-			} else {
-				promptKnown = false
-			}
+		if excludeWrite && cacheWrite.Present {
+			promptParts = append(promptParts, cacheWrite.Value)
 		}
-		if promptKnown && c.output.Present {
+		if c.output.Present {
 			promptPlusOutput, ok := legCheckedSum(append(promptParts, c.output.Value)...)
 			if !ok {
 				return LegUsage{}, LegUsageConflictCheckedSumOverflow
@@ -677,63 +1320,10 @@ func legNormalizeInclusive(c legCounters, in LegUsageInput, extras legExtras) (L
 				return LegUsage{}, LegUsageConflictTotalMismatch
 			}
 			lu.TotalTokens = Quantity{Value: promptPlusOutput, Present: true}
-		} else if promptKnown && c.total.Present && !excludeRead && !excludeWrite {
+		} else if c.total.Present && !excludeRead && !excludeWrite {
 			lu.TotalTokens = c.total
 		}
 	}
-	// Extras apply last: TTL ownership clears the generic cache-write the
-	// total above was validated against, leaving the TTL sum as the
-	// carrier's generic quantity.
-	legApplyExtras(&lu, c.cacheWrite, extras)
-	return lu, ""
-}
-
-func legNormalizeAnthropic(c legCounters, extras legExtras) (LegUsage, string) {
-	var lu LegUsage
-	lu.InputUncached = c.input
-	lu.CacheRead = c.cacheRead
-	lu.CacheWrite = c.cacheWrite
-	lu.Reasoning = c.reasoning
-	if v, ok := legOutputVisibleQuantity(c.output, c.reasoning); ok {
-		lu.OutputVisible = v
-	} else {
-		return LegUsage{}, LegUsageConflictReasoningOverrun
-	}
-	if reason := legTTLBreakdownConflict(c.cacheWrite, extras); reason != "" {
-		return LegUsage{}, reason
-	}
-	parts := legDisjointParts(c.reasoning, lu.InputUncached, lu.CacheRead, lu.CacheWrite, lu.OutputVisible)
-	if legAllPresent(parts...) {
-		sum, ok := legSumParts(parts)
-		if !ok {
-			return LegUsage{}, LegUsageConflictCheckedSumOverflow
-		}
-		lu.TotalTokens = Quantity{Value: sum, Present: true}
-	}
-	legApplyExtras(&lu, c.cacheWrite, extras)
-	return lu, ""
-}
-
-func legNormalizeBedrock(c legCounters, extras legExtras) (LegUsage, string) {
-	var lu LegUsage
-	lu.InputUncached = c.input
-	lu.CacheRead = c.cacheRead
-	lu.CacheWrite = c.cacheWrite
-	lu.OutputVisible = c.output
-	// Converse usage exposes no reasoning counter; the quantity stays
-	// unavailable rather than being reported as an observed zero.
-	if reason := legTTLBreakdownConflict(c.cacheWrite, extras); reason != "" {
-		return LegUsage{}, reason
-	}
-	parts := []Quantity{lu.InputUncached, lu.CacheRead, lu.CacheWrite, lu.OutputVisible}
-	if legAllPresent(parts...) {
-		sum, ok := legSumParts(parts)
-		if !ok {
-			return LegUsage{}, LegUsageConflictCheckedSumOverflow
-		}
-		lu.TotalTokens = Quantity{Value: sum, Present: true}
-	}
-	legApplyExtras(&lu, c.cacheWrite, extras)
 	return lu, ""
 }
 
@@ -749,14 +1339,28 @@ func legNormalizeBedrock(c legCounters, extras legExtras) (LegUsage, string) {
 func legNormalizeGemini(c legCounters, extras legExtras) (LegUsage, string) {
 	var lu LegUsage
 	cacheRead := c.cacheRead
-	if !cacheRead.Present {
+	if !cacheRead.Present && c.anyPresent() {
 		// The genai scalar adapter cannot distinguish an omitted cached
 		// counter from an explicit zero; both arrive as zero. The prompt
 		// scalar is likewise always transmitted, so a zero cache read is
-		// the only coherent reading for this family.
+		// the only coherent reading for this family. With no counters at
+		// all (a counted-only observation) no scalar usage was reported,
+		// so the cache-read quantity stays absent instead of fabricated.
 		cacheRead = Quantity{Value: 0, Present: true}
 	}
 	lu.CacheRead = cacheRead
+	// Gemini's documented total identity (prompt + candidates + thoughts +
+	// toolUse) has no cache-write slot. Any present cache-write counter or
+	// TTL bucket contradicts that identity: keep the TTL mismatch diagnosis
+	// when the split conflicts, otherwise fail closed as malformed.
+	if c.cacheWrite.Present || extras.cacheWrite5m.Present || extras.cacheWrite1h.Present {
+		if reason := legTTLBreakdownConflict(c.cacheWrite, extras); reason != "" {
+			return LegUsage{}, reason
+		}
+		return LegUsage{}, LegUsageConflictMalformedMeasure
+	}
+	lu.ToolCalls = extras.toolCalls
+	lu.Counted = extras.counted
 	if c.input.Present {
 		v, ok := legSubtract(c.input, cacheRead)
 		if !ok {
@@ -770,10 +1374,17 @@ func legNormalizeGemini(c legCounters, extras legExtras) (LegUsage, string) {
 		return LegUsage{}, LegUsageConflictReasoningOverrun
 	}
 	lu.Reasoning = c.reasoning
-	if reason := legTTLBreakdownConflict(c.cacheWrite, extras); reason != "" {
-		return LegUsage{}, reason
+	if c.total.Present {
+		minCounters := c
+		minCounters.cacheRead = cacheRead
+		minTotal, ok := legMinimumProviderTotal(minCounters, legCacheWriteResolved{}, true, extras.grounded)
+		if !ok {
+			return LegUsage{}, LegUsageConflictCheckedSumOverflow
+		}
+		if c.total.Value < minTotal {
+			return LegUsage{}, LegUsageConflictTotalMismatch
+		}
 	}
-	legApplyExtras(&lu, c.cacheWrite, extras)
 	residualKnown := false
 	var residual int64
 	if c.total.Present && c.input.Present && lu.OutputVisible.Present {
@@ -788,9 +1399,6 @@ func legNormalizeGemini(c legCounters, extras legExtras) (LegUsage, string) {
 		rest, ok := legCheckedSum(restParts...)
 		if !ok {
 			return LegUsage{}, LegUsageConflictCheckedSumOverflow
-		}
-		if c.total.Value < rest {
-			return LegUsage{}, LegUsageConflictTotalMismatch
 		}
 		residual = c.total.Value - rest
 		residualKnown = true
@@ -813,8 +1421,11 @@ func legNormalizeGemini(c legCounters, extras legExtras) (LegUsage, string) {
 		}
 		lu.ToolTokens = Quantity{Value: residual, Present: true}
 	}
-	parts := legDisjointParts(c.reasoning, lu.InputUncached, lu.CacheRead, lu.OutputVisible, lu.ToolTokens)
-	if legAllPresent(parts...) {
+	parts := []Quantity{lu.InputUncached, lu.CacheRead, lu.OutputVisible, lu.ToolTokens}
+	if c.reasoning.Present {
+		parts = append(parts, c.reasoning)
+	}
+	if lu.InputUncached.Present && lu.OutputVisible.Present && lu.ToolTokens.Present {
 		sum, ok := legSumParts(parts)
 		if !ok {
 			return LegUsage{}, LegUsageConflictCheckedSumOverflow
@@ -833,7 +1444,7 @@ func legNormalizeGemini(c legCounters, extras legExtras) (LegUsage, string) {
 
 func legEstimatedFromLocal(observations []metering.Observation) (LegUsage, bool) {
 	var input, output Quantity
-	var inputSeq, outputSeq uint64
+	var inputSeq, inputRev, outputSeq, outputRev uint64
 	found := false
 	for _, obs := range observations {
 		if obs.Origin != metering.OriginLocal {
@@ -841,20 +1452,23 @@ func legEstimatedFromLocal(observations []metering.Observation) (LegUsage, bool)
 		}
 		for _, measure := range obs.Measures {
 			value, ok := legMeasureInt64(measure)
-			if !ok || measure.Key.Component != metering.ComponentTextToken || measure.Key.Unit != metering.UnitToken {
+			if !ok || measure.Key.Component != metering.ComponentTextToken ||
+				measure.Key.Unit != metering.UnitToken || len(measure.Key.Dimensions) != 0 {
 				continue
 			}
 			switch obs.Boundary {
 			case metering.BoundaryBackendEgress:
-				if measure.Key.Direction == metering.DirectionInput && (!input.Present || obs.Sequence >= inputSeq) {
+				if measure.Key.Direction == metering.DirectionInput &&
+					(!input.Present || obs.Sequence > inputSeq || (obs.Sequence == inputSeq && obs.Revision >= inputRev)) {
 					input = Quantity{Value: value, Present: true}
-					inputSeq = obs.Sequence
+					inputSeq, inputRev = obs.Sequence, obs.Revision
 					found = true
 				}
 			case metering.BoundaryBackendIngress:
-				if measure.Key.Direction == metering.DirectionOutput && (!output.Present || obs.Sequence >= outputSeq) {
+				if measure.Key.Direction == metering.DirectionOutput &&
+					(!output.Present || obs.Sequence > outputSeq || (obs.Sequence == outputSeq && obs.Revision >= outputRev)) {
 					output = Quantity{Value: value, Present: true}
-					outputSeq = obs.Sequence
+					outputSeq, outputRev = obs.Sequence, obs.Revision
 					found = true
 				}
 			}

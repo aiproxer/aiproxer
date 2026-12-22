@@ -27,7 +27,6 @@ func usesManagedPostgres(cfg *Config) bool {
 	return storeIsPostgres(EffectiveContinuityStore(cfg.Continuity)) ||
 		storeIsPostgres(cfg.SecureSession.Store) ||
 		(cfg.ControlPlane.Enabled && storeIsPostgres(cfg.ControlPlane.Store)) ||
-		(cfg.Accounting.Authority.Enabled && storeIsPostgres(cfg.Accounting.Authority.Store)) ||
 		(cfg.Accounting.Concurrency.Enabled && storeIsPostgres(cfg.Accounting.Concurrency.Store)) ||
 		(cfg.Metering.Enabled && storeIsPostgres(cfg.Metering.Journal.Store))
 }

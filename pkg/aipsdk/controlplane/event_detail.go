@@ -14,14 +14,13 @@ type EventDetail interface {
 	eventCategory() Category
 }
 
-func (d *AuthDetail) eventCategory() Category                { return CategoryAuth }
-func (d *SessionDetail) eventCategory() Category             { return CategorySession }
-func (d *AttemptDetail) eventCategory() Category             { return CategoryAttempt }
-func (d *UsageDetail) eventCategory() Category               { return CategoryUsage }
-func (d *AccountingAuthorityDetail) eventCategory() Category { return CategoryAccountingAuthority }
-func (d *PolicyDetail) eventCategory() Category              { return CategoryPolicy }
-func (d *AuditDetail) eventCategory() Category               { return CategoryAudit }
-func (d *LifecycleDetail) eventCategory() Category           { return CategoryLifecycle }
+func (d *AuthDetail) eventCategory() Category      { return CategoryAuth }
+func (d *SessionDetail) eventCategory() Category   { return CategorySession }
+func (d *AttemptDetail) eventCategory() Category   { return CategoryAttempt }
+func (d *UsageDetail) eventCategory() Category     { return CategoryUsage }
+func (d *PolicyDetail) eventCategory() Category    { return CategoryPolicy }
+func (d *AuditDetail) eventCategory() Category     { return CategoryAudit }
+func (d *LifecycleDetail) eventCategory() Category { return CategoryLifecycle }
 
 // Auth returns the auth detail when Detail carries one.
 func (e Event) Auth() *AuthDetail {
@@ -44,12 +43,6 @@ func (e Event) Attempt() *AttemptDetail {
 // Usage returns the usage detail when Detail carries one.
 func (e Event) Usage() *UsageDetail {
 	d, _ := e.Detail.(*UsageDetail)
-	return d
-}
-
-// AccountingAuthority returns the accounting-authority detail when Detail carries one.
-func (e Event) AccountingAuthority() *AccountingAuthorityDetail {
-	d, _ := e.Detail.(*AccountingAuthorityDetail)
 	return d
 }
 
@@ -85,14 +78,13 @@ type eventWire struct {
 	RedactionState RedactionState       `json:"redaction_state"`
 	Summary        string               `json:"summary,omitempty"`
 
-	Auth                *AuthDetail                `json:"auth,omitempty"`
-	Session             *SessionDetail             `json:"session,omitempty"`
-	Attempt             *AttemptDetail             `json:"attempt,omitempty"`
-	Usage               *UsageDetail               `json:"usage,omitempty"`
-	AccountingAuthority *AccountingAuthorityDetail `json:"accounting_authority,omitempty"`
-	Policy              *PolicyDetail              `json:"policy,omitempty"`
-	Audit               *AuditDetail               `json:"audit,omitempty"`
-	Lifecycle           *LifecycleDetail           `json:"lifecycle,omitempty"`
+	Auth      *AuthDetail      `json:"auth,omitempty"`
+	Session   *SessionDetail   `json:"session,omitempty"`
+	Attempt   *AttemptDetail   `json:"attempt,omitempty"`
+	Usage     *UsageDetail     `json:"usage,omitempty"`
+	Policy    *PolicyDetail    `json:"policy,omitempty"`
+	Audit     *AuditDetail     `json:"audit,omitempty"`
+	Lifecycle *LifecycleDetail `json:"lifecycle,omitempty"`
 }
 
 // MarshalJSON preserves the historical wire shape with category-keyed detail blocks.
@@ -125,8 +117,6 @@ func (e Event) MarshalJSON() ([]byte, error) {
 		wire.Attempt = d
 	case *UsageDetail:
 		wire.Usage = d
-	case *AccountingAuthorityDetail:
-		wire.AccountingAuthority = d
 	case *PolicyDetail:
 		wire.Policy = d
 	case *AuditDetail:
@@ -180,10 +170,6 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	if wire.Usage != nil {
 		set++
 		detail = wire.Usage
-	}
-	if wire.AccountingAuthority != nil {
-		set++
-		detail = wire.AccountingAuthority
 	}
 	if wire.Policy != nil {
 		set++

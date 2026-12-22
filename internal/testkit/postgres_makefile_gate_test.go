@@ -93,7 +93,6 @@ func TestMakefile_DBParityTargetsDelegation(t *testing.T) {
 	text := string(body)
 
 	forbiddenPkgSubstrings := []string{
-		"usageauthority",
 		"concurrencyauthority",
 		"journalstore",
 		"workstore",

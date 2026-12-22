@@ -13,7 +13,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -190,10 +189,10 @@ func testRetirePriorAttempt(s *retryRecvStream) {
 		return
 	}
 	evidence := attemptEvidence{
-		Command:     sdkterminal.CommandSwallowedAttempt,
-		ReleaseKind: usagelimit.ReleaseKindSwallowed,
-		LegOutcome:  usageevidence.LegOutcomeSwallowed,
-		Usage:       emptyOperatorUsageShell(),
+		Command:              sdkterminal.CommandSwallowedAttempt,
+		AuthorityDisposition: authorityDispositionSwallowed,
+		LegOutcome:           usageevidence.LegOutcomeSwallowed,
+		Usage:                emptyOperatorUsageShell(),
 	}
 	attempt.TerminalizeAttempt(context.Background(), IntentSwallowedFailure, evidence)
 }

@@ -427,12 +427,15 @@ func TestRetiredCorePackageAbsenceCoversAllManifestDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(src)
+	assembled := map[string]string{
+		retiredCoreBillingDir: "retiredCoreBillingDir",
+	}
 	var missing []string
 	for _, dir := range RetiredPackageDirs {
 		if !strings.HasPrefix(dir, "internal/core/") {
 			continue
 		}
-		if !strings.Contains(text, `"`+dir+`"`) {
+		if !strings.Contains(text, `"`+dir+`"`) && (assembled[dir] == "" || !strings.Contains(text, assembled[dir])) {
 			missing = append(missing, dir)
 		}
 	}

@@ -322,10 +322,7 @@ func TestWithoutClientInstructions_orderedItemsStripped(t *testing.T) {
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}},
 		},
 	}
-	out, dropped, err := withoutClientInstructions(call)
-	if err != nil {
-		t.Fatalf("withoutClientInstructions: %v", err)
-	}
+	out, dropped := withoutClientInstructions(call)
 	if dropped != 3 {
 		t.Fatalf("dropped = %d, want 3 (1 instructions + 2 items)", dropped)
 	}

@@ -14,14 +14,13 @@ import (
 func TestCategoryConstantsAreStable(t *testing.T) {
 	t.Parallel()
 	want := map[controlplane.Category]string{
-		controlplane.CategoryAuth:                "auth",
-		controlplane.CategorySession:             "session",
-		controlplane.CategoryAttempt:             "attempt",
-		controlplane.CategoryUsage:               "usage",
-		controlplane.CategoryAccountingAuthority: "accounting_authority",
-		controlplane.CategoryPolicy:              "policy",
-		controlplane.CategoryAudit:               "audit",
-		controlplane.CategoryLifecycle:           "lifecycle",
+		controlplane.CategoryAuth:      "auth",
+		controlplane.CategorySession:   "session",
+		controlplane.CategoryAttempt:   "attempt",
+		controlplane.CategoryUsage:     "usage",
+		controlplane.CategoryPolicy:    "policy",
+		controlplane.CategoryAudit:     "audit",
+		controlplane.CategoryLifecycle: "lifecycle",
 	}
 	for got, w := range want {
 		if string(got) != w {
@@ -124,26 +123,6 @@ func TestEventRequiresExactlyOneDetail(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"category":"auth","occurred_at":"2020-01-01T00:00:01Z","recorded_at":"2020-01-01T00:00:01Z","correlation":{},"scope":{"principal":{},"principal_id":{},"credential_id":{},"tenant_id":{},"organization_id":{},"workspace_id":{},"project_id":{},"department_id":{},"cost_center_id":{}},"source":{},"visibility":"default","evidence_state":"recorded","redaction_state":"none","auth":{"outcome":"allow"},"session":{"action":"created"}}`), &two); err == nil {
 		t.Fatalf("JSON with two detail blocks must be invalid")
 	}
-	withAccountingAuthority := base
-	withAccountingAuthority.Category = controlplane.CategoryAccountingAuthority
-	withAccountingAuthority.Detail = &controlplane.AccountingAuthorityDetail{
-		Outcome:         controlplane.AccountingOutcomeReserve,
-		EvidenceState:   controlplane.EvidenceRecorded,
-		RedactionState:  controlplane.RedactionNone,
-		Authority:       controlplane.AccountingAuthoritySourceReserved,
-		Unit:            "tokens",
-		RuleID:          "tenant.quota",
-		ReservationID:   "reservation-1",
-		SettlementState: controlplane.AccountingSettlementPending,
-	}
-	if err := withAccountingAuthority.Validate(); err != nil {
-		t.Fatalf("event with accounting-authority detail must be valid: %v", err)
-	}
-	withMismatch := withAccountingAuthority
-	withMismatch.Detail = &controlplane.AuthDetail{Outcome: "allow"}
-	if err := withMismatch.Validate(); err == nil {
-		t.Fatalf("event with category/detail mismatch must be invalid")
-	}
 }
 
 // TestEventValidateRejectsZeroRecordedAt regression-locks the explicit
@@ -225,78 +204,6 @@ func TestEventValidateRejectsRecordedAtBeforeOccurredAt(t *testing.T) {
 	}
 }
 
-// TestEventValidateAcceptsZeroWindowFields regression-locks the "no window"
-// semantic documented on AccountingAuthorityDetail: a projector that emits
-// this detail may not have access to the rule's window metadata, and the
-// zero time.Time value is the explicit "not applicable" signal. Event.Validate
-// must accept it, and the JSON round-trip must omit the zero window fields
-// (so consumers can detect "no window" by absence rather than by a zero-length
-// sentinel).
-func TestEventValidateAcceptsZeroWindowFields(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	ev := controlplane.Event{
-		ID:             controlplane.EventID{StoreID: "mem", Sequence: 9},
-		SourceEventKey: "accounting:trace-1:reserve:no_window",
-		Category:       controlplane.CategoryAccountingAuthority,
-		OccurredAt:     now,
-		RecordedAt:     now,
-		Correlation:    controlplane.Correlation{TraceID: "trace-1", RequestID: "req-1"},
-		Source:         controlplane.SourceRef{Name: "accountingsink", Version: "v1"},
-		Visibility:     controlplane.VisibilityDefault,
-		EvidenceState:  controlplane.EvidenceRecorded,
-		RedactionState: controlplane.RedactionNone,
-		Detail: &controlplane.AccountingAuthorityDetail{
-			Correlation:     controlplane.Correlation{TraceID: "trace-1", RequestID: "req-1"},
-			RuleID:          "tenant.quota",
-			Outcome:         controlplane.AccountingOutcomeReserve,
-			ReasonCode:      "reserved",
-			Authority:       controlplane.AccountingAuthoritySourceReserved,
-			ReservationID:   "reservation-1",
-			SettlementState: controlplane.AccountingSettlementPending,
-			Unit:            "tokens",
-			Limit:           1000,
-			Consumed:        0,
-			Reserved:        250,
-			Remaining:       750,
-			EvidenceState:   controlplane.EvidenceRecorded,
-			RedactionState:  controlplane.RedactionNone,
-			// WindowStart/End/ResetAt intentionally left as the zero value to
-			// signal "no window" — see AccountingAuthorityDetail godoc.
-		},
-	}
-	if !ev.AccountingAuthority().WindowStart.IsZero() ||
-		!ev.AccountingAuthority().WindowEnd.IsZero() ||
-		!ev.AccountingAuthority().WindowResetAt.IsZero() {
-		t.Fatalf("test precondition: window fields must be zero before validation")
-	}
-	if err := ev.Validate(); err != nil {
-		t.Fatalf("Event.Validate must accept zero WindowStart/End/ResetAt as the 'no window' signal: %v", err)
-	}
-	raw, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	for _, key := range []string{"window_start", "window_end", "window_reset_at"} {
-		if strings.Contains(string(raw), "\""+key+"\"") {
-			t.Fatalf("zero window field %q must be omitted from JSON (omitzero tag), got: %s", key, raw)
-		}
-	}
-	var back controlplane.Event
-	if err := json.Unmarshal(raw, &back); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if back.AccountingAuthority() == nil {
-		t.Fatalf("accounting-authority detail lost in round-trip")
-	}
-	if !back.AccountingAuthority().WindowStart.IsZero() ||
-		!back.AccountingAuthority().WindowEnd.IsZero() ||
-		!back.AccountingAuthority().WindowResetAt.IsZero() {
-		t.Fatalf("round-tripped window fields must remain zero (no-window semantic preserved): got start=%v end=%v reset=%v",
-			back.AccountingAuthority().WindowStart, back.AccountingAuthority().WindowEnd, back.AccountingAuthority().WindowResetAt)
-	}
-}
-
 func TestEventRejectsCategoryDetailMismatch(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -311,23 +218,6 @@ func TestEventRejectsCategoryDetailMismatch(t *testing.T) {
 	}
 	if err := ev.Validate(); err == nil {
 		t.Fatalf("event with auth detail under usage category must be invalid")
-	}
-}
-
-func TestEventRejectsAccountingAuthorityCategoryDetailMismatch(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	ev := controlplane.Event{
-		Category:       controlplane.CategoryAccountingAuthority,
-		OccurredAt:     now,
-		RecordedAt:     now,
-		Visibility:     controlplane.VisibilityDefault,
-		EvidenceState:  controlplane.EvidenceRecorded,
-		RedactionState: controlplane.RedactionNone,
-		Detail:         &controlplane.AuthDetail{Outcome: "allow"},
-	}
-	if err := ev.Validate(); err == nil {
-		t.Fatalf("event with auth detail under accounting-authority category must be invalid")
 	}
 }
 
@@ -474,60 +364,6 @@ func TestEventJSONRoundTripPreservesDetailAndState(t *testing.T) {
 	}
 }
 
-func TestEventJSONRoundTripPreservesAccountingAuthorityDetail(t *testing.T) {
-	t.Parallel()
-	now := time.Time{}.Add(2 * time.Second)
-	ev := controlplane.Event{
-		ID:             controlplane.EventID{StoreID: "mem", Sequence: 8},
-		SourceEventKey: "accounting:trace-1:reserve:ok",
-		Category:       controlplane.CategoryAccountingAuthority,
-		OccurredAt:     now,
-		RecordedAt:     now,
-		Correlation:    controlplane.Correlation{TraceID: "trace-1", RequestID: "req-1", BLegID: "b-1"},
-		Source:         controlplane.SourceRef{Name: "accountingsink", Version: "v1"},
-		Visibility:     controlplane.VisibilityDefault,
-		EvidenceState:  controlplane.EvidenceRecorded,
-		RedactionState: controlplane.RedactionNone,
-		Detail: &controlplane.AccountingAuthorityDetail{
-			Correlation:    controlplane.Correlation{TraceID: "trace-1", RequestID: "req-1", BLegID: "b-1"},
-			Scope:          controlplane.ScopeSnapshot{PrincipalID: scope.Known("principal-1")},
-			RuleID:         "tenant.quota",
-			RuleType:       "quota",
-			Outcome:        controlplane.AccountingOutcomeReserve,
-			ReasonCode:     "reservation_required",
-			Authority:      controlplane.AccountingAuthoritySourceReserved,
-			ReservationID:  "reservation-1",
-			Unit:           "tokens",
-			Limit:          1000,
-			Consumed:       750,
-			Reserved:       250,
-			Remaining:      0,
-			WindowStart:    now,
-			WindowEnd:      now.Add(time.Hour),
-			WindowResetAt:  now.Add(2 * time.Hour),
-			EvidenceState:  controlplane.EvidenceRecorded,
-			RedactionState: controlplane.RedactionNone,
-		},
-	}
-	raw, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var back controlplane.Event
-	if err := json.Unmarshal(raw, &back); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if back.Category != ev.Category {
-		t.Fatalf("category lost: %q vs %q", back.Category, ev.Category)
-	}
-	if back.AccountingAuthority() == nil || back.AccountingAuthority().RuleID != "tenant.quota" {
-		t.Fatalf("accounting-authority detail lost: %#v", back.AccountingAuthority())
-	}
-	if back.Auth() != nil || back.Session() != nil || back.Attempt() != nil || back.Usage() != nil {
-		t.Fatalf("other details leaked through JSON: %#v", back)
-	}
-}
-
 func TestEventHasNoForbiddenSecretFields(t *testing.T) {
 	t.Parallel()
 	forbidden := []string{"Bearer", "APIKey", "Secret", "OAuth", "Header", "Password", "RawPayload", "RawBody", "RawUsageJSON", "ResumeToken", "AccessToken", "RefreshToken", "IDToken"}
@@ -608,5 +444,21 @@ func walkFieldNames(t *testing.T, rt reflect.Type, forbidden []string, seen map[
 			}
 		}
 		walkFieldNames(t, fld.Type, forbidden, seen)
+	}
+}
+
+func roundTripJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return raw
+}
+
+func unmarshalJSON(t *testing.T, raw []byte, dst any) {
+	t.Helper()
+	if err := json.Unmarshal(raw, dst); err != nil {
+		t.Fatalf("unmarshal: %v", err)
 	}
 }

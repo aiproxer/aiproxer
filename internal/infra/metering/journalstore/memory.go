@@ -286,10 +286,7 @@ func (s *MemoryStore) notifyEvict(evicted int) {
 // makes the O(cap) rebuild O(1) amortized per append. Returns the number
 // of dropped facts. Caller holds s.mu.
 func (s *MemoryStore) evictOldestLocked() int {
-	keep := s.cfg.MaxRetainedFacts / 2
-	if keep < 1 {
-		keep = 1
-	}
+	keep := max(s.cfg.MaxRetainedFacts/2, 1)
 	evict := len(s.facts) - keep
 	copy(s.facts, s.facts[evict:])
 	clear(s.facts[keep:len(s.facts)])

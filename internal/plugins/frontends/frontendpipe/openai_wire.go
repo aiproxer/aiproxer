@@ -45,8 +45,11 @@ func (OpenAIWire) WriteEncodeFailed(w http.ResponseWriter) error {
 
 func (OpenAIWire) WriteExecuteError(w http.ResponseWriter, out execerr.Outcome) error {
 	status, message, errType, code := MapOpenAIExecuteError(out)
-	if out.Kind == execerr.KindModelNotFound {
+	switch out.Kind {
+	case execerr.KindModelNotFound:
 		return openaiwire.WriteParamErrorJSON(w, status, message, errType, code, "model")
+	case execerr.KindPreviousResponseNotFound:
+		return openaiwire.WriteParamErrorJSON(w, status, message, errType, code, execerr.PreviousResponseNotFoundParam)
 	}
 	WriteLimitHeaders(w, out, true)
 	return openaiwire.WriteErrorJSON(w, status, message, errType, code)
@@ -59,6 +62,8 @@ func MapOpenAIExecuteError(out execerr.Outcome) (status int, message, errType, c
 	switch out.Kind {
 	case execerr.KindModelNotFound:
 		errType, code = "invalid_request_error", "model_not_found"
+	case execerr.KindPreviousResponseNotFound:
+		errType, code = "invalid_request_error", execerr.PreviousResponseNotFoundCode
 	case execerr.KindSessionDenial, execerr.KindPolicyDenied, execerr.KindPolicyFailure, execerr.KindPolicyMalformed:
 		errType = execerr.OpenAIWireErrorType(out.Status)
 	case execerr.KindBackendRateLimited:

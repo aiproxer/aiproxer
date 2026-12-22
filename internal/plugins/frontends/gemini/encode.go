@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,8 +56,10 @@ func geminiFinishReason(status, reason string) string {
 func (s *gemStreamWireScratch) flushTextDelta(w io.Writer, fl http.Flusher, delta string) error {
 	s.textParts[0].Text = delta
 	s.textParts[0].Thought = false
+	s.textParts[0].ThoughtSignature = ""
 	s.textParts[0].FunctionCall = nil
 	s.textParts[0].FileData = nil
+	s.textParts[0].InlineData = nil
 	s.cands[0].Content.Parts = s.textParts[:1]
 	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
@@ -64,32 +67,93 @@ func (s *gemStreamWireScratch) flushTextDelta(w io.Writer, fl http.Flusher, delt
 func (s *gemStreamWireScratch) flushThoughtDelta(w io.Writer, fl http.Flusher, delta string) error {
 	s.textParts[0].Text = delta
 	s.textParts[0].Thought = true
+	s.textParts[0].ThoughtSignature = ""
 	s.textParts[0].FunctionCall = nil
 	s.textParts[0].FileData = nil
+	s.textParts[0].InlineData = nil
 	s.cands[0].Content.Parts = s.textParts[:1]
 	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
 
-func (s *gemStreamWireScratch) flushToolCall(w io.Writer, fl http.Flusher, id, name, argsStr string) error {
+func (s *gemStreamWireScratch) flushThoughtPart(w io.Writer, fl http.Flusher, text, signature string) error {
+	s.textParts[0].Text = text
+	s.textParts[0].Thought = true
+	s.textParts[0].ThoughtSignature = signature
+	s.textParts[0].FunctionCall = nil
+	s.textParts[0].FileData = nil
+	s.textParts[0].InlineData = nil
+	s.cands[0].Content.Parts = s.textParts[:1]
+	return stream.FlushSSEDataJSON(w, fl, &s.frame)
+}
+
+// geminiWireSignature extracts the wire base64 thoughtSignature from a
+// gemini.thought.v1 reasoning part's Opaque carrier (a JSON string),
+// falling back to the Signature carrier.
+func geminiWireSignature(rp *aipapi.ReasoningPart) (string, error) {
+	if rp == nil {
+		return "", nil
+	}
+	if len(rp.Opaque) > 0 {
+		var s string
+		if err := jsoncodec.Unmarshal(rp.Opaque, &s); err != nil {
+			return "", fmt.Errorf("gemini: reasoning thought signature carrier: %w", err)
+		}
+		if s != "" {
+			if err := validateGeminiWireSignature(s); err != nil {
+				return "", err
+			}
+			return s, nil
+		}
+	}
+	if err := validateGeminiWireSignature(rp.Signature); err != nil {
+		return "", err
+	}
+	return rp.Signature, nil
+}
+
+// validateGeminiWireSignature mirrors the backend encoder's carrier rule:
+// FE encode never emits non-base64 signature material verbatim.
+func validateGeminiWireSignature(s string) error {
+	if s == "" {
+		return nil
+	}
+	if _, err := base64.StdEncoding.DecodeString(s); err != nil {
+		return fmt.Errorf("gemini: reasoning thought signature carrier: %w", err)
+	}
+	return nil
+}
+
+func (s *gemStreamWireScratch) flushToolCall(w io.Writer, fl http.Flusher, id, name, argsStr, sig string) error {
 	s.fc.ID = id
 	s.fc.Name = name
 	s.fc.Args = openaiwire.ToolArgsRawJSON(argsStr)
 	s.toolParts[0].Text = ""
 	s.toolParts[0].Thought = false
+	s.toolParts[0].ThoughtSignature = sig
 	s.toolParts[0].FunctionCall = &s.fc
 	s.toolParts[0].FileData = nil
 	s.cands[0].Content.Parts = s.toolParts[:1]
 	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
 
-func (s *gemStreamWireScratch) flushFileDataURI(w io.Writer, fl http.Flusher, uri, mime string) error {
+func (s *gemStreamWireScratch) flushFileDataURI(w io.Writer, fl http.Flusher, uri, mime, signature string) error {
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
 	s.textParts[0].Text = ""
 	s.textParts[0].Thought = false
+	s.textParts[0].ThoughtSignature = signature
 	s.textParts[0].FunctionCall = nil
-	s.textParts[0].FileData = &gemFileDataWire{MIMEType: mime, FileURI: uri}
+	if inlineMime, data, ok := aipapi.StripDataURLBase64(uri); ok {
+		if inlineMime != "" {
+			mime = inlineMime
+		}
+		s.textParts[0].FileData = nil
+		s.textParts[0].InlineData = &gemInlineDataWire{MIMEType: mime, Data: data}
+	} else {
+		s.textParts[0].InlineData = nil
+		s.textParts[0].FileData = &gemFileDataWire{MIMEType: mime, FileURI: uri}
+	}
 	s.cands[0].Content.Parts = s.textParts[:1]
 	return stream.FlushSSEDataJSON(w, fl, &s.frame)
 }
@@ -122,10 +186,45 @@ type gemFileDataWire struct {
 }
 
 type gemCandPart struct {
-	Text         string           `json:"text,omitempty"`
-	Thought      bool             `json:"thought,omitempty"`
-	FunctionCall *gemFuncCallWire `json:"functionCall,omitempty"`
-	FileData     *gemFileDataWire `json:"fileData,omitempty"`
+	Text             string             `json:"text,omitempty"`
+	Thought          bool               `json:"thought,omitempty"`
+	ThoughtSignature string             `json:"thoughtSignature,omitempty"`
+	FunctionCall     *gemFuncCallWire   `json:"functionCall,omitempty"`
+	FileData         *gemFileDataWire   `json:"fileData,omitempty"`
+	InlineData       *gemInlineDataWire `json:"inlineData,omitempty"`
+}
+
+type gemInlineDataWire struct {
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// MarshalJSON emits "text":"" on signature-only thought parts: stock
+// SDK/vendor signature-only parts carry the empty text field (genai
+// keepEmptyTextOnThoughtSignaturePart restores it because the API may
+// reject a signature-only Part with no data field), and omitempty would
+// drop it here.
+func (p gemCandPart) MarshalJSON() ([]byte, error) {
+	type wirePart struct {
+		Text             *string            `json:"text,omitempty"`
+		Thought          bool               `json:"thought,omitempty"`
+		ThoughtSignature string             `json:"thoughtSignature,omitempty"`
+		FunctionCall     *gemFuncCallWire   `json:"functionCall,omitempty"`
+		FileData         *gemFileDataWire   `json:"fileData,omitempty"`
+		InlineData       *gemInlineDataWire `json:"inlineData,omitempty"`
+	}
+	w := wirePart{
+		Thought:          p.Thought,
+		ThoughtSignature: p.ThoughtSignature,
+		FunctionCall:     p.FunctionCall,
+		FileData:         p.FileData,
+		InlineData:       p.InlineData,
+	}
+	if p.Text != "" || (p.Thought && p.ThoughtSignature != "") {
+		text := p.Text
+		w.Text = &text
+	}
+	return jsoncodec.Marshal(w)
 }
 
 type gemFuncCallWire struct {
@@ -199,7 +298,35 @@ func gemUsageMetaFromCollect(col aipapi.Collected, exposeAipExtensions bool) *ge
 func buildGenerateContentWire(col aipapi.Collected) (gemCandStreamWire, error) {
 	text := col.Text.String()
 	tools := col.OrderedToolCalls()
-	parts := make([]gemCandPart, 0, len(tools)+1+len(col.AssistantMedia))
+	parts := make([]gemCandPart, 0, len(tools)+1+len(col.AssistantMedia)+len(col.ReasoningParts))
+	// Exact Gemini reasoning parts precede visible content; the collector
+	// retains no finer placement relative to text/tool parts. Foreign
+	// dialects are not Gemini thought parts and are never emitted.
+	// Streamed thought-summary deltas carry no exact part of their own:
+	// emit them as a thought part unless an exact part already carries
+	// thought text (mirrors streaming delta chunks).
+	hasExactThoughtText := false
+	for i := range col.ReasoningParts {
+		rp := &col.ReasoningParts[i]
+		if rp.Text != "" && aipapi.NormalizeReasoningDialect(rp.Dialect) == aipapi.ReasoningDialectGeminiThoughtV1 {
+			hasExactThoughtText = true
+			break
+		}
+	}
+	if delta := col.Reasoning.String(); delta != "" && !hasExactThoughtText {
+		parts = append(parts, gemCandPart{Text: delta, Thought: true})
+	}
+	for i := range col.ReasoningParts {
+		rp := &col.ReasoningParts[i]
+		if aipapi.NormalizeReasoningDialect(rp.Dialect) != aipapi.ReasoningDialectGeminiThoughtV1 {
+			continue
+		}
+		sig, err := geminiWireSignature(rp)
+		if err != nil {
+			return gemCandStreamWire{}, err
+		}
+		parts = append(parts, gemCandPart{Text: rp.Text, Thought: true, ThoughtSignature: sig})
+	}
 	if text != "" {
 		parts = append(parts, gemCandPart{Text: text})
 	}
@@ -220,9 +347,17 @@ func buildGenerateContentWire(col aipapi.Collected) (gemCandStreamWire, error) {
 			if mime == "" {
 				mime = "application/octet-stream"
 			}
-			parts = append(parts, gemCandPart{FileData: &gemFileDataWire{MIMEType: mime, FileURI: ref}})
+			if inlineMime, data, ok := aipapi.StripDataURLBase64(ref); ok {
+				if inlineMime != "" {
+					mime = inlineMime
+				}
+				parts = append(parts, gemCandPart{InlineData: &gemInlineDataWire{MIMEType: mime, Data: data}})
+			} else {
+				parts = append(parts, gemCandPart{FileData: &gemFileDataWire{MIMEType: mime, FileURI: ref}})
+			}
 		}
 	}
+	parts = attachBufferedGeminiThoughtSignatures(parts)
 	if len(parts) == 0 {
 		parts = append(parts, gemCandPart{Text: ""})
 	}
@@ -231,6 +366,86 @@ func buildGenerateContentWire(col aipapi.Collected) (gemCandStreamWire, error) {
 			Content: gemCandContent{Role: "model", Parts: parts},
 		}},
 	}, nil
+}
+
+// geminiAttachTarget reports whether a buffered signature may ride the
+// immediately following part: a functionCall part, a media part, or a
+// visible text part (the vendor {text|fileData, thoughtSignature} shapes;
+// text attachment also keeps a trailing signature-only part from being
+// reordered ahead of the text it followed in non-stream assembly, where
+// the collector retains no finer placement). When the assembled turn
+// contains a functionCall, only the functionCall is a target: the
+// thinking contract requires the signature on the FC, and collector
+// placement loss would otherwise misattach it to intervening text.
+// Parts already carrying a signature are never targets.
+func geminiAttachTarget(next gemCandPart, hasFC bool) bool {
+	if next.ThoughtSignature != "" {
+		return false
+	}
+	if next.FunctionCall != nil {
+		return true
+	}
+	if hasFC {
+		return false
+	}
+	if next.FileData != nil || next.InlineData != nil {
+		return true
+	}
+	return next.Text != "" && !next.Thought
+}
+
+// attachBufferedGeminiThoughtSignatures mirrors the backend's
+// immediate-neighbor attachment rule on the emitted wire parts: a
+// signature-only thought part directly before an attachable part (see
+// geminiAttachTarget) moves its signature onto that part (never merging,
+// never overwriting a signature already present). Any other
+// signature-only thought part stays a standalone thought part.
+func attachBufferedGeminiThoughtSignatures(parts []gemCandPart) []gemCandPart {
+	hasFC := false
+	hasSigOnly := false
+	for _, p := range parts {
+		if p.FunctionCall != nil {
+			hasFC = true
+		}
+		if isSigOnlyGeminiPart(p) {
+			hasSigOnly = true
+		}
+	}
+	if !hasSigOnly {
+		return parts
+	}
+	out := make([]gemCandPart, 0, len(parts))
+	pendingSig := ""
+	flushPending := func() {
+		if pendingSig != "" {
+			out = append(out, gemCandPart{Thought: true, ThoughtSignature: pendingSig})
+			pendingSig = ""
+		}
+	}
+	for _, p := range parts {
+		switch {
+		case isSigOnlyGeminiPart(p):
+			flushPending()
+			pendingSig = p.ThoughtSignature
+		case pendingSig != "" && geminiAttachTarget(p, hasFC):
+			p.ThoughtSignature = pendingSig
+			pendingSig = ""
+			out = append(out, p)
+		case pendingSig != "" && hasFC && p.Text != "" && !p.Thought && p.FunctionCall == nil && p.FileData == nil:
+			// Text passes through while the buffered signature awaits
+			// the functionCall it must ride.
+			out = append(out, p)
+		default:
+			flushPending()
+			out = append(out, p)
+		}
+	}
+	flushPending()
+	return out
+}
+
+func isSigOnlyGeminiPart(p gemCandPart) bool {
+	return p.Thought && p.Text == "" && p.ThoughtSignature != "" && p.FunctionCall == nil && p.FileData == nil
 }
 
 // WriteNonStreamJSON encodes a completed canonical stream as a generateContent JSON body.
@@ -286,10 +501,28 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 	var scratch gemStreamWireScratch
 	scratch.initFrame()
 
+	// pendingSig buffers a signature-only exact reasoning part: mirroring
+	// the backend's immediate-neighbor rule, the signature attaches to the
+	// following functionCall or media part when one is emitted next
+	// (tool-call assembly events in between emit no parts). Any other
+	// emitted part flushes it first as a standalone thought part.
+	var pendingSig string
+	flushPendingSig := func() error {
+		if pendingSig == "" {
+			return nil
+		}
+		sig := pendingSig
+		pendingSig = ""
+		return scratch.flushThoughtPart(w, fl, "", sig)
+	}
+
 	closeBeforePump = false
 	return frontendpipe.PumpSSEWithFailure(ctx, w, es, fmt.Errorf("gemini: stream ended without response_finished"), func(ev aipapi.Event) (bool, error) {
 		switch ev.Kind {
 		case aipapi.EventTextDelta:
+			if err := flushPendingSig(); err != nil {
+				return false, err
+			}
 			if err := scratch.flushTextDelta(w, fl, ev.Delta); err != nil {
 				return false, err
 			}
@@ -298,7 +531,9 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 			if mime == "" {
 				mime = "application/octet-stream"
 			}
-			if err := scratch.flushFileDataURI(w, fl, ev.AssistantRef, mime); err != nil {
+			sig := pendingSig
+			pendingSig = ""
+			if err := scratch.flushFileDataURI(w, fl, ev.AssistantRef, mime, sig); err != nil {
 				return false, err
 			}
 		case aipapi.EventToolCallStarted:
@@ -324,12 +559,17 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 			if b := toolArgs[ev.ToolCallID]; b != nil {
 				argsStr = b.String()
 			}
-			if err := scratch.flushToolCall(w, fl, ev.ToolCallID, name, argsStr); err != nil {
+			sig := pendingSig
+			pendingSig = ""
+			if err := scratch.flushToolCall(w, fl, ev.ToolCallID, name, argsStr, sig); err != nil {
 				return false, err
 			}
 		case aipapi.EventUsageDelta:
 			usageCol.AccumulateUsage(ev)
 		case aipapi.EventResponseFinished:
+			if err := flushPendingSig(); err != nil {
+				return false, err
+			}
 			if err := scratch.flushFinish(w, fl, geminiFinishReason(ev.ResponseStatus, ev.FinishReason)); err != nil {
 				return false, err
 			}
@@ -343,8 +583,31 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 			return true, nil
 		case aipapi.EventResponseStarted, aipapi.EventMessageStarted:
 		case aipapi.EventReasoningDelta:
+			if err := flushPendingSig(); err != nil {
+				return false, err
+			}
 			if err := scratch.flushThoughtDelta(w, fl, ev.Delta); err != nil {
 				return false, err
+			}
+		case aipapi.EventReasoningPart:
+			if ev.Reasoning != nil && aipapi.NormalizeReasoningDialect(ev.Reasoning.Dialect) == aipapi.ReasoningDialectGeminiThoughtV1 {
+				sig, err := geminiWireSignature(ev.Reasoning)
+				if err != nil {
+					return false, err
+				}
+				if ev.Reasoning.Text == "" && sig != "" {
+					if err := flushPendingSig(); err != nil {
+						return false, err
+					}
+					pendingSig = sig
+				} else {
+					if err := flushPendingSig(); err != nil {
+						return false, err
+					}
+					if err := scratch.flushThoughtPart(w, fl, ev.Reasoning.Text, sig); err != nil {
+						return false, err
+					}
+				}
 			}
 		default:
 		}

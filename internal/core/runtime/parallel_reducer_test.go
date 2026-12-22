@@ -317,7 +317,7 @@ func TestParallelRoundReducer_WinnerSurvivesEarlierLoserFatal(t *testing.T) {
 		bleg:          b2bua.BLegRecord{BLegID: "bleg-b"},
 		cand:          candB,
 		reqFacts:      req.reqFacts,
-		authLifecycle: ex.newAttemptAuthorityLifecycle(attemptAuthorityState{}, candB),
+		authLifecycle: testAuthorityLifecycle(ex, attemptAuthorityState{}, candB),
 	}
 
 	armLegB := &parallelLeg{
@@ -400,7 +400,7 @@ func TestParallelRoundReducer_SingleAttemptRecordPerOpenedLeg(t *testing.T) {
 			bleg:                  b2bua.BLegRecord{BLegID: "bleg-b"},
 			cand:                  candB,
 			reqFacts:              req.reqFacts,
-			authLifecycle:         ex.newAttemptAuthorityLifecycle(attemptAuthorityState{}, candB),
+			authLifecycle:         testAuthorityLifecycle(ex, attemptAuthorityState{}, candB),
 			recordAttemptLoggedFn: recordFn,
 		}
 
@@ -470,7 +470,7 @@ func TestParallelRoundReducer_SingleAttemptRecordPerOpenedLeg(t *testing.T) {
 			bleg:                  b2bua.BLegRecord{BLegID: "bleg-a"},
 			cand:                  candA,
 			reqFacts:              req.reqFacts,
-			authLifecycle:         ex.newAttemptAuthorityLifecycle(attemptAuthorityState{}, candA),
+			authLifecycle:         testAuthorityLifecycle(ex, attemptAuthorityState{}, candA),
 			recordAttemptLoggedFn: recordFn,
 		}
 		txB := &attemptTx{
@@ -479,7 +479,7 @@ func TestParallelRoundReducer_SingleAttemptRecordPerOpenedLeg(t *testing.T) {
 			bleg:                  b2bua.BLegRecord{BLegID: "bleg-b"},
 			cand:                  candB,
 			reqFacts:              req.reqFacts,
-			authLifecycle:         ex.newAttemptAuthorityLifecycle(attemptAuthorityState{}, candB),
+			authLifecycle:         testAuthorityLifecycle(ex, attemptAuthorityState{}, candB),
 			recordAttemptLoggedFn: recordFn,
 		}
 
@@ -545,7 +545,7 @@ func TestParallelRoundReducer_SingleAttemptRecordPerOpenedLeg(t *testing.T) {
 			bleg:                  b2bua.BLegRecord{BLegID: "bleg-a"},
 			cand:                  candA,
 			reqFacts:              req.reqFacts,
-			authLifecycle:         ex.newAttemptAuthorityLifecycle(attemptAuthorityState{}, candA),
+			authLifecycle:         testAuthorityLifecycle(ex, attemptAuthorityState{}, candA),
 			recordAttemptLoggedFn: recordFn,
 		}
 
@@ -595,7 +595,7 @@ func TestParallelRoundReducer_SingleAttemptRecordPerOpenedLeg(t *testing.T) {
 			bleg:                  b2bua.BLegRecord{BLegID: "bleg-a"},
 			cand:                  candA,
 			reqFacts:              req.reqFacts,
-			authLifecycle:         ex.newAttemptAuthorityLifecycle(attemptAuthorityState{}, candA),
+			authLifecycle:         testAuthorityLifecycle(ex, attemptAuthorityState{}, candA),
 			recordAttemptLoggedFn: recordFn,
 		}
 

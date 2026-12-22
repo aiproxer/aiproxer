@@ -305,9 +305,7 @@ func TestWatchLifecycle_RacingWatchVsShutdown(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make(chan string, 16)
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/calls/watch?view=active", nil)
 			if err != nil {
 				results <- "req-err"
@@ -345,7 +343,7 @@ func TestWatchLifecycle_RacingWatchVsShutdown(t *testing.T) {
 			// Admitted just before stop: the stream must end promptly.
 			_ = res.Body.Close()
 			results <- "200-then-close"
-		}()
+		})
 	}
 	wg.Wait()
 	close(results)

@@ -8,7 +8,7 @@ When a client later submits an assistant turn without reasoning that the proxy p
 
 - Capture bounded reasoning artifacts from final canonical assistant output after response hooks and completion gates.
 - Match later assistant history by exact non-reasoning content only.
-- Restore only unique `missing` reasoning at recorded positions; never overwrite client-supplied reasoning.
+- Restore only unique `missing` reasoning at recorded positions; never overwrite client-supplied reasoning except a derivable lossy echo (below), which is replaced by the exact artifact on the per-candidate clone.
 - Keep artifacts session-scoped, TTL/turn/byte bounded, process-local, and absent from ordinary observability.
 - Hard `reasoning_replay`: unsupported dialects never silently downgrade. Policy `on_unrepresentable: reject` excludes the candidate; `log_skip` continues without restore (configured skip, not silent success).
 
@@ -25,7 +25,7 @@ When a client later submits an assistant turn without reasoning that the proxy p
 
 Feature plugin id: `reasoning-output-preservation` (registered in `internal/standardplugins`).
 
-On the standard `aipstd` / `runtimebundle.BuildHost` path, one enabled default row is injected when no matching features row is present (same composition pattern as `tool-call-repair`). Explicit opt-out: add a matching row with `enabled: false`, or omit `enabled` (plain-bool decode is false). Any matching instance id or factory kind suppresses injection and preserves the operator row. Custom/nonstandard composition roots that do not call `EnsureReasoningOutputPreservationInConfig` receive no injection. The feature is **not** a mandatory `StandardDistributionRequirements` entry.
+On the standard `aipstd` / `runtimebundle.BuildHost` path, one enabled default row is injected when no matching features row is present (same composition pattern as `tool-call-repair`). The injected shape depends on the backends present: when eligible direct Codex backends (`openai-codex` with `native_context` enabled) exist, the row is the Codex companion config with per-backend rules; otherwise it is the generalized catalog-only config below, so standard non-Codex deployments get capture/restore too. Explicit opt-out: add a matching row with `enabled: false`, or omit `enabled` (plain-bool decode is false). Any matching instance id or factory kind suppresses injection and preserves the operator row (companion rules are appended for Codex backends only). When companion injection triggers (any eligible Codex backend present and no operator row), its `reject` policies and tighter store bounds are feature-wide and also govern non-Codex backends in that config; add an explicit feature row to pin different behavior for them. Custom/nonstandard composition roots that do not call `EnsureReasoningOutputPreservationInConfig` receive no injection. The feature is **not** a mandatory `StandardDistributionRequirements` entry.
 
 When the feature is not constructed (explicit disabled / non-injected custom root), there is no store, attempt transform, stream observer, hashing, or feature telemetry (D12).
 
@@ -33,7 +33,7 @@ When `enabled: true`, YAML `action` is required: `observe` or `restore`. Capture
 
 ### Exact standard injected defaults
 
-When injection runs (no matching features row), the constructed row is:
+When injection runs (no matching features row) and no Codex companion backends are present, the constructed row is the catalog-only config (capture eligibility comes from the built-in catalog; the store bounds are operator-configurable ceilings — capture above `max_reasoning_bytes_per_turn` skips capture, never truncates):
 
 ```yaml
 - id: reasoning-output-preservation
@@ -41,18 +41,20 @@ When injection runs (no matching features row), the constructed row is:
   config:
     action: restore
     use_builtin_catalog: true
-    # no rules
+    rules: []
     on_ambiguous: log_skip
-    on_unrepresentable: reject
-    on_state_error: reject
+    on_unrepresentable: log_skip
+    on_state_error: log_skip
     state:
       ttl: 24h
-      max_turns_per_session: 16
-      max_reasoning_bytes_per_turn: 65536
-      max_session_bytes: 262144
+      max_turns_per_session: 256
+      max_reasoning_bytes_per_turn: 1048576
+      max_session_bytes: 33554432
 ```
 
-Shipped `config/config.yaml` and root `config.yaml` document this same row explicitly so operators can set `enabled: false` cleanly.
+When eligible Codex companion backends are present and no row exists, the injected row instead keeps the Codex companion defaults: per-backend `codex-native-context-*` rules, `on_unrepresentable: reject` / `on_state_error: reject`, and tighter bounds (`max_turns_per_session: 16`, `max_reasoning_bytes_per_turn: 65536`, `max_session_bytes: 262144`).
+
+Shipped `config/config.yaml` and root `config.yaml` carry an explicit enabled row with the tighter companion-style bounds (`reject` policies, 16 turns, 64KiB/turn, 256KiB/session); as an explicit operator row it is preserved verbatim until edited, and operators can set `enabled: false` cleanly for opt-out.
 
 ### Operator examples (config-validation dogfood)
 
@@ -108,10 +110,11 @@ Operator rules match exact backend instance ids. Built-in automatic eligibility 
 |------------|----------------|-------|
 | `openai.chat.reasoning_text.v1` | OpenAI-compatible chat / OpenRouter / local OpenAI-chat | Text-style historical reasoning |
 | `openai.responses.reasoning_item.v1` | OpenAI Responses | Exact reasoning-item Opaque (`id`, `type`, `summary`, optional `content`, `encrypted_content` absent/null/value, optional `status`). No summary/text fallback. Neutral schema: `internal/plugins/protocols/openairesponsesitem`. Terminal carrier: `EventReasoningPart` / `Collected.ReasoningParts`. |
-| `anthropic.thinking.v1` | Anthropic Messages | Thinking + optional signature |
+| `anthropic.thinking.v1` | Anthropic Messages | Thinking + signature; unsigned blocks are withheld per-call at Anthropic backend admission (explicit `log_skip` strip / `reject`) and refused by the encoder if they ever reach it, never sent upstream |
 | `anthropic.redacted_thinking.v1` | Anthropic Messages | Redacted thinking blocks |
+| `gemini.thought.v1` | Gemini generateContent | Thought text + `thoughtSignature` (Opaque carrier, JSON-string base64) |
 
-Hard capability: `reasoning_replay`. Every restored dialect must be explicitly supported by the candidate; unsupported dialects follow `on_unrepresentable` (`reject` / `log_skip`) with **no conversion** between Chat-shaped and Responses-shaped artifacts. Gemini generateContent is unsupported for positive replay in v1 (explicit unsupported classification).
+Hard capability: `reasoning_replay`. Every restored dialect must be explicitly supported by the candidate; unsupported dialects follow `on_unrepresentable` (`reject` / `log_skip`). The plaintext reasoning bridge into eligible Chat backends is one of two conversions (with the exact-field openresponses→responses bridge): client-supplied Responses, OpenResponses, or Anthropic-thinking history is forwarded as chat `reasoning_content` text (summary, content, or text plaintext only; verbatim carriers outrank the derived text carrier). A part that also carries a signature or a non-null encrypted capsule is unbridgeable even beside plaintext: the capsule is never forwarded and the text does not cross silently. Capsule-only parts (encrypted-only, signature-only, redacted-thinking) are likewise unbridgeable — they are never converted and never cross dialects; a call carrying any of these withholds the bridged dialects and follows the same `reject` / `log_skip`. Stock Anthropic thinking blocks are always signed, so stock Anthropic history does not bridge; only unsigned thinking text does. Payload-free or whitespace-only reasoning parts carry no plaintext and follow the same unbridgeable path. Reasoning located where Chat has no `reasoning_content` slot (Instructions, tool-result parts, non-assistant message items) is unrepresentable in every dialect, native chat included: per-call support narrows to empty and the attempt follows `reject` / `log_skip` rather than dropping it silently. On a downgraded attempt the per-attempt strip removes all reasoning parts, so one unrepresentable part withholds bridged reasoning for the whole call. Proxy-restored placements follow the same rule per placement (slice 2b): a natively supported dialect inserts verbatim; a foreign plaintext-only placement from the three bridgeable dialects bridges into the chat dialect at insertion via the same shared converter (counted as the `text_bridged` outcome), bounded together with all other restored payload by the whole-call `MaxReasoningBytesPerCall` ceiling; capsule-bearing or capsule-only artifacts are unbridgeable and follow `on_unrepresentable`. The same applies to the exact-field bridge: on a Responses candidate an `openresponses.reasoning.v1` artifact restores converted by the execution converter, and an artifact it rejects (ID-less, signed, opaque-bearing) follows `on_unrepresentable` instead of failing the attempt mid-projection. Dialects a candidate declares only because its backend bridges them (Chat: Responses/OpenResponses/Anthropic thinking; Responses: OpenResponses) are not native support for restore or compression poll/selection: that declaration is evaluated on the client call (whose reasoning was stripped) and cannot vouch for a stored artifact. Gemini generateContent replays only its native `gemini.thought.v1` dialect; every other dialect remains unsupported there. The Gemini claim is narrowed per call: a `gemini.thought.v1` part whose signature carrier is malformed (non-JSON-string `Opaque`, or non-base64 carrier — including a malformed `Opaque` beside a valid `Signature`, which fails closed and never falls back) withholds the dialect claim so admission degrades it explicitly. User-turn signatures decode as canonical reasoning: the backend attaches a preceding signature to a following `functionResponse`, text, or media part, thought-text parts in user turns are a decode error, surviving user thought parts are refused with a client error, and reasoning in system instructions is refused by the encoder. Signed media parts keep both their signature (exact reasoning part) and their media content. The `reasoning_replay` cap is not claimed for pre-thinking families (Gemini 1.x, non-thinking 2.0 Flash; Anthropic Claude 2 generation and Claude 3 / 3.5, which predate extended thinking's arrival with Claude 3.7 Sonnet — on Bedrock and hosted Anthropic Messages alike, neither the cap nor any replay dialect is declared for them, so history degrades explicitly at admission and direct encoder callers fail closed at projection).
 
 ### OpenAI Responses exact posture
 
@@ -119,7 +122,7 @@ Hard capability: `reasoning_replay`. Every restored dialect must be explicitly s
 - **Presence:** `encrypted_content` and `content` distinguish absent vs null vs value; empty summary array is legal.
 - **Streaming primary:** backends always stream; frontend nonstream collects the same canonical stream (no backend nonstream path).
 - **Replay:** Responses backends restore exact Opaque only — no `ToParam()` / summary synthesis fallback.
-- **Combinations:** Chat↔Chat, Responses↔Responses, Chat FE/Responses BE, Responses FE/Chat BE (asymmetric cells keep dialect identity; mismatch uses reject/`log_skip` only).
+- **Combinations:** Chat↔Chat, Responses↔Responses, Chat FE/Responses BE keep dialect identity. Responses FE/Chat BE bridges plaintext history (Responses/OpenResponses/Anthropic-thinking text) into the Chat `reasoning_content` field for catalog-eligible chat backends; a part carrying a signature or non-null encrypted capsule is unbridgeable even beside plaintext, and capsule-only history (encrypted-only, signature-only, redacted) is likewise unbridgeable; both use reject/`log_skip` via the per-attempt strip. A missing foreign-dialect artifact may likewise restore onto a Chat-support candidate through the per-placement plaintext bridge (pure plaintext only; capsule-bearing mismatches use reject/`log_skip`).
 - **State:** process-local TurnStore; restart/rebalance loses artifacts. Unmatched catalog/rule candidates remain fully inert.
 
 ## Failure policies
@@ -128,10 +131,21 @@ Hard capability: `reasoning_replay`. Every restored dialect must be explicitly s
 |------------------------|----------|
 | `preserved` | Leave client reasoning unchanged |
 | `missing` + unique match | Restore at recorded positions (`restore` action) |
+| `lossy_echo` + unique match | Replace the turn's client reasoning with the exact artifact at recorded positions on the attempt clone (`restore` action; native, or bridge-converted per candidate support). Observe records `lossy_echo` only, with no mutation |
 | `conflicting` / `ambiguous` / `unmatched` | Non-mutating (`on_ambiguous` is `log_skip`) |
 | Unrepresentable dialect | `reject` → `exclude_candidate` / `log_skip` → continue without restore |
 | Store/state errors | `reject` → exclude candidate; `log_skip` → continue without restore |
 | Observer/store append failure | Fail-open on committed output; never triggers retry after first content |
+
+### Derivable lossy echoes (scoped exception to never-rewrite)
+
+A turn anchored to exactly one artifact whose client reasoning is a lossy projection of that artifact upgrades to the exact artifact instead of staying `conflicting`, when every corresponding reasoning part (by ordinal among reasoning parts) carries at least one identity proof: a non-empty equal provider ID (part, item, or Responses-envelope identity, compared on the backfilled view restore inserts), or non-empty string-equal extracted plaintext (Summary, then Content, then Text; no trimming beyond that extraction). The two proofs are alternatives, not a conjunction: an equal non-empty provider ID trumps a plaintext mismatch — edited or frontend trim/glued client text still upgrades, and the client plaintext is discarded in favour of the exact artifact — while string-equal plaintext upgrades despite a differing or absent ID. Edited plaintext remains `conflicting` only when neither proof holds. Client and artifact reasoning counts must be equal and non-empty, and neither a differing signature nor differing encrypted content (where both sides carry one) is derivable. The upgrade runs only on the per-candidate clone: existing reasoning in that turn (standalone and embedded) is removed and the artifact placements are inserted at their recorded boundaries, natively or bridge-converted per candidate support, with all other turn content unchanged. Lossy-echo turns are not compression candidates, and observe mode only counts them.
+
+Everything else about conflicting history is unchanged: differing ID with differing/absent plaintext (including edited plaintext with neither proof), extra or missing client parts, differing signatures/encrypted values where both sides carry one, and ambiguous anchors remain `conflicting`/`ambiguous` and untouched, and upgrade ineligibility by itself never excludes a candidate. Only a derivable lossy echo whose artifact the candidate cannot represent follows `on_unrepresentable` (`reject` excludes, `log_skip` continues with the client turn untouched), exactly like a missing restore.
+
+Carrier-tightened equality and `on_unrepresentable` (intentional strict fidelity): `preserved` now also requires equal Summary/Content/EncryptedContent carriers on the backfilled view, so an echo that dropped encrypted content reclassifies from `preserved` to `lossy_echo`. If that artifact cannot be represented by the candidate (neither native dialect nor bridgeable chat plaintext), `on_unrepresentable` applies exactly as it does to a missing restore: `reject` excludes the candidate, even though the lossy client turn would have been servable untouched before the tightening, and `log_skip` serves the client turn untouched. This exclusion is the accepted strict-fidelity semantics, not an upgrade-mechanics failure.
+
+Upgrade mechanics failures never exclude: if applying an otherwise eligible upgrade fails in the replacement surgery (for example, a recorded placement falls inside a single multi-part message item, so no item boundary matches), only that candidate's upgrade is skipped transactionally. The replacement is built on the attempt clone and committed only on success and validation; on failure the client turn stays byte-identical, the candidate is served, and the outcome remains `lossy_echo` (observed, not restored) — never a `state_error` exclusion under `on_state_error`. Other candidates in the same call still commit. A turn already carrying the candidate's resolved destination representation (including a prior bridge-converted upgrade) commits no further replacement on a repeated restore and is not recounted as restored.
 
 ## Client-sent reasoning policy (`routing.attempt_policy`)
 
@@ -169,7 +183,8 @@ model-authored items stays forbidden and refuses instead.
 
 **Unified rule.** Proxy-restored and client-sent reasoning follow the same
 per-candidate outcome: under `log_skip` the proxy never restores into a
-candidate that cannot replay the dialect, and both provenances share a single
+candidate that cannot represent the reasoning (natively, or as bridged
+chat plaintext for plaintext-bearing foreign parts), and both provenances share a single
 downgrade record per stripped attempt (no double strip, never a mutated shared
 call — later lossless candidates still negotiate against the exact items).
 Under `reject`, the restore path keeps its existing `on_unrepresentable`
@@ -178,8 +193,9 @@ behaviour.
 ## Bounds and privacy
 
 - Artifacts are capped by TTL, turns/session, bytes/turn, and bytes/session.
+- The process-local store is also bounded process-wide: at most 1024 sessions and 256 MiB of retained reasoning (raised to `max_session_bytes` when that is larger). An append that would exceed either bound evicts the least recently active other sessions whole (counted as `evicted`).
 - Oversize reasoning is discarded (safe `oversize` outcome).
-- Feature telemetry / `BuildSafeInventory` expose only fixed outcomes and aggregate counts/bytes: `observed`, `preserved`, `missing`, `restored`, `ambiguous`, `conflicting`, `unmatched`, `unrepresentable`, `state_error`, `evicted`, `oversize`. CLI `aipstd inventory` shows participant posture only (not these aggregates).
+- Feature telemetry / `BuildSafeInventory` expose only fixed outcomes and aggregate counts/bytes: `observed`, `preserved`, `missing`, `restored`, `text_bridged` (restores that crossed a lossy plaintext bridge into chat), `lossy_echo`, `ambiguous`, `conflicting`, `unmatched`, `unrepresentable`, `state_error`, `evicted`, `oversize`. Applied lossy upgrades report `restored` (with the usual restored count/bytes); a merely observed lossy echo reports `lossy_echo`. CLI `aipstd inventory` shows participant posture only (not these aggregates).
 - Never log reasoning text, signatures, opaque JSON, anchors, excerpts, or session partition keys.
 
 ## Optional semantic compression (follow-up, disabled by default)
@@ -210,7 +226,7 @@ Additive nested `compression` under this feature; standard injected `reasoning-o
 
 ## Migration / compatibility
 
-- On the **standard** `aipstd` / `runtimebundle.BuildHost` path, omitting the feature row now receives the injected enabled `restore` defaults above (same injection pattern as `tool-call-repair`). Shipped `config/config.yaml` and root `config.yaml` document that row explicitly.
+- On the **standard** `aipstd` / `runtimebundle.BuildHost` path, omitting the feature row now receives the injected enabled `restore` defaults above (catalog-only generalized defaults, or the Codex companion defaults when eligible Codex backends are present; same injection pattern as `tool-call-repair`). Shipped `config/config.yaml` and root `config.yaml` carry an explicit tighter-bounds row instead (see Enablement).
 - Explicit opt-out: add a matching features row with `enabled: false` (or omit `enabled`; plain-bool decode is false). Any matching instance id or factory kind suppresses injection.
 - Custom/nonstandard composition roots that do not call `EnsureReasoningOutputPreservationInConfig` are unchanged (no injection).
 - Installed/enabled still leaves unmatched models inactive for that request — no store I/O, event buffering, restore, or feature telemetry; eligibility remains catalog/rule gated.

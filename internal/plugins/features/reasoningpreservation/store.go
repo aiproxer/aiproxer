@@ -43,8 +43,11 @@ type StoreOptions struct {
 	MaxTurnsPerSession       int
 	MaxReasoningBytesPerTurn int
 	MaxSessionBytes          int
-	Now                      func() time.Time
-	CompressionLimits        CompressionLimits
+	// MaxTotalBytes bounds retained reasoning bytes across all sessions.
+	// Zero selects defaultMaxRetainedBytes (raised to MaxSessionBytes).
+	MaxTotalBytes     int
+	Now               func() time.Time
+	CompressionLimits CompressionLimits
 }
 
 // maxRetainedSessions bounds distinct sessions held by the memory store.
@@ -54,12 +57,28 @@ type StoreOptions struct {
 // the least recently active ones.
 const maxRetainedSessions = 1024
 
+// defaultMaxRetainedBytes bounds retained reasoning bytes across all
+// sessions when StoreOptions.MaxTotalBytes is unset. Session count alone
+// does not bound memory: maxRetainedSessions full sessions of the
+// standard catalog-only defaults would retain 32 GiB. Append evicts the
+// least recently active other sessions to stay under it.
+const defaultMaxRetainedBytes = 256 << 20
+
+// storedTurn keeps an artifact alongside its write-time validation verdict
+// so HandleAttempt does not re-run encoding/json.Valid on every stored turn
+// on every subsequent request.
+type storedTurn struct {
+	artifact TurnArtifact
+	valid    bool
+}
+
 // sessionState is all retained state for one session: its turns and their
 // optional compression state with the per-session budget counters. A
 // session is removed from the store when both turns and compression state
 // are gone.
 type sessionState struct {
-	turns          []TurnArtifact
+	turns          []storedTurn
+	bytes          int
 	comp           map[string]*compressionEntry
 	pending        int
 	surrogateBytes int
@@ -70,6 +89,7 @@ type memoryTurnStore struct {
 	mu   sync.Mutex
 
 	sessions            map[string]*sessionState
+	totalBytes          int
 	totalPending        int
 	totalSurrogateBytes int
 	reservationSeq      uint64
@@ -77,6 +97,12 @@ type memoryTurnStore struct {
 
 func NewMemoryTurnStore(opts StoreOptions) (TurnStore, error) {
 	if opts.TTL <= 0 || opts.MaxTurnsPerSession <= 0 || opts.MaxReasoningBytesPerTurn <= 0 || opts.MaxSessionBytes <= 0 {
+		return nil, fmt.Errorf("%s: invalid store options", ID)
+	}
+	if opts.MaxTotalBytes == 0 {
+		opts.MaxTotalBytes = max(defaultMaxRetainedBytes, opts.MaxSessionBytes)
+	}
+	if opts.MaxTotalBytes < opts.MaxSessionBytes {
 		return nil, fmt.Errorf("%s: invalid store options", ID)
 	}
 	if opts.Now == nil {
@@ -106,8 +132,76 @@ func (s *memoryTurnStore) ensureSessionLocked(key string) *sessionState {
 func (s *memoryTurnStore) maybeDeleteSessionLocked(key string) {
 	sess, ok := s.sessions[key]
 	if ok && len(sess.turns) == 0 && len(sess.comp) == 0 {
+		s.removeSessionLocked(key)
+	}
+}
+
+// setTurnsLocked replaces a session's turns and keeps the store-wide byte
+// total in step. Every turns mutation goes through it. Caller holds s.mu.
+func (s *memoryTurnStore) setTurnsLocked(sess *sessionState, turns []storedTurn) {
+	b := sessionBytesOf(turns)
+	s.totalBytes += b - sess.bytes
+	sess.bytes = b
+	sess.turns = turns
+}
+
+// removeSessionLocked drops a session entry and its bytes from the total.
+// Caller holds s.mu.
+func (s *memoryTurnStore) removeSessionLocked(key string) {
+	if sess, ok := s.sessions[key]; ok {
+		s.totalBytes -= sess.bytes
 		delete(s.sessions, key)
 	}
+}
+
+// lastActiveAt is the creation time of a session's newest turn, or the
+// zero time for a session holding only compression state.
+func lastActiveAt(sess *sessionState) time.Time {
+	if len(sess.turns) == 0 {
+		return time.Time{}
+	}
+	return sess.turns[len(sess.turns)-1].artifact.CreatedAt
+}
+
+// evictForTotalLocked expires TTL-stale turns in the other sessions,
+// then evicts the least recently active of them whole until the store
+// total, with key holding want bytes, fits MaxTotalBytes. want never
+// exceeds MaxSessionBytes <= MaxTotalBytes, so evicting every other
+// session always fits. The appending session itself is neither expired
+// here (Append already expired it and holds its uncommitted list) nor
+// evicted. Caller holds s.mu.
+func (s *memoryTurnStore) evictForTotalLocked(key string, want int, now time.Time, sum EvictionSummary) EvictionSummary {
+	current := 0
+	if sess := s.sessions[key]; sess != nil {
+		current = sess.bytes
+	}
+	if s.totalBytes-current+want <= s.opts.MaxTotalBytes {
+		return sum
+	}
+	for k := range s.sessions {
+		if k == key {
+			continue
+		}
+		sum = s.expireLocked(k, now, sum)
+	}
+	for s.totalBytes-current+want > s.opts.MaxTotalBytes {
+		var oldestKey string
+		var oldestAt time.Time
+		found := false
+		for k, sess := range s.sessions {
+			if k == key || sess.bytes == 0 {
+				continue
+			}
+			if at := lastActiveAt(sess); !found || at.Before(oldestAt) {
+				oldestKey, oldestAt, found = k, at, true
+			}
+		}
+		if !found {
+			return sum
+		}
+		sum = s.deleteSessionLocked(oldestKey, sum)
+	}
+	return sum
 }
 
 // deleteSessionLocked drops a whole session, accounting its turns as
@@ -119,13 +213,14 @@ func (s *memoryTurnStore) deleteSessionLocked(key string, sum EvictionSummary) E
 	}
 	for i := range sess.turns {
 		sum.EvictedTurns++
-		sum.EvictedBytes += max(0, sess.turns[i].ReasoningBytes)
-		clearArtifact(&sess.turns[i])
+		sum.EvictedBytes += max(0, sess.turns[i].artifact.ReasoningBytes)
+		clearArtifact(&sess.turns[i].artifact)
+		sess.turns[i].valid = false
 	}
 	for id := range sess.comp {
 		s.clearOptionalLocked(key, id)
 	}
-	delete(s.sessions, key)
+	s.removeSessionLocked(key)
 	return sum
 }
 
@@ -133,6 +228,14 @@ func (s *memoryTurnStore) Append(ctx context.Context, partition SessionPartition
 	if err := ctx.Err(); err != nil {
 		return EvictionSummary{}, err
 	}
+	var copied TurnArtifact
+	var valid bool
+	withinLimits := artifact.ReasoningBytes <= s.opts.MaxReasoningBytesPerTurn && artifact.ReasoningBytes <= s.opts.MaxSessionBytes
+	if withinLimits {
+		copied = cloneArtifact(artifact)
+		valid = validateArtifact(0, copied) == nil
+	}
+
 	var sum EvictionSummary
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -140,7 +243,7 @@ func (s *memoryTurnStore) Append(ctx context.Context, partition SessionPartition
 	key := partition.key()
 	now := s.opts.Now()
 	sum = s.expireLocked(key, now, sum)
-	if artifact.ReasoningBytes > s.opts.MaxReasoningBytesPerTurn || artifact.ReasoningBytes > s.opts.MaxSessionBytes {
+	if !withinLimits {
 		sum.EvictedTurns++
 		sum.EvictedBytes += max(0, artifact.ReasoningBytes)
 		return sum, nil
@@ -151,33 +254,32 @@ func (s *memoryTurnStore) Append(ctx context.Context, partition SessionPartition
 		sum = s.sweepSessionsLocked(now, sum, maxRetainedSessions)
 	}
 
-	copied := cloneArtifact(artifact)
 	if copied.CreatedAt.IsZero() {
 		copied.CreatedAt = now
 	}
 
 	sess := s.sessions[key]
-	var list []TurnArtifact
+	var list []storedTurn
 	if sess != nil {
 		list = sess.turns
 	}
 	for len(list) >= s.opts.MaxTurnsPerSession {
-		var evicted TurnArtifact
+		var evicted storedTurn
 		evicted, list = list[0], list[1:]
 		sum.EvictedTurns++
-		sum.EvictedBytes += max(0, evicted.ReasoningBytes)
-		s.clearOptionalLocked(key, evicted.ID)
-		clearArtifact(&evicted)
+		sum.EvictedBytes += max(0, evicted.artifact.ReasoningBytes)
+		s.clearOptionalLocked(key, evicted.artifact.ID)
+		clearArtifact(&evicted.artifact)
 	}
 	sessionBytes := sessionBytesOf(list)
 	for sessionBytes+copied.ReasoningBytes > s.opts.MaxSessionBytes && len(list) > 0 {
-		var evicted TurnArtifact
+		var evicted storedTurn
 		evicted, list = list[0], list[1:]
 		sum.EvictedTurns++
-		sum.EvictedBytes += max(0, evicted.ReasoningBytes)
-		sessionBytes -= max(0, evicted.ReasoningBytes)
-		s.clearOptionalLocked(key, evicted.ID)
-		clearArtifact(&evicted)
+		sum.EvictedBytes += max(0, evicted.artifact.ReasoningBytes)
+		sessionBytes -= max(0, evicted.artifact.ReasoningBytes)
+		s.clearOptionalLocked(key, evicted.artifact.ID)
+		clearArtifact(&evicted.artifact)
 	}
 	if sess == nil {
 		sess = s.ensureSessionLocked(key)
@@ -186,13 +288,14 @@ func (s *memoryTurnStore) Append(ctx context.Context, partition SessionPartition
 		sum.EvictedTurns++
 		sum.EvictedBytes += max(0, copied.ReasoningBytes)
 		clearArtifact(&copied)
-		sess.turns = list
+		s.setTurnsLocked(sess, list)
 		if len(list) == 0 {
 			sum = s.deleteSessionLocked(key, sum)
 		}
 		return sum, nil
 	}
-	sess.turns = append(list, copied)
+	sum = s.evictForTotalLocked(key, sessionBytes+copied.ReasoningBytes, now, sum)
+	s.setTurnsLocked(sess, append(list, storedTurn{artifact: copied, valid: valid}))
 	return sum, nil
 }
 
@@ -207,10 +310,7 @@ func (s *memoryTurnStore) sweepSessionsLocked(now time.Time, sum EvictionSummary
 		var oldestAt time.Time
 		hasOldest := false
 		for key, sess := range s.sessions {
-			var at time.Time
-			if len(sess.turns) > 0 {
-				at = sess.turns[len(sess.turns)-1].CreatedAt
-			}
+			at := lastActiveAt(sess)
 			if !hasOldest || at.Before(oldestAt) {
 				oldestKey, oldestAt, hasOldest = key, at, true
 			}
@@ -224,22 +324,31 @@ func (s *memoryTurnStore) sweepSessionsLocked(now time.Time, sum EvictionSummary
 }
 
 func (s *memoryTurnStore) Snapshot(ctx context.Context, partition SessionPartition) ([]TurnArtifact, error) {
+	out, _, err := s.snapshotValidated(ctx, partition)
+	return out, err
+}
+
+func (s *memoryTurnStore) snapshotValidated(ctx context.Context, partition SessionPartition) ([]TurnArtifact, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := partition.key()
 	_ = s.expireLocked(key, s.opts.Now(), EvictionSummary{})
-	var list []TurnArtifact
+	var list []storedTurn
 	if sess := s.sessions[key]; sess != nil {
 		list = sess.turns
 	}
 	out := make([]TurnArtifact, len(list))
+	allValid := true
 	for i := range list {
-		out[i] = cloneArtifact(list[i])
+		out[i] = cloneArtifact(list[i].artifact)
+		if !list[i].valid {
+			allValid = false
+		}
 	}
-	return out, nil
+	return out, allValid, nil
 }
 
 func (s *memoryTurnStore) Delete(ctx context.Context, partition SessionPartition, ids ...string) error {
@@ -263,9 +372,10 @@ func (s *memoryTurnStore) Delete(ctx context.Context, partition SessionPartition
 	list := sess.turns
 	kept := list[:0]
 	for i := range list {
-		if _, drop := want[list[i].ID]; drop {
-			s.clearOptionalLocked(key, list[i].ID)
-			clearArtifact(&list[i])
+		if _, drop := want[list[i].artifact.ID]; drop {
+			s.clearOptionalLocked(key, list[i].artifact.ID)
+			clearArtifact(&list[i].artifact)
+			list[i].valid = false
 			continue
 		}
 		kept = append(kept, list[i])
@@ -274,10 +384,10 @@ func (s *memoryTurnStore) Delete(ctx context.Context, partition SessionPartition
 		for id := range sess.comp {
 			s.clearOptionalLocked(key, id)
 		}
-		delete(s.sessions, key)
+		s.removeSessionLocked(key)
 		return nil
 	}
-	sess.turns = kept
+	s.setTurnsLocked(sess, kept)
 	return nil
 }
 
@@ -289,11 +399,12 @@ func (s *memoryTurnStore) expireLocked(key string, now time.Time, sum EvictionSu
 	list := sess.turns
 	kept := list[:0]
 	for i := range list {
-		if now.Sub(list[i].CreatedAt) >= s.opts.TTL {
+		if now.Sub(list[i].artifact.CreatedAt) >= s.opts.TTL {
 			sum.ExpiredTurns++
-			sum.ExpiredBytes += max(0, list[i].ReasoningBytes)
-			s.clearOptionalLocked(key, list[i].ID)
-			clearArtifact(&list[i])
+			sum.ExpiredBytes += max(0, list[i].artifact.ReasoningBytes)
+			s.clearOptionalLocked(key, list[i].artifact.ID)
+			clearArtifact(&list[i].artifact)
+			list[i].valid = false
 			continue
 		}
 		kept = append(kept, list[i])
@@ -302,10 +413,10 @@ func (s *memoryTurnStore) expireLocked(key string, now time.Time, sum EvictionSu
 		for id := range sess.comp {
 			s.clearOptionalLocked(key, id)
 		}
-		delete(s.sessions, key)
+		s.removeSessionLocked(key)
 		return sum
 	}
-	sess.turns = kept
+	s.setTurnsLocked(sess, kept)
 	return sum
 }
 
@@ -343,10 +454,10 @@ func (s *memoryTurnStore) clearOptionalLocked(sessionKey, artifactID string) {
 	s.maybeDeleteSessionLocked(sessionKey)
 }
 
-func sessionBytesOf(list []TurnArtifact) int {
+func sessionBytesOf(list []storedTurn) int {
 	n := 0
 	for i := range list {
-		n += max(0, list[i].ReasoningBytes)
+		n += max(0, list[i].artifact.ReasoningBytes)
 	}
 	return n
 }

@@ -41,12 +41,53 @@ func NewPrefixSet(prefixes []string) PrefixSet {
 	return out
 }
 
+// ResolveInlineOrDefault returns model as an explicit route when it parses as
+// a selector whose explicitly prefixed leaves are all configured and at least
+// one leaf is explicitly prefixed; otherwise it returns defaultRoute. Composite
+// selectors and global parameter blocks are validated leaf by leaf, so body
+// model resolution accepts them with the same prefix rule as explicit route
+// headers. An embedded model-only leaf is expanded by the default backend.
 func (p PrefixSet) ResolveInlineOrDefault(model, defaultRoute string) ResolvedRoute {
 	model = strings.TrimSpace(model)
-	if prefix, _, ok := strings.Cut(model, ":"); ok {
-		if _, known := p[strings.TrimSpace(prefix)]; known {
-			return ExplicitRoute(model)
-		}
+	if model == "" {
+		return DefaultRoute(defaultRoute)
 	}
-	return DefaultRoute(defaultRoute)
+	sel, err := Parse(model)
+	if err != nil || !p.allowsLeaves(routeLeaves(sel)) {
+		return DefaultRoute(defaultRoute)
+	}
+	return ExplicitRoute(model)
+}
+
+// AllowsSelector reports whether a selector stays within configured route
+// prefixes. Composite selectors (failover, weighted, parallel, thinker
+// hybrids) are validated leaf by leaf so routing syntax is not mistaken for a
+// backend prefix. Every explicitly prefixed leaf must name a configured prefix,
+// and at least one explicit prefix is required so a bare model-only selector
+// keeps its existing refusal; an embedded model-only leaf remains the default
+// backend's responsibility.
+func (p PrefixSet) AllowsSelector(selector string) bool {
+	sel, err := Parse(selector)
+	if err != nil {
+		return false
+	}
+	return p.allowsLeaves(routeLeaves(sel))
+}
+
+func (p PrefixSet) allowsLeaves(leaves []Primary) bool {
+	if len(leaves) == 0 {
+		return false
+	}
+	explicit := false
+	for _, leaf := range leaves {
+		backend := strings.TrimSpace(leaf.Backend)
+		if backend == "" {
+			continue
+		}
+		if _, known := p[backend]; !known {
+			return false
+		}
+		explicit = true
+	}
+	return explicit
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/jsonprobe"
 )
 
@@ -76,6 +77,12 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request, cfg Config) {
 	}
 	if cfg.OnRequestHeaders != nil {
 		cfg.OnRequestHeaders(r.Header)
+	}
+	if !refbackend.IsJSONRequestObject(body) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		writeBody(w, `{"error":{"message":"invalid json","type":"invalid_request_error","code":"invalid_json"}}`)
+		return
 	}
 
 	secret := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")

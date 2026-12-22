@@ -8,7 +8,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
@@ -47,8 +46,8 @@ func (p *recordingAttemptProvider) ReleaseAttempt(context.Context, authority.Att
 	return nil
 }
 
-// Issue (1): external AttemptProviders must admit even when built-in UsageAuthority is disabled.
-func TestAdmitAttemptAuthority_InvokesExternalProvidersWhenUsageAuthorityNil(t *testing.T) {
+// External AttemptProviders must admit through the generic attempt coordinator.
+func TestAdmitAttemptAuthority_InvokesExternalProviders(t *testing.T) {
 	t.Parallel()
 
 	external := &recordingAttemptProvider{id: "enterprise-attempt"}
@@ -78,7 +77,7 @@ func TestAdmitAttemptAuthority_InvokesExternalProvidersWhenUsageAuthorityNil(t *
 	if external.admitCalls.Load() != 1 {
 		t.Fatalf("external AdmitAttempt calls=%d want 1 (UsageAuthority nil must not skip AttemptCoordinator)", external.admitCalls.Load())
 	}
-	if !state.admissionResult.Reserved {
+	if !state.reserved {
 		t.Fatal("expected reserved admission from external attempt provider")
 	}
 	if !state.viaCoordinator {
@@ -86,15 +85,15 @@ func TestAdmitAttemptAuthority_InvokesExternalProvidersWhenUsageAuthorityNil(t *
 	}
 }
 
-func TestAuthorityLifecycle_CoordinatorReconcileWithoutUsageAuthorityDoesNotPanic(t *testing.T) {
+func TestAuthorityLifecycle_CoordinatorReconcileAfterSettlementDoesNotPanic(t *testing.T) {
 	t.Parallel()
 
-	builtin := &recordingAttemptProvider{id: "usage-authority-attempt"}
+	builtin := &recordingAttemptProvider{id: "primary-attempt"}
 	external := &recordingAttemptProvider{id: "enterprise-attempt"}
 	ex := &Executor{}
 	ex.AttemptCoordinator = &authoritycoord.AttemptCoordinator{
 		Slots: []authoritycoord.AttemptSlot{
-			{ID: "usage-authority-attempt", Class: authoritycoord.AttemptPriorityHardSpend, Provider: builtin, Strength: authority.StrengthRequired},
+			{ID: "primary-attempt", Class: authoritycoord.AttemptPriorityHardSpend, Provider: builtin, Strength: authority.StrengthRequired},
 			{ID: "enterprise-attempt", Class: authoritycoord.AttemptPriorityQuotaRate, Provider: external, Strength: authority.StrengthRequired},
 		},
 	}
@@ -112,8 +111,8 @@ func TestAuthorityLifecycle_CoordinatorReconcileWithoutUsageAuthorityDoesNotPani
 	if err != nil {
 		t.Fatalf("admitAttemptAuthority: %v", err)
 	}
-	lifecycle := ex.newAttemptAuthorityLifecycle(state, authorityCandidate())
-	if applied := lifecycle.Settle(context.Background(), usagelimit.SettlementKindFinal, aipapi.Event{}, false); !applied {
+	lifecycle := testAuthorityLifecycle(ex, state, authorityCandidate())
+	if applied := lifecycle.Settle(context.Background(), authorityCompletionFinal, aipapi.Event{}, false); !applied {
 		t.Fatal("expected coordinator settle to apply")
 	}
 
@@ -124,22 +123,22 @@ func TestAuthorityLifecycle_CoordinatorReconcileWithoutUsageAuthorityDoesNotPani
 		CostPresent:   true,
 		CostSource:    string(aipapi.UsageSourceProviderReported),
 	}
-	applied := lifecycle.Settle(context.Background(), usagelimit.SettlementKindFinal, usage, false)
+	applied := lifecycle.Settle(context.Background(), authorityCompletionFinal, usage, false)
 	if applied {
-		t.Fatal("expected authoritative reconcile without UsageAuthority to be a no-op")
+		t.Fatal("expected post-settlement reconcile to be a no-op")
 	}
 }
 
-// Issue (2): mixed built-in + external reservations settle/release through owning providers
-// via AttemptCoordinator rather than flattened raw handles into UsageAuthority only.
+// Mixed coordinator providers settle and release through their owning providers
+// via AttemptCoordinator rather than flattened raw handles.
 func TestAuthorityLifecycle_CoordinatorSettleAndReleaseViaOwningProviders(t *testing.T) {
 	t.Parallel()
 
-	builtin := &recordingAttemptProvider{id: "usage-authority-attempt"}
+	builtin := &recordingAttemptProvider{id: "primary-attempt"}
 	external := &recordingAttemptProvider{id: "enterprise-attempt"}
 	coord := &authoritycoord.AttemptCoordinator{
 		Slots: []authoritycoord.AttemptSlot{
-			{ID: "usage-authority-attempt", Class: authoritycoord.AttemptPriorityHardSpend, Provider: builtin, Strength: authority.StrengthRequired},
+			{ID: "primary-attempt", Class: authoritycoord.AttemptPriorityHardSpend, Provider: builtin, Strength: authority.StrengthRequired},
 			{ID: "enterprise-attempt", Class: authoritycoord.AttemptPriorityQuotaRate, Provider: external, Strength: authority.StrengthRequired},
 		},
 	}
@@ -160,8 +159,8 @@ func TestAuthorityLifecycle_CoordinatorSettleAndReleaseViaOwningProviders(t *tes
 		t.Fatalf("admit: %v", err)
 	}
 
-	lifecycle := ex.newAttemptAuthorityLifecycle(state, authorityCandidate())
-	if applied := lifecycle.Settle(context.Background(), usagelimit.SettlementKindFinal, aipapi.Event{}, false); !applied {
+	lifecycle := testAuthorityLifecycle(ex, state, authorityCandidate())
+	if applied := lifecycle.Settle(context.Background(), authorityCompletionFinal, aipapi.Event{}, false); !applied {
 		t.Fatal("expected coordinator settle to apply")
 	}
 	if builtin.settleCalls.Load() != 1 || external.settleCalls.Load() != 1 {
@@ -169,7 +168,7 @@ func TestAuthorityLifecycle_CoordinatorSettleAndReleaseViaOwningProviders(t *tes
 	}
 	builtinHandles, _ := builtin.lastSettle.Load().([]string)
 	externalHandles, _ := external.lastSettle.Load().([]string)
-	if len(builtinHandles) != 1 || builtinHandles[0] != "usage-authority-attempt-h" {
+	if len(builtinHandles) != 1 || builtinHandles[0] != "primary-attempt-h" {
 		t.Fatalf("builtin settle handles=%v", builtinHandles)
 	}
 	if len(externalHandles) != 1 || externalHandles[0] != "enterprise-attempt-h" {
@@ -190,9 +189,9 @@ func TestAuthorityLifecycle_CoordinatorSettleAndReleaseViaOwningProviders(t *tes
 	if err != nil {
 		t.Fatalf("admit2: %v", err)
 	}
-	lifecycle2 := ex.newAttemptAuthorityLifecycle(state2, authorityCandidate())
+	lifecycle2 := testAuthorityLifecycle(ex, state2, authorityCandidate())
 	lifecycle2.backendAttempted.Store(false)
-	lifecycle2.Release(context.Background(), usagelimit.ReleaseKindLosing)
+	lifecycle2.Release(context.Background())
 	if builtin.releaseCalls.Load() < 1 || external.releaseCalls.Load() < 1 {
 		t.Fatalf("release calls builtin=%d external=%d want >=1 each", builtin.releaseCalls.Load(), external.releaseCalls.Load())
 	}

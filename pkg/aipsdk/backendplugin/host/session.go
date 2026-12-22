@@ -51,23 +51,23 @@ type Session struct {
 	lifecycle   *sessionLifecycle
 	closeMu     sync.Mutex
 	closed      bool
+	closing     bool
 	connClosed  bool
 }
 
-// sessionLifecycle tracks in-flight Execute calls so Close can wait for the
-// active stream to drain without holding a mutex across the RPC. A Close whose
-// context expires first cancels the in-flight executes and tears down the
-// transport instead of waiting forever; the plugin instance itself is left to
-// a retrying Close because the server side keeps CloseInstance retryable.
+// sessionLifecycle tracks the one admitted Execute so Close can wait for the
+// active stream to drain without holding a mutex across the RPC. Executes
+// serialize on execMu, so at most one execution is ever active. A Close whose
+// context expires first cancels it and tears down the transport instead of
+// waiting forever; the plugin instance itself is left to a retrying Close
+// because the server side keeps CloseInstance retryable.
 type sessionLifecycle struct {
-	changed   chan struct{}
-	inflight  int
-	cancels   map[*context.CancelFunc]struct{}
-	cancelled bool
+	done   chan struct{}
+	cancel context.CancelFunc
 }
 
 func newSessionLifecycle() *sessionLifecycle {
-	return &sessionLifecycle{changed: make(chan struct{}), cancels: make(map[*context.CancelFunc]struct{})}
+	return &sessionLifecycle{}
 }
 
 // ensureLifecycle initializes the execute registry for sessions built outside
@@ -91,33 +91,28 @@ func (s *Session) awaitDrain(ctx context.Context) error {
 			return err
 		}
 		s.lifecycleMu.Lock()
-		empty := s.lifecycle.inflight == 0
-		changed := s.lifecycle.changed
+		done := s.lifecycle.done
 		s.lifecycleMu.Unlock()
-		if empty {
+		if done == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-changed:
+		case <-done:
 		}
 	}
 }
 
-// cancelInflight cancels every registered in-flight Execute so a Close whose
-// context expired can still release the transport. Later Close calls observe
-// the cancelled executes draining and may proceed to CloseInstance.
+// cancelInflight cancels the active Execute so a Close whose context expired
+// can still release the transport. Later Close calls observe the cancelled
+// execution draining and may proceed to CloseInstance.
 func (s *Session) cancelInflight() {
 	s.ensureLifecycle()
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
-	if s.lifecycle.cancelled {
-		return
-	}
-	s.lifecycle.cancelled = true
-	for cancel := range s.lifecycle.cancels {
-		(*cancel)()
+	if s.lifecycle.cancel != nil {
+		s.lifecycle.cancel()
 	}
 }
 
@@ -304,7 +299,7 @@ func (s *Session) ListModels(ctx context.Context, maxModels uint32) (backendplug
 func (s *Session) Execute(stream backendplugin.ExecuteStream) (err error) {
 	defer recoverExecutePanic("execute_receive", &err)
 	s.closeMu.Lock()
-	closed := s.closed
+	closed := s.closed || s.closing
 	s.closeMu.Unlock()
 	if closed {
 		return fmt.Errorf("host: session is closed")
@@ -316,24 +311,28 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) (err error) {
 	s.ensureLifecycle()
 	callerCtx := stream.Context()
 	ctx, cancel := context.WithCancel(callerCtx)
-	s.lifecycleMu.Lock()
-	if s.lifecycle.cancelled {
-		s.lifecycleMu.Unlock()
+	// Admission and Close's closing gate are one critical section: an Execute
+	// either registers its lifecycle claim before Close begins draining, or it
+	// observes closing/closed and never enters the configured instance.
+	s.closeMu.Lock()
+	if s.closed || s.closing {
+		s.closeMu.Unlock()
 		cancel()
 		return fmt.Errorf("host: session is closed")
 	}
-	s.lifecycle.inflight++
-	s.lifecycle.cancels[&cancel] = struct{}{}
+	s.lifecycleMu.Lock()
+	done := make(chan struct{})
+	s.lifecycle.done = done
+	s.lifecycle.cancel = cancel
 	s.lifecycleMu.Unlock()
+	s.closeMu.Unlock()
 	defer func() {
 		cancel()
 		s.lifecycleMu.Lock()
-		s.lifecycle.inflight--
-		delete(s.lifecycle.cancels, &cancel)
-		notify := s.lifecycle.changed
-		s.lifecycle.changed = make(chan struct{})
+		close(done)
+		s.lifecycle.done = nil
+		s.lifecycle.cancel = nil
 		s.lifecycleMu.Unlock()
-		close(notify)
 	}()
 
 	closer, _ := stream.(backendplugin.OptionalExecuteStreamCloser)
@@ -464,14 +463,14 @@ func (s *Session) Close(ctx context.Context) error {
 	// releases the transport, and returns the context error without closing
 	// the plugin instance. The server keeps CloseInstance retryable, so a
 	// later Close can still complete the instance close.
+	s.ensureLifecycle()
 	s.closeMu.Lock()
 	if s.closed {
 		s.closeMu.Unlock()
 		return nil
 	}
+	s.closing = true
 	s.closeMu.Unlock()
-
-	s.ensureLifecycle()
 	if err := s.awaitDrain(ctx); err != nil {
 		s.cancelInflight()
 		s.closeTransport()

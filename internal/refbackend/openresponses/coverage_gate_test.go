@@ -225,7 +225,7 @@ func TestWS_FrameTypeErrorAndBinary(t *testing.T) {
 		Expected: ExpectedRequest{Model: "m"},
 		Resource: NewResource("r", "m", 1, []Item{NewMessagePartsItem("assistant", "", NewTextPart("x"))}),
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	// Binary frames are accepted as turn envelopes.
 	_ = conn.WriteMessage(2, []byte(`{"type":"response.create","model":"m","input":"hi"}`))
 	types, _ := wsReadTurn(t, conn)
@@ -244,7 +244,7 @@ func TestWS_MidTurnDisconnectWriteError(t *testing.T) {
 		Delay:    DelayPlan{BetweenEvents: 20 * time.Millisecond},
 		Resource: NewResource("r", "m", 1, []Item{NewMessagePartsItem("assistant", "", NewTextPart(strings.Repeat("x", 256<<10)))}),
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	_ = conn.WriteMessage(1, []byte(`{"type":"response.create","model":"m","input":"hi"}`))
 	// Read one event then close abruptly so the server's next write fails.
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -298,11 +298,11 @@ func TestServer_JSONRawBody(t *testing.T) {
 func TestCommonChecks_MoreBranches(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"model":"m","input":[{"type":"message","role":"user","content":"hi"}]}`)
-	req := fakeRequest("POST", "/responses", "application/json", "")
+	req := fakeRequest("/responses", "")
 
 	// AuthNone fails when a bearer is present.
 	exp := ExpectedRequest{Auth: AuthNone}
-	if fails := commonChecks(exp, fakeRequest("POST", "/responses", "application/json", "Bearer sk"), raw); len(fails) != 1 {
+	if fails := commonChecks(exp, fakeRequest("/responses", "Bearer sk"), raw); len(fails) != 1 {
 		t.Fatalf("authnone: %v", fails)
 	}
 	// Method mismatch and path mismatch.
@@ -329,15 +329,15 @@ func TestCheckExpected_StreamAndLimits(t *testing.T) {
 	streamFalse := false
 	badStream := bad
 	badStream.Stream = &streamFalse
-	if fails := checkExpected(badStream, fakeRequest("POST", "/responses", "application/json", "Bearer x"), req, raw); len(fails) != 2 {
+	if fails := checkExpected(badStream, fakeRequest("/responses", "Bearer x"), req, raw); len(fails) != 2 {
 		t.Fatalf("stream+tools: %v", fails)
 	}
 	// compact with stream assertion is validated at script level.
 	cr := &CompactRequest{Model: "m", Input: &InputValue{Items: []Item{NewMessageItem("user", "input_text", "x")}}}
-	if fails := checkCompactExpected(ExpectedRequest{Model: "m", MaxInputItems: 0}, fakeRequest("POST", "/compact", "application/json", "Bearer x"), cr, raw); len(fails) != 0 {
+	if fails := checkCompactExpected(ExpectedRequest{Model: "m", MaxInputItems: 0}, fakeRequest("/compact", "Bearer x"), cr, raw); len(fails) != 0 {
 		t.Fatalf("compact ok: %v", fails)
 	}
-	if fails := checkCompactExpected(ExpectedRequest{MinInputItems: 5}, fakeRequest("POST", "/compact", "application/json", "Bearer x"), cr, raw); len(fails) != 1 {
+	if fails := checkCompactExpected(ExpectedRequest{MinInputItems: 5}, fakeRequest("/compact", "Bearer x"), cr, raw); len(fails) != 1 {
 		t.Fatalf("compact min: %v", fails)
 	}
 }

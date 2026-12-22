@@ -25,7 +25,7 @@ func MapAnthropicExecuteError(out execerr.Outcome) (status int, message, errType
 		errType = "not_found_error"
 	case execerr.KindSessionDenial:
 		errType = execerr.OpenAIWireErrorType(out.Status)
-	case execerr.KindClientReject:
+	case execerr.KindClientReject, execerr.KindPreviousResponseNotFound:
 		errType = "invalid_request_error"
 	case execerr.KindBackendRateLimited:
 		errType = "rate_limit_error"
@@ -80,7 +80,7 @@ func MapGeminiWireStatus(out execerr.Outcome) string {
 		return "RESOURCE_EXHAUSTED"
 	case execerr.KindPolicyMalformed, execerr.KindInternalError:
 		return "INTERNAL"
-	case execerr.KindClientReject:
+	case execerr.KindClientReject, execerr.KindPreviousResponseNotFound:
 		switch out.Status {
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 			return "INVALID_ARGUMENT"

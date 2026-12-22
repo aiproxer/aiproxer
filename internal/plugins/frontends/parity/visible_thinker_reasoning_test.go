@@ -164,7 +164,7 @@ func TestVisibleThinkerReasoning_nonStreamEncodesLegally(t *testing.T) {
 			encode: func(ctx context.Context, rec *httptest.ResponseRecorder, call *aipapi.Call, es aipapi.EventStream) error {
 				return gemini.WriteNonStreamJSON(ctx, rec, call, es, gemini.EncodeOptions{})
 			},
-			expectReasoning: false,
+			expectReasoning: true,
 		},
 		{
 			name: "openailegacy",

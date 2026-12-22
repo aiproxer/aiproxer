@@ -10,7 +10,7 @@ import (
 
 func TestBuild_WiresReadinessReportWithoutExecutorExport(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	_, built := mustProcessAndCandidate(t, cfg, opts)
 	if runtimebundle.CandidateReadinessReport(built) == nil {

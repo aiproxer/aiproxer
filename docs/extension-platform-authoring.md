@@ -138,7 +138,7 @@ Every SDK handler receives a `context.Context` from the core and must treat it a
 Closed modules that call `pkg/aipruntime.Build` attach non-money authority
 through canonical registrations on `aipruntime.Options`:
 `RequestRegistrations`, `AttemptRegistrations`, and `ConcurrencyRegistration`,
-and attach optional behaviour through `UsageLimits`, `AdminMounts`,
+and attach optional behaviour through `IngressAdmission`, `AdminMounts`,
 `EnterpriseCapabilities`, and `MeteringObservationSink`.
 
 ## Automated guardrails

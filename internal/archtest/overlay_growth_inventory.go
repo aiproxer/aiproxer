@@ -67,8 +67,11 @@ const (
 	// the neutral delegated authorization seam, the contained owned block
 	// controls and the deadline-accurate policy status projection, with no
 	// unused reserve. The affinity registry extraction out of
-	// shared_mutable.go re-pins the measured size.
-	LiveCallManagementGrowthOverlayMax = 5265
+	// shared_mutable.go re-pins the measured size; a further one-line
+	// shrinkage in the pinned tree (already on main before Phase 10 B1-C1b)
+	// re-pins it again. Usage-limit port retirement removes two lines from
+	// candidate_http.go and re-pins it.
+	LiveCallManagementGrowthOverlayMax = 5262
 
 	// NativeRouteDelegationBaselineSHA is the main tree this seam was cut from.
 	NativeRouteDelegationBaselineSHA = "6d618aa348f51342ae46fef177bb7fcbfb52a21a"
@@ -91,7 +94,7 @@ const (
 	IngressAdmissionGrowthOverlayMax = 115
 
 	TenantTierAuthorityGrowthBaselineSHA = "d440295825d26a459f12465b0175e805f9b8bf32"
-	TenantTierAuthorityGrowthOverlayMax  = 10
+	TenantTierAuthorityGrowthOverlayMax  = 0
 
 	// RuntimePolicyGrowthBaselineSHA freezes the pre-#2476 tree (merged #2543 and subsequent main changes).
 	RuntimePolicyGrowthBaselineSHA = "d943b6513c4af5f290932c3a995f40f7ead72936"
@@ -151,7 +154,6 @@ var growthOverlaySpecs = []growthOverlaySpec{
 			{path: "internal/infra/runtimebundle/observation_economic_bridge.go", baseline: 0},
 			{path: "internal/infra/runtimebundle/operator_reports.go", baseline: 0},
 			{path: "internal/infra/runtimebundle/shadow_v2_compose.go", baseline: 0},
-			{path: "internal/stdhttp/admin/billing/operator.go", baseline: 0},
 			{path: "pkg/aipruntime/billing.go", baseline: 0},
 			{path: "internal/infra/runtimebundle/production_options.go", baseline: 80},
 			{path: "internal/infra/runtimebundle/process_billing.go", baseline: 75},
@@ -212,9 +214,7 @@ var growthOverlaySpecs = []growthOverlaySpec{
 		prose:       "Open-core admin seam growth uses owner-authorized locked pre-task-4.2 per-file baselines at `%s`; its net signed growth, clamped at zero, in its bounded allowlist is credited.",
 		files: []growthFile{
 			{path: "internal/infra/runtimebundle/admin_mounts.go", baseline: 0},
-			{path: "internal/infra/runtimebundle/authority_queries.go", baseline: 0},
 			{path: "internal/infra/runtimebundle/compile_generation.go", baseline: 439},
-			{path: "internal/stdhttp/admin/controlplane/accounting_authority.go", baseline: 187},
 			{path: "internal/stdhttp/admin/controlplane/adapt.go", baseline: 45},
 			{path: "internal/stdhttp/contract/http_input.go", baseline: 250},
 			{path: "internal/stdhttp/handler.go", baseline: 109},

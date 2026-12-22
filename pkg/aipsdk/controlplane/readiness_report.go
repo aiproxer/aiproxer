@@ -56,7 +56,6 @@ const (
 	ReadinessComponentMeteringJournal       ReadinessComponentID = "metering_journal"
 	ReadinessComponentBillingSpool          ReadinessComponentID = "billing_spool"
 	ReadinessComponentControlPlane          ReadinessComponentID = "control_plane"
-	ReadinessComponentUsageAuthority        ReadinessComponentID = "usage_authority"
 	ReadinessComponentConcurrencyAuthority  ReadinessComponentID = "concurrency_authority"
 	ReadinessComponentRequestCoordinator    ReadinessComponentID = "request_coordinator"
 	ReadinessComponentAttemptCoordinator    ReadinessComponentID = "attempt_coordinator"

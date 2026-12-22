@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -11,31 +12,22 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/streamrecovery"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
 
 func TestHandleRecvEOFRecoveryAllowsFinalAuthoritySettlement(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-eof-recovery",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-eof-recovery", 7),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	ex.StreamUsage = accountingstream.New(&stubStreamCounter{
 		call:   accountingapp.CountResult{InputTokens: 7, TotalTokens: 7},
 		output: accountingapp.CountResult{OutputTokens: 3, TotalTokens: 10},
-	}, accountingstream.Config{})
+	})
 
 	start := time.Unix(1, 0)
 	rs := &retryRecvStream{
@@ -45,10 +37,7 @@ func TestHandleRecvEOFRecoveryAllowsFinalAuthoritySettlement(t *testing.T) {
 			traceID:  "trace-eof-recovery",
 			aLegID:   "a-leg-eof-recovery",
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(7),
-			admissionResult: auth.admitResult,
-		}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{
 			{Kind: aipapi.EventTextDelta, Delta: "hello"},
 		}},
@@ -98,11 +87,8 @@ func TestHandleRecvEOFRecoveryAllowsFinalAuthoritySettlement(t *testing.T) {
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	got := auth.lastSettle()
-	if got.Kind != usagelimit.SettlementKindFinal {
+	if got.Kind != "final" {
 		t.Fatalf("settle kind = %q, want final", got.Kind)
-	}
-	if got.Stage != feature.StageIDAttemptLifecycle {
-		t.Fatalf("settle stage = %q, want attempt_lifecycle", got.Stage)
 	}
 	if !got.BackendAttempted {
 		t.Fatal("expected final settlement to record backendAttempted=true")
@@ -110,8 +96,8 @@ func TestHandleRecvEOFRecoveryAllowsFinalAuthoritySettlement(t *testing.T) {
 	if !got.OutputCommitted {
 		t.Fatal("expected final settlement to record outputCommitted=true after markCommitted")
 	}
-	if got.FinalUsage.Value != 7 {
-		t.Fatalf("final usage = %d, want 7", got.FinalUsage.Value)
+	if testSettlementFinalQuantity(got).Value != 7 {
+		t.Fatalf("final usage = %d, want 7", testSettlementFinalQuantity(got).Value)
 	}
 }
 
@@ -119,20 +105,13 @@ func TestHandleRecvErrorRecoveryFinishSettlesAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-idle-finish",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-idle-finish", 7),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	ex.StreamUsage = accountingstream.New(&stubStreamCounter{
 		call:   accountingapp.CountResult{InputTokens: 7, TotalTokens: 7},
 		output: accountingapp.CountResult{OutputTokens: 3, TotalTokens: 10},
-	}, accountingstream.Config{})
+	})
 
 	start := time.Unix(1, 0)
 	rs := &retryRecvStream{
@@ -142,10 +121,7 @@ func TestHandleRecvErrorRecoveryFinishSettlesAuthority(t *testing.T) {
 			traceID:  "trace-idle-finish",
 			aLegID:   aLegID,
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(7),
-			admissionResult: auth.admitResult,
-		}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{
 			{Kind: aipapi.EventTextDelta, Delta: "hello"},
 		}},
@@ -213,7 +189,7 @@ func TestHandleRecvErrorRecoveryFinishSettlesAuthority(t *testing.T) {
 	if !testAttemptSession(rs).authority.Settled() {
 		t.Fatal("expected authoritySettled=true after recovery finish")
 	}
-	if got := auth.lastSettle(); got.Kind != usagelimit.SettlementKindFinal {
+	if got := auth.lastSettle(); got.Kind != "final" {
 		t.Fatalf("settle kind = %q, want final", got.Kind)
 	}
 }
@@ -222,14 +198,7 @@ func TestRetryRecvStreamCloseSettlesAuthorityReservation(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-close",
-			ReservedAmount: authorityInputAmount(8),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-close", 8),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	rs := &retryRecvStream{
@@ -239,10 +208,7 @@ func TestRetryRecvStreamCloseSettlesAuthorityReservation(t *testing.T) {
 			traceID:  "trace-close",
 			aLegID:   aLegID,
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(8),
-			admissionResult: auth.admitResult,
-		}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 	}
 	bindTestRuntimeOwners(rs, ex)
 	testStoreInner(rs, aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}}))
@@ -254,7 +220,7 @@ func TestRetryRecvStreamCloseSettlesAuthorityReservation(t *testing.T) {
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	got := auth.lastSettle()
-	if got.Kind != usagelimit.SettlementKindCancellation {
+	if got.Kind != "cancellation" {
 		t.Fatalf("settle kind = %q, want cancellation", got.Kind)
 	}
 	if !got.ClientCanceled {
@@ -269,14 +235,7 @@ func TestHandleRecvEOFWithoutRecoveryPartialSettlesAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-eof-failure",
-			ReservedAmount: authorityInputAmount(8),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-eof-failure", 8),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	start := time.Unix(1, 0)
@@ -287,10 +246,7 @@ func TestHandleRecvEOFWithoutRecoveryPartialSettlesAuthority(t *testing.T) {
 			traceID:  "trace-eof-failure",
 			aLegID:   "a-leg-eof-failure",
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(8),
-			admissionResult: auth.admitResult,
-		}, authorityCandidate())),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())),
 		responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{{Kind: aipapi.EventUsageDelta, TotalTokens: 4, CostNanoUnits: 11}}},
 		recovery:         &recoveryController{recoverPolicy: streamrecovery.NewPolicy(streamrecovery.Config{Enabled: false}, start)},
 	}
@@ -303,11 +259,263 @@ func TestHandleRecvEOFWithoutRecoveryPartialSettlesAuthority(t *testing.T) {
 	if auth.settleCalls.Load() != 1 {
 		t.Fatalf("partial settle calls = %d, want 1", auth.settleCalls.Load())
 	}
-	if got := auth.lastSettle(); got.Kind != usagelimit.SettlementKindPartial {
+	if got := auth.lastSettle(); got.Kind != "partial" {
 		t.Fatalf("settle kind = %q, want partial", got.Kind)
 	}
-	if got := auth.lastSettle(); got.Stage != feature.StageIDAttemptLifecycle || !got.BackendAttempted || got.OutputCommitted {
+	if got := auth.lastSettle(); !got.BackendAttempted || got.OutputCommitted {
 		t.Fatalf("partial settle must project attempt lifecycle with no committed output: %#v", got)
+	}
+}
+
+type trackingStreamCounter struct {
+	callCalls   int
+	outputCalls int
+}
+
+func (c *trackingStreamCounter) CountCall(context.Context, accountingapp.CountCallInput) (accountingapp.CountResult, error) {
+	c.callCalls++
+	return accountingapp.CountResult{InputTokens: 2, TotalTokens: 2}, nil
+}
+
+func (c *trackingStreamCounter) CountOutput(context.Context, accountingapp.CountOutputInput) (accountingapp.CountResult, error) {
+	c.outputCalls++
+	return accountingapp.CountResult{OutputTokens: 5, TotalTokens: 5}, nil
+}
+
+// assertEmptyCustomerShell pins the exact customer-plane fallback for turns
+// whose authoritative provider usage must never be imported: a UsageDelta
+// shell carrying no counters, scopes, presence, or accounting metadata.
+func assertEmptyCustomerShell(t *testing.T, ev aipapi.Event) {
+	t.Helper()
+	if ev.Kind != aipapi.EventUsageDelta || ev.InputTokens != 0 || ev.OutputTokens != 0 ||
+		ev.CacheReadTokens != 0 || ev.CacheWriteTokens != 0 || ev.ReasoningTokens != 0 ||
+		ev.TotalTokens != 0 || len(ev.UsageScopes) != 0 ||
+		ev.UsagePresence != (aipapi.UsagePresence{}) ||
+		ev.Accounting != (aipapi.UsageAccountingMetadata{}) {
+		t.Fatalf("customer fallback = %+v, want empty usage shell with no imported provider counters, scopes, or metadata", ev)
+	}
+}
+
+// runtimeCustomerPlaneViolations reports every way ev carries provider-plane
+// evidence into a customer-plane sink: provider-billable plane or
+// provider-reported accounting at any authority (top-level or in any scope;
+// provider-count-api ingress evidence is not a violation),
+// provider correlation identifiers, a provider-sentinel tokenizer, any cost
+// field, or any raw usage JSON. A local tokenizer is not a violation; only
+// its provider-sentinel form is.
+func runtimeCustomerPlaneViolations(ev aipapi.Event) []string {
+	var violations []string
+	checkAccounting := func(where string, acct aipapi.UsageAccountingMetadata) {
+		if acct.Plane == aipapi.UsagePlaneProviderBillable {
+			violations = append(violations, fmt.Sprintf("%s: provider-billable plane", where))
+		}
+		if acct.Source == aipapi.UsageSourceProviderReported {
+			violations = append(violations, fmt.Sprintf("%s: provider-reported accounting (source=%q authority=%q)", where, acct.Source, acct.Authority))
+		}
+		for _, field := range []struct{ name, value string }{
+			{"ProviderAccountKey", acct.ProviderAccountKey},
+			{"ProviderRequestID", acct.ProviderRequestID},
+			{"ProviderChargeID", acct.ProviderChargeID},
+			{"ServiceContext", acct.ServiceContext},
+			{"DedupeKey", acct.DedupeKey},
+		} {
+			if field.value != "" {
+				violations = append(violations, fmt.Sprintf("%s: %s is set", where, field.name))
+			}
+		}
+		if tok := acct.Tokenizer; tok.Type == "provider-tokenizer" || tok.Source == "provider" ||
+			tok.Source == string(aipapi.UsageSourceProviderReported) {
+			violations = append(violations, fmt.Sprintf("%s: tokenizer carries provider sentinel (type=%q source=%q)", where, tok.Type, tok.Source))
+		}
+	}
+	checkAccounting("top-level accounting", ev.Accounting)
+	for i := range ev.UsageScopes {
+		checkAccounting(fmt.Sprintf("usage scope %d accounting", i), ev.UsageScopes[i].Accounting)
+	}
+	if ev.CostPresent || ev.CostNanoUnits != 0 || ev.Currency != "" || ev.CostSource != "" {
+		violations = append(violations, "cost fields present on customer-plane event")
+	}
+	if ev.RawUsageJSON != "" {
+		violations = append(violations, "RawUsageJSON present on customer-plane event")
+	}
+	return violations
+}
+
+func assertRuntimeCustomerPlaneClean(t *testing.T, ev aipapi.Event) {
+	t.Helper()
+	if violations := runtimeCustomerPlaneViolations(ev); len(violations) != 0 {
+		t.Fatalf("customer-plane event violates cross-plane invariant: %v (event=%+v)", violations, ev)
+	}
+}
+
+// TestCustomerPlaneMonitorInternalFlagsPoisonedAndAcceptsCleanLocal is the
+// RED-proof for the package-runtime monitor copy: the poisoned provider
+// event (and the same accounting carried only in a scope) must be flagged,
+// while a locally reconstructed event carrying a local tokenizer is clean.
+func TestCustomerPlaneMonitorInternalFlagsPoisonedAndAcceptsCleanLocal(t *testing.T) {
+	t.Parallel()
+
+	providerAccounting := aipapi.UsageAccountingMetadata{
+		Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative,
+		ProviderAccountKey: "provider-account-key", ProviderRequestID: "provider-request-id", ProviderChargeID: "provider-charge-id",
+		ServiceContext: "provider-service-context", DedupeKey: "provider-dedupe-key",
+		Tokenizer: aipapi.TokenizerRef{Type: "provider-tokenizer", ID: "tok-1", Version: "v1", Source: "provider", ModelUsed: "gpt-test"},
+	}
+	poisoned := aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: 100, OutputTokens: 50, TotalTokens: 150,
+		CostPresent: true, RawUsageJSON: `{"provider":"usage"}`, Accounting: providerAccounting,
+	}
+	if violations := runtimeCustomerPlaneViolations(poisoned); len(violations) == 0 {
+		t.Fatalf("runtimeCustomerPlaneViolations(poisoned provider event) = none, want violations (%+v)", poisoned)
+	}
+	scopedPoison := aipapi.Event{
+		Kind:        aipapi.EventUsageDelta,
+		UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 100, OutputTokens: 50, TotalTokens: 150, Accounting: providerAccounting}},
+	}
+	if violations := runtimeCustomerPlaneViolations(scopedPoison); len(violations) == 0 {
+		t.Fatalf("runtimeCustomerPlaneViolations(scope-poisoned event) = none, want violations (%+v)", scopedPoison)
+	}
+
+	// Hole cases: each variant carries exactly one leak signal, so a monitor
+	// missing that signal returns no violations.
+	localOnlyMeta := aipapi.UsageAccountingMetadata{
+		Plane: aipapi.UsagePlaneClientVisible, Source: aipapi.UsageSourceLocalTokenizer, Authority: aipapi.UsageAuthorityEstimated,
+	}
+	holeCases := map[string]aipapi.Event{
+		"client-visible provider-reported authoritative scope without identifiers": {
+			Kind: aipapi.EventUsageDelta,
+			UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 100, OutputTokens: 50, TotalTokens: 150, Accounting: aipapi.UsageAccountingMetadata{
+				Plane: aipapi.UsagePlaneClientVisible, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative,
+			}}},
+		},
+		"client-visible provider-reported advisory scope without identifiers": {
+			Kind: aipapi.EventUsageDelta,
+			UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 100, OutputTokens: 50, TotalTokens: 150, Accounting: aipapi.UsageAccountingMetadata{
+				Plane: aipapi.UsagePlaneClientVisible, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAdvisory,
+			}}},
+		},
+		"provider-billable provider-count-api authoritative scope without identifiers": {
+			Kind: aipapi.EventUsageDelta,
+			UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 7, OutputTokens: 3, TotalTokens: 10, Accounting: aipapi.UsageAccountingMetadata{
+				Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderCountAPI, Authority: aipapi.UsageAuthorityAuthoritative,
+			}}},
+		},
+		"residual cost without CostPresent": {
+			Kind: aipapi.EventUsageDelta, InputTokens: 2, OutputTokens: 5, TotalTokens: 7,
+			CostNanoUnits: 77, Currency: "USD", CostSource: string(aipapi.UsageSourceProviderReported), Accounting: localOnlyMeta,
+		},
+		"raw provider JSON without fixture sentinels": {
+			Kind: aipapi.EventUsageDelta, InputTokens: 2, OutputTokens: 5, TotalTokens: 7,
+			RawUsageJSON: `{"prompt_tokens":100,"completion_tokens":50}`, Accounting: localOnlyMeta,
+		},
+	}
+	for name, ev := range holeCases {
+		if violations := runtimeCustomerPlaneViolations(ev); len(violations) == 0 {
+			t.Errorf("runtimeCustomerPlaneViolations(%s) = none, want violations (%+v)", name, ev)
+		}
+	}
+
+	localMeta := aipapi.UsageAccountingMetadata{
+		Plane: aipapi.UsagePlaneClientVisible, Source: aipapi.UsageSourceLocalTokenizer, Authority: aipapi.UsageAuthorityEstimated,
+		Tokenizer: aipapi.TokenizerRef{Type: "local", ID: "tok-local", Version: "v1", Source: "local", ModelUsed: "gpt-test"},
+	}
+	clean := aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: 2, OutputTokens: 5, TotalTokens: 7,
+		Accounting:  localMeta,
+		UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 2, OutputTokens: 5, TotalTokens: 7, Accounting: localMeta}},
+	}
+	if violations := runtimeCustomerPlaneViolations(clean); len(violations) != 0 {
+		t.Fatalf("runtimeCustomerPlaneViolations(clean local event) = %v, want none (%+v)", violations, clean)
+	}
+	assertRuntimeCustomerPlaneClean(t, clean)
+
+	// Authoritative provider-count-api ingress evidence retained on the
+	// client-visible plane is customer evidence, not a violation, including
+	// when its tokenizer carries the provider-count-api sentinel.
+	countAPIMeta := aipapi.UsageAccountingMetadata{
+		Plane: aipapi.UsagePlaneClientVisible, Source: aipapi.UsageSourceProviderCountAPI, Authority: aipapi.UsageAuthorityAuthoritative,
+		Tokenizer: aipapi.TokenizerRef{Type: "provider_count_api", Source: string(aipapi.UsageSourceProviderCountAPI)},
+	}
+	countAPI := aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: 7, UsagePresence: aipapi.UsagePresence{InputTokens: true, TotalTokens: true},
+		Accounting:  countAPIMeta,
+		UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 7, TotalTokens: 7, Accounting: countAPIMeta}},
+	}
+	if violations := runtimeCustomerPlaneViolations(countAPI); len(violations) != 0 {
+		t.Fatalf("runtimeCustomerPlaneViolations(retained provider-count-api event) = %v, want none (%+v)", violations, countAPI)
+	}
+}
+
+func TestFinalizeTokenAccounting_SkipsLocalReconstructionForAuthoritativeProviderUsage(t *testing.T) {
+	t.Parallel()
+
+	auth := &recordingAuthorityService{
+		admitResult: testReserveInputDecision("reservation-provider-fast-path", 7),
+	}
+	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
+	counter := &trackingStreamCounter{}
+	ex.StreamUsage = accountingstream.New(counter)
+	provider := aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: 3, OutputTokens: 11, TotalTokens: 14,
+		UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true, TotalTokens: true},
+		CostNanoUnits: 77, Currency: "USD", CostSource: string(aipapi.UsageSourceProviderReported), CostPresent: true,
+		RawUsageJSON: `{"provider":"usage"}`,
+		Accounting: aipapi.UsageAccountingMetadata{
+			Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative,
+			ProviderAccountKey: "provider-account-key", ProviderRequestID: "provider-request-id", ProviderChargeID: "provider-charge-id",
+			ServiceContext: "provider-service-context", DedupeKey: "provider-dedupe-key",
+			Tokenizer:                    aipapi.TokenizerRef{Type: "provider-tokenizer", ID: "tok-1", Version: "v1", Source: "provider", ModelUsed: "gpt-test"},
+			InputTokensExcludeCacheRead:  true,
+			InputTokensExcludeCacheWrite: true,
+		},
+	}
+	rs := &retryRecvStream{
+		terminal: newTurnTerminal(),
+		facts: testRecvTurnFacts(recvTurnFacts{
+			baseline: aipapi.Call{ID: "request-provider-fast-path", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}},
+		}),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())),
+		responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{provider}},
+	}
+	bindTestRuntimeOwners(rs, ex)
+	usageEv, ok, err := rs.terminal.finalizeTokenAccounting(context.Background(), rs.attempt.snapshot(), aipapi.Event{Kind: aipapi.EventResponseFinished}, rs.facts.terminalFacts(), rs.responsePipeline)
+	if err != nil {
+		t.Fatalf("finalizeTokenAccounting: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected usage accounting to finalize")
+	}
+	if counter.callCalls != 0 || counter.outputCalls != 0 {
+		t.Fatalf("local token accounting calls = call:%d output:%d, want 0 when authoritative provider usage exists", counter.callCalls, counter.outputCalls)
+	}
+	scope := usageEv.UsageScopes[len(usageEv.UsageScopes)-1]
+	if scope.Accounting.Plane != aipapi.UsagePlaneClientVisible || scope.InputTokens != 3 || scope.OutputTokens != 11 || scope.TotalTokens != 14 {
+		t.Fatalf("client projection = %+v, want provider-reported 3/11/14 perspective", usageEv)
+	}
+	if !scope.Accounting.InputTokensExcludeCacheRead || !scope.Accounting.InputTokensExcludeCacheWrite ||
+		scope.Accounting.ProviderAccountKey != "" || scope.Accounting.ProviderRequestID != "" ||
+		scope.Accounting.ProviderChargeID != "" || scope.Accounting.ServiceContext != "" ||
+		scope.Accounting.DedupeKey != "" || scope.Accounting.Tokenizer != (aipapi.TokenizerRef{}) {
+		t.Fatalf("client projection accounting = %+v, want stripped provider metadata with cache-inclusion flags preserved", scope.Accounting)
+	}
+	assertEmptyCustomerShell(t, rs.responsePipeline.lastCustomerUsageSnapshot())
+	assertRuntimeCustomerPlaneClean(t, rs.responsePipeline.lastCustomerUsageSnapshot())
+	authority := rs.responsePipeline.lastAuthorityUsageSnapshot()
+	if authority.Kind != aipapi.EventUsageDelta || authority.InputTokens != 3 || authority.OutputTokens != 11 || authority.TotalTokens != 14 || len(authority.UsageScopes) != 1 || authority.UsageScopes[0].Accounting != provider.Accounting || authority.UsageScopes[0].UsagePresence != provider.UsagePresence {
+		t.Fatalf("authority usage = %+v, want provider-reported 3/11/14 retained on the provider plane", authority)
+	}
+	if auth.settleCalls.Load() != 1 || auth.lastSettle().Kind != "final" {
+		t.Fatalf("authority settle calls=%d kind=%q, want one final settle", auth.settleCalls.Load(), auth.lastSettle().Kind)
+	}
+	settle := auth.lastSettle()
+	quantities := map[int64]bool{}
+	for _, fact := range settle.Facts {
+		for _, q := range fact.Quantities {
+			quantities[q.Value] = true
+		}
+	}
+	if !quantities[3] || !quantities[11] || !quantities[14] {
+		t.Fatalf("authority settle facts = %+v, want settled quantities 3/11/14 from authoritative provider usage", settle.Facts)
 	}
 }
 
@@ -317,29 +525,19 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 	t.Run("final", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "reservation-final",
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("reservation-final", 7),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		ex.StreamUsage = accountingstream.New(&stubStreamCounter{
 			call:   accountingapp.CountResult{InputTokens: 7, TotalTokens: 7},
 			output: accountingapp.CountResult{OutputTokens: 3, TotalTokens: 10},
-		}, accountingstream.Config{})
+		})
 		rs := &retryRecvStream{
 			terminal: newTurnTerminal(),
 			facts: testRecvTurnFacts(recvTurnFacts{
 				baseline: aipapi.Call{ID: "request-final", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}},
 			}),
-			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(7),
-				admissionResult: auth.admitResult,
-			}, authorityCandidate())),
+			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())),
 		}
 		bindTestRuntimeOwners(rs, ex)
 		usageEv, ok, err := rs.terminal.finalizeTokenAccounting(context.Background(), rs.attempt.snapshot(), aipapi.Event{Kind: aipapi.EventResponseFinished}, rs.facts.terminalFacts(), rs.responsePipeline)
@@ -356,28 +554,21 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 			t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 		}
 		settle := auth.lastSettle()
-		if settle.Kind != usagelimit.SettlementKindFinal {
+		if settle.Kind != "final" {
 			t.Fatalf("settle kind = %q, want final", settle.Kind)
 		}
-		if settle.FinalUsage.Unit != usagelimit.AmountUnitInputTokens {
-			t.Fatalf("final usage unit = %q, want input_tokens", settle.FinalUsage.Unit)
+		if testSettlementFinalQuantity(settle).Component != metering.ComponentInputToken {
+			t.Fatalf("final usage component = %q, want input_token", testSettlementFinalQuantity(settle).Component)
 		}
-		if settle.FinalUsage.Value != int64(usageEv.InputTokens) {
-			t.Fatalf("final usage = %d, want %d", settle.FinalUsage.Value, usageEv.InputTokens)
+		if testSettlementFinalQuantity(settle).Value != int64(usageEv.InputTokens) {
+			t.Fatalf("final usage = %d, want %d", testSettlementFinalQuantity(settle).Value, usageEv.InputTokens)
 		}
 	})
 
 	t.Run("partial-and-cancel", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "reservation-partial",
-				ReservedAmount: authorityInputAmount(8),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("reservation-partial", 8),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		rs := &retryRecvStream{
@@ -385,10 +576,7 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 			facts: testRecvTurnFacts(recvTurnFacts{
 				baseline: aipapi.Call{ID: "request-partial"},
 			}),
-			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(8),
-				admissionResult: auth.admitResult,
-			}, authorityCandidate())),
+			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())),
 			responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{{Kind: aipapi.EventUsageDelta, TotalTokens: 4, CostNanoUnits: 11}}},
 		}
 		bindTestRuntimeOwners(rs, ex)
@@ -396,12 +584,12 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 		if auth.settleCalls.Load() != 1 {
 			t.Fatalf("partial settle calls = %d, want 1", auth.settleCalls.Load())
 		}
-		if got := auth.lastSettle(); got.Kind != usagelimit.SettlementKindPartial {
+		if got := auth.lastSettle(); got.Kind != "partial" {
 			t.Fatalf("partial settle kind = %q, want partial", got.Kind)
 		}
 
 		auth.settleCalls.Store(0)
-		auth.lastSettleInput.Store(usagelimit.SettleInput{})
+		auth.lastSettleInput.Store(authority.AttemptSettlement{})
 		// After the partial settle above, authoritySettled is true. The cancellation-authority
 		// leak fix (persistCancellationBilling -> settleCancellationAuthority) no-ops when the
 		// reservation is already settled, so a strict reservation is not double-settled as
@@ -422,27 +610,17 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 	t.Run("final-settle-uses-admission-estimate-when-reconstruction-empty", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "reservation-empty-reconstruct",
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("reservation-empty-reconstruct", 7),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
-		ex.StreamUsage = accountingstream.New(nil, accountingstream.Config{})
+		ex.StreamUsage = accountingstream.New(nil)
 
 		rs := &retryRecvStream{
 			terminal: newTurnTerminal(),
 			facts: testRecvTurnFacts(recvTurnFacts{
 				baseline: aipapi.Call{ID: "request-empty-reconstruct", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}},
 			}),
-			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(7),
-				admissionResult: auth.admitResult,
-			}, authorityCandidate())),
+			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())),
 		}
 		bindTestRuntimeOwners(rs, ex)
 		usageEv, ok, err := rs.terminal.finalizeTokenAccounting(context.Background(), rs.attempt.snapshot(), aipapi.Event{Kind: aipapi.EventResponseFinished}, rs.facts.terminalFacts(), rs.responsePipeline)
@@ -459,17 +637,17 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 			t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 		}
 		settle := auth.lastSettle()
-		if settle.Kind != usagelimit.SettlementKindFinal {
+		if settle.Kind != "final" {
 			t.Fatalf("settle kind = %q, want final", settle.Kind)
 		}
-		if settle.FinalUsage.Unit != usagelimit.AmountUnitInputTokens {
-			t.Fatalf("final usage unit = %q, want input_tokens", settle.FinalUsage.Unit)
+		if len(settle.Reservations) != 1 {
+			t.Fatalf("settle reservations = %#v, want one admission reservation", settle.Reservations)
 		}
-		if settle.FinalUsage.Value != 7 {
-			t.Fatalf("final usage = %d, want admission estimate 7", settle.FinalUsage.Value)
+		if q := settle.Reservations[0].Quantity; q == nil || q.Component != metering.ComponentInputToken || q.Value != 7 {
+			t.Fatalf("reservation quantity = %#v, want 7 input_tokens", q)
 		}
-		if settle.EstimatedUsage.Value != 7 {
-			t.Fatalf("estimated usage = %d, want 7", settle.EstimatedUsage.Value)
+		if q := testSettlementFinalQuantity(settle); q.Present {
+			t.Fatalf("final usage = %#v, want absent without reconstructed usage facts", q)
 		}
 		if !testAttemptSession(rs).authority.Settled() {
 			t.Fatal("expected authoritySettled=true after final settle")
@@ -479,14 +657,7 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 	t.Run("authority-only-final-without-stream-usage", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "reservation-authority-only",
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("reservation-authority-only", 7),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		ex.StreamUsage = nil
@@ -496,10 +667,7 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 			facts: testRecvTurnFacts(recvTurnFacts{
 				baseline: aipapi.Call{ID: "request-authority-only", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}},
 			}),
-			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(7),
-				admissionResult: auth.admitResult,
-			}, authorityCandidate())),
+			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())),
 		}
 		bindTestRuntimeOwners(rs, ex)
 		usageEv, ok, err := rs.terminal.finalizeTokenAccounting(context.Background(), rs.attempt.snapshot(), aipapi.Event{Kind: aipapi.EventResponseFinished}, rs.facts.terminalFacts(), rs.responsePipeline)
@@ -516,11 +684,11 @@ func TestRetryRecvStreamAuthoritySettlementPaths(t *testing.T) {
 			t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 		}
 		settle := auth.lastSettle()
-		if settle.Kind != usagelimit.SettlementKindFinal {
+		if settle.Kind != "final" {
 			t.Fatalf("settle kind = %q, want final", settle.Kind)
 		}
-		if settle.ReservationID != "reservation-authority-only" {
-			t.Fatalf("settle reservation ID = %q, want reservation-authority-only", settle.ReservationID)
+		if testSettlementReservationID(settle) != "reservation-authority-only" {
+			t.Fatalf("settle reservation ID = %q, want reservation-authority-only", testSettlementReservationID(settle))
 		}
 		if !testAttemptSession(rs).authority.Settled() {
 			t.Fatal("expected authoritySettled=true after final settle")
@@ -582,14 +750,6 @@ func TestMergeUsageEventsForClientPreservesMoneyCost(t *testing.T) {
 	if !merged.CostPresent {
 		t.Fatal("merged CostPresent = false, want true")
 	}
-
-	got := attemptAuthorityUsageAmount(merged, usagelimit.Amount{Unit: usagelimit.AmountUnitInputTokens, Value: 999})
-	if got.Unit != usagelimit.AmountUnitInputTokens {
-		t.Fatalf("final amount unit = %q, want money_nano", got.Unit)
-	}
-	if got.Value != 4 {
-		t.Fatalf("final amount value = %d, want observed input quantity 4", got.Value)
-	}
 }
 
 func TestMergeUsageEventsAggregatesLaterScopeCounters(t *testing.T) {
@@ -623,9 +783,5 @@ func TestMergeUsageEventsAggregatesLaterScopeCounters(t *testing.T) {
 	}
 	if !merged.UsagePresence.InputTokens || !merged.UsagePresence.OutputTokens {
 		t.Fatalf("presence = %+v, want input and output present", merged.UsagePresence)
-	}
-	got := attemptAuthorityUsageAmount(merged, usagelimit.Amount{Unit: usagelimit.AmountUnitOutputTokens, Value: 99})
-	if got.Value != 12 {
-		t.Fatalf("settled output = %d, want 12 from later scope", got.Value)
 	}
 }

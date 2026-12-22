@@ -882,19 +882,7 @@ func equalAccountingPricing(a, b config.AccountingPricingConfig) bool {
 }
 
 func equalAccountingAuthority(a, b config.AccountingAuthorityConfig) bool {
-	if a.Enabled != b.Enabled || a.Mode != b.Mode || a.Store != b.Store ||
-		a.SQLitePath != b.SQLitePath || a.PostgresDSN != b.PostgresDSN ||
-		a.StartupPosture != b.StartupPosture || a.UnknownAttribution != b.UnknownAttribution ||
-		a.EvaluationTimeout != b.EvaluationTimeout || a.CleanupTimeout != b.CleanupTimeout ||
-		a.SnapshotVersion != b.SnapshotVersion || a.Query != b.Query || len(a.Rules) != len(b.Rules) {
-		return false
-	}
-	for i := range a.Rules {
-		if !equalAuthorityRule(a.Rules[i], b.Rules[i]) {
-			return false
-		}
-	}
-	return true
+	return a.Enabled == b.Enabled
 }
 
 func equalAccountingQuota(a, b *config.AccountingQuotaConfig) bool {
@@ -927,15 +915,6 @@ func equalAccountingQuota(a, b *config.AccountingQuotaConfig) bool {
 func equalAccountingQuotaComponent(a, b metering.ComponentKey) bool {
 	return a.Direction == b.Direction && a.Component == b.Component && a.Unit == b.Unit &&
 		a.SchemaID == b.SchemaID && slices.Equal(a.Dimensions, b.Dimensions)
-}
-
-func equalAuthorityRule(a, b config.AccountingAuthorityRuleConfig) bool {
-	return a.ID == b.ID && a.Kind == b.Kind && a.Mode == b.Mode && a.Unit == b.Unit &&
-		a.Limit == b.Limit && a.Currency == b.Currency &&
-		a.AuthorityRequirement == b.AuthorityRequirement && a.FailureBehavior == b.FailureBehavior &&
-		a.Perspective == b.Perspective && a.LifecycleScope == b.LifecycleScope && a.Basis == b.Basis &&
-		a.Namespace == b.Namespace && a.Version == b.Version && a.Window == b.Window &&
-		equalAuthorityDimensions(a.Match, b.Match)
 }
 
 func equalAuthorityDimensions(a, b config.AccountingAuthorityDimensionsConfig) bool {

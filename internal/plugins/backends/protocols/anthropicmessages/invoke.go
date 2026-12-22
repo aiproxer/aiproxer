@@ -81,6 +81,17 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 	return ""
 }
 
+// resolveNormalizedModel resolves the candidate/call model and applies the
+// backend's model normalization, so admission decisions and wire
+// serialization judge the same model identity.
+func resolveNormalizedModel(cand routing.AttemptCandidate, call aipapi.Call, normalizeModel func(string) string) string {
+	model := resolveModel(cand, call)
+	if normalizeModel != nil {
+		model = normalizeModel(model)
+	}
+	return model
+}
+
 // ParamsForCall builds a native Anthropic Messages payload from inline or projected content.
 func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (anthropic.MessageNewParams, error) {
 	if call != nil && aipapi.HasContentBlobs(*call) {
@@ -105,10 +116,7 @@ func paramsForCallWithOrdered(call *aipapi.Call, cand routing.AttemptCandidate, 
 }
 
 func paramsForCallWithCache(call *aipapi.Call, cand routing.AttemptCandidate, compatibleSystemPlacement bool, normalizeModel func(string) string, marks orderedCacheMarks) (anthropic.MessageNewParams, error) {
-	model := resolveModel(cand, *call)
-	if normalizeModel != nil {
-		model = normalizeModel(model)
-	}
+	model := resolveNormalizedModel(cand, *call, normalizeModel)
 	if model == "" {
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: model is required (route candidate or %s extension)", extModelJSONKey)
 	}
@@ -269,32 +277,18 @@ func buildSystemBlocksWithCache(call *aipapi.Call, marks map[cachePartKey]anthro
 }
 
 // legacyViewForCall derives the adapter-local legacy view for one wire
-// build. The call is normalized to item authority on a local copy, then
-// goes through checked projection with this adapter's caps and replay
-// dialects, so unrepresentable items are rejected before any upstream
-// I/O. The view is never retained. Cache carriers are admitted as
-// projection sidecars here; resolveOrderedCacheMarks has already
-// rechecked support.
+// build. An item-authority call goes through checked projection with
+// this adapter's caps and replay dialects, so unrepresentable items are
+// rejected before any upstream I/O; a call without item authority
+// returns its instructions only. The view is never retained. Cache
+// carriers are admitted as projection sidecars here;
+// resolveOrderedCacheMarks has already rechecked support.
 func legacyViewForCall(call *aipapi.Call, model string) (aipapi.LegacyProjectionResult, error) {
 	caps := ModelCapabilities(model)
 	delete(caps, aipapi.CapabilityOrderedItems)
-	target := aipapi.LegacyProjectionTargetFromCaps(caps, ReplaySupport())
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, ModelReplaySupport(model, *call))
 	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
 	normalized := *call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportedExtensions:      target.SupportedExtensions,
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("anthropic: project ordered call: %w", err)
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("anthropic: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-	}
 	if !normalized.HasItemAuthority() {
 		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
 	}
@@ -542,7 +536,14 @@ func reasoningPartToAnthropicBlock(p aipapi.Part) (anthropic.ContentBlockParamUn
 	d := aipapi.NormalizeReasoningDialect(p.Reasoning.Dialect)
 	switch d {
 	case aipapi.ReasoningDialectAnthropicThinkingV1:
-		// Preserve empty signatures exactly; never fabricate.
+		if isUnsignedAnthropicThinking(p.Reasoning) {
+			// Fail closed like every other unrepresentable reasoning part:
+			// admission (ModelReplaySupport) is the only degradation path,
+			// where the strip/reject is explicit and counted. Unsigned
+			// thinking is never given a fabricated signature or downgraded
+			// to visible text, and the error must not leak its content.
+			return anthropic.ContentBlockParamUnion{}, fmt.Errorf("anthropic: unsigned thinking block not supported for anthropic replay")
+		}
 		return anthropic.NewThinkingBlock(p.Reasoning.Signature, p.Reasoning.Text), nil
 	case aipapi.ReasoningDialectAnthropicRedactedThinkingV1:
 		data := ""

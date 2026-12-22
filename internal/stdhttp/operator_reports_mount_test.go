@@ -21,8 +21,8 @@ import (
 // inference responses carry no operator economics fields.
 //
 // The real billing operator readers, their reader-absence behavior and their
-// route shapes stay covered by internal/stdhttp/admin/billing (which keeps its
-// tests until the package moves in task 6.2) and by runtimebundle's temp
+// route shapes were covered by the former billing admin handler (deleted
+// with the legacy billing surface) and by runtimebundle's temp
 // billing-admin-mount handoff tests.
 
 func serveOperator(t *testing.T, mux http.Handler, secret, path string) *httptest.ResponseRecorder {

@@ -11,22 +11,11 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
-
-type task51ProjectionAuthority struct {
-	recordingAuthorityService
-	applyCtx context.Context
-}
-
-func (s *task51ProjectionAuthority) ApplyUsage(ctx context.Context, cmd usagelimit.ApplyUsageCommand) (usagelimit.ApplyUsageResult, error) {
-	s.applyCtx = ctx
-	return usagelimit.ApplyUsageResult{Applied: len(cmd.RuleIDs) > 0}, nil
-}
 
 func TestBillingWorkloadIdentitySurvivesBareTerminalContextAndMatchesClosure(t *testing.T) {
 	callID, err := usageevidence.NewBillingCallID()
@@ -149,10 +138,6 @@ func TestTask51BillingLegProjectsFactsWithoutLogger(t *testing.T) {
 }
 
 func TestTask51NilLoggerSettlementProjection(t *testing.T) {
-	auth := &task51ProjectionAuthority{}
-	authority := newAuthorityLifecycle(auth, nil, attemptAuthorityState{
-		admissionResult: usagelimit.AdmissionResult{UnreservedRuleIDs: []string{"unreserved"}},
-	}, routing.AttemptCandidate{})
 	holder := &checkpoint.RequestHolder{}
 	requestAuth := &requestAuthorityState{}
 	facts := recvTurnFacts{
@@ -167,16 +152,13 @@ func TestTask51NilLoggerSettlementProjection(t *testing.T) {
 	}
 	stream := &retryRecvStream{
 		facts:            facts,
-		attempt:          testAttemptSlot(b2bua.BLegRecord{ALegID: facts.aLegID, BLegID: "b-nil-logger", Seq: 1}, routing.AttemptCandidate{}, authority),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{ALegID: facts.aLegID, BLegID: "b-nil-logger", Seq: 1}, routing.AttemptCandidate{}, authorityLifecycle{}),
 		terminal:         terminal,
 		responsePipeline: &responsePipeline{customer: newCustomerEvidenceAccumulator()},
 	}
 	// Both settlement sites receive a bare context. The response owner exists,
 	// but deliberately has no logger; facts projection must still carry identity.
 	stream.terminal.finishCancellationAuthorityForAttempt(stream.facts.projectContext(context.Background(), stream.responsePipeline.log), stream.attempt.require(), stream.facts.terminalFacts(), stream.responsePipeline)
-	if requestAuthorityFrom(auth.applyCtx) != requestAuth || meteringHolderFrom(auth.applyCtx) != holder {
-		t.Fatalf("cancellation projection lost facts: requestAuth=%p/%p metering=%p/%p", requestAuthorityFrom(auth.applyCtx), requestAuth, meteringHolderFrom(auth.applyCtx), holder)
-	}
 	if err := stream.terminal.settleRequestAuthorityWithFrontendEgress(stream.facts.projectContext(context.Background(), stream.responsePipeline.log), aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 1}, stream.facts.terminalFacts(), stream.responsePipeline); err != nil {
 		t.Fatalf("settle request authority: %v", err)
 	}

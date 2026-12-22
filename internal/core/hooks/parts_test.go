@@ -117,6 +117,29 @@ func TestRunResponsePartHooks_invalidEventShape(t *testing.T) {
 	}
 }
 
+// TestRunResponsePartHooks_usageCounterWithoutPresenceRejected pins the
+// fail-closed seam contract: a usage event whose counters are inconsistent
+// with their presence flags is rejected after response hooks run, while a
+// legacy all-absent-presence event passes unchanged.
+func TestRunResponsePartHooks_usageCounterWithoutPresenceRejected(t *testing.T) {
+	t.Parallel()
+	h := &stubRespPart{id: "noop", order: 0, fn: func(_ context.Context, _ *aipapi.Event, _ sdk.PartMeta) error {
+		return nil
+	}}
+	b := corehooks.New(corehooks.Config{ResponsePartHooks: []sdk.ResponsePartHook{h}})
+	legacy := &aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 3, TotalTokens: 3}
+	if err := b.RunResponsePartHooks(context.Background(), legacy, sdk.PartMeta{}); err != nil {
+		t.Fatalf("legacy all-absent-presence usage must pass the seam: %v", err)
+	}
+	inconsistent := &aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: 3, TotalTokens: 3,
+		UsagePresence: aipapi.UsagePresence{InputTokens: true},
+	}
+	if err := b.RunResponsePartHooks(context.Background(), inconsistent, sdk.PartMeta{}); !aipapi.IsHookMutation(err) {
+		t.Fatalf("expected hook mutation error for non-zero total without total presence, got %v", err)
+	}
+}
+
 type stubReqPart struct {
 	id    string
 	order int

@@ -51,35 +51,6 @@ func ValidateUsageQuery(q UsageQuery) error {
 	return nil
 }
 
-// ValidateAccountingLimitStatusQuery rejects queries that do not target remaining
-// live authority rows.
-func ValidateAccountingLimitStatusQuery(q AccountingLimitStatusQuery) error {
-	if q.Class == QueryClassFinancialProjection {
-		return ErrQueryUnsupported
-	}
-	if q.Class != "" && q.Class != QueryClassRemainingAuthority && q.Class.IsKnown() {
-		return ErrQueryUnsupported
-	}
-	if !accountingLimitSelectiveBound(q) {
-		return ErrQueryTooBroad
-	}
-	return nil
-}
-
-// ValidateAccountingDecisionQuery rejects too-broad decision history queries.
-func ValidateAccountingDecisionQuery(q AccountingDecisionQuery) error {
-	if q.Class == QueryClassFinancialProjection {
-		return ErrQueryUnsupported
-	}
-	if q.Class != "" && q.Class != QueryClassLiveReservation && q.Class != QueryClassHistoricalMetering && q.Class.IsKnown() {
-		return ErrQueryUnsupported
-	}
-	if !accountingDecisionSelectiveBound(q) {
-		return ErrQueryTooBroad
-	}
-	return nil
-}
-
 func usageQuerySelectiveBound(q UsageQuery) bool {
 	c := q.Common
 	if strings.TrimSpace(c.BackendID) != "" ||
@@ -96,42 +67,6 @@ func usageQuerySelectiveBound(q UsageQuery) bool {
 		return true
 	}
 	return false
-}
-
-func accountingLimitSelectiveBound(q AccountingLimitStatusQuery) bool {
-	if strings.TrimSpace(q.RuleID) != "" {
-		return true
-	}
-	c := q.Common
-	if strings.TrimSpace(c.BackendID) != "" ||
-		strings.TrimSpace(c.Model) != "" ||
-		strings.TrimSpace(c.FrontendID) != "" ||
-		strings.TrimSpace(c.TraceID) != "" ||
-		strings.TrimSpace(c.SessionID) != "" ||
-		strings.TrimSpace(c.ALegID) != "" ||
-		strings.TrimSpace(c.BLegID) != "" {
-		return true
-	}
-	return scopeFilterBound(c.Scope)
-}
-
-func accountingDecisionSelectiveBound(q AccountingDecisionQuery) bool {
-	if strings.TrimSpace(q.RuleID) != "" {
-		return true
-	}
-	c := q.Common
-	if strings.TrimSpace(c.BackendID) != "" ||
-		strings.TrimSpace(c.Model) != "" ||
-		strings.TrimSpace(c.FrontendID) != "" ||
-		strings.TrimSpace(c.TraceID) != "" ||
-		strings.TrimSpace(c.SessionID) != "" ||
-		strings.TrimSpace(c.ALegID) != "" ||
-		strings.TrimSpace(c.BLegID) != "" ||
-		strings.TrimSpace(c.Outcome) != "" ||
-		strings.TrimSpace(c.ReasonCode) != "" {
-		return true
-	}
-	return scopeFilterBound(c.Scope)
 }
 
 func scopeFilterBound(s ScopeFilters) bool {

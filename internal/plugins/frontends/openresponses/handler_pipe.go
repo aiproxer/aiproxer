@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
@@ -43,6 +44,13 @@ type CreateEncodeState struct {
 	store      aipcont.Store
 	scope      aipcont.Scope
 	custody    *reservationCustody
+	// continuationConstraint pins the stored parent lineage this turn replays.
+	continuationConstraint *routing.ContinuationConstraint
+	surface                *frontendpipe.ContinuationSurfaceTracker
+	baseLineage            aipcont.Lineage
+	baseNative             []aipcont.NativeRequirement
+	surfaceApplied         bool
+	appliedSurfaceRevision uint64
 }
 
 // reservationCustody owns one request's continuation reservation and recorder.
@@ -244,6 +252,10 @@ func (h *Handler) buildPipe() {
 			decoded.Call = create.Call
 			decoded.Stream = create.Stream
 			decoded.Extra = state
+			decoded.Continuation = state.continuationConstraint
+			if state.surface != nil {
+				decoded.ContinuationObserver = routing.ContinuationSurfaceObserver(state.surface.ObserveContinuationSurface)
+			}
 			decoded.RouteOrigin = create.RouteOrigin
 			decoded.ModelFallback = create.ModelFallback
 			return nil

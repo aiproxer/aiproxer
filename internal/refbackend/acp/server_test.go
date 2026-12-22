@@ -14,6 +14,26 @@ import (
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/acp"
 )
 
+// Claim: malformed JSON is rejected with HTTP 400 carrying the JSON-RPC
+// parse error (-32700), never served as a success. Source: Slice D D1
+// (strict reference backends). Mutant: writing the parse error with
+// HTTP 200 hides the rejection from HTTP-aware clients.
+func TestHandler_MalformedJSONReturns400(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))
+	t.Cleanup(srv.Close)
+
+	resp := postACP(t, srv.URL, `{"jsonrpc":`)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status: got %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), `"code":-32700`) {
+		t.Fatalf("body: %s, want JSON-RPC parse error -32700", body)
+	}
+}
+
 func TestHandler_initializeAdvertisesSubset(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))

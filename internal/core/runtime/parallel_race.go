@@ -24,7 +24,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -109,13 +108,13 @@ func parallelLoserEvidence(usage aipapi.Event, recvErr error) attemptEvidence {
 		detailErr = recvErr
 	}
 	return attemptEvidence{
-		Command:       sdkterminal.CommandParallelLoser,
-		ReleaseKind:   usagelimit.ReleaseKindLosing,
-		LegOutcome:    usageevidence.LegOutcomeFailed,
-		Usage:         usage,
-		Err:           detailErr,
-		RecordOutcome: recordOutcome,
-		RecordReason:  recordReason,
+		Command:              sdkterminal.CommandParallelLoser,
+		AuthorityDisposition: authorityDispositionLosing,
+		LegOutcome:           usageevidence.LegOutcomeFailed,
+		Usage:                usage,
+		Err:                  detailErr,
+		RecordOutcome:        recordOutcome,
+		RecordReason:         recordReason,
 		CancelCause: &aipapi.CancelCause{
 			Kind:   aipapi.CancelRaceLoser,
 			Detail: "parallel race loser",
@@ -720,7 +719,7 @@ func (e *Executor) tryOpenParallelGroup(
 					}
 					_ = safety.Call(safety.BoundaryWorker, "parallel_race_leg_rollback", func() error {
 						if tx != nil && !tx.completed {
-							rollbackAttemptTxOpenFailure(ctx, tx, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted)
+							rollbackAttemptTxOpenFailure(ctx, tx, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted)
 						}
 						return nil
 					})
@@ -807,10 +806,20 @@ func (e *Executor) tryOpenParallelGroup(
 				}, nil, nil)
 				return
 			}
+			localHist.noteContinuationMatch(armCtx, entry.cand)
 			if !evalOutcome.accepted {
 				if evalOutcome.rejection.kind == rejectAdmission {
 					if stickyBinding && entry.cand.Primary.Backend == stickyBackendID {
 						localHist.AffinityReset = "admission_reject"
+					}
+					// Mirror the sequential path's admission accounting so a
+					// pin/native rejection is classified (and carried in the
+					// failure delta) instead of being lost with the arm.
+					if evalOutcome.rejection.admission.Requirements.Kind == aipapi.NegotiationReject {
+						localHist.noteAdmissionError(evalOutcome.rejection.admission.Requirements.Err())
+					}
+					if evalOutcome.rejection.admission.ProjectionError != nil {
+						localHist.noteAdmissionError(evalOutcome.rejection.admission.ProjectionError)
 					}
 				}
 				reportOutcome(parallelArmOutcome{
@@ -834,7 +843,7 @@ func (e *Executor) tryOpenParallelGroup(
 
 			err = e.openAttemptTx(armCtx, tx, evalOutcome, plan)
 			if err != nil {
-				rollbackAttemptTxOpenFailure(ctx, tx, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted)
+				rollbackAttemptTxOpenFailure(ctx, tx, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted)
 				reportOutcome(parallelArmOutcome{
 					cand:                   entry.cand,
 					failErr:                err,
@@ -858,7 +867,7 @@ func (e *Executor) tryOpenParallelGroup(
 			ready = tx.HandoffReady(pendingSelectionEffects{
 				interleaved: frozenInterleaved,
 			})
-			ready.setDefaultEvidence(usagelimit.ReleaseKindLosing, sdkterminal.CommandParallelLoser, usageevidence.LegOutcomeFailed)
+			ready.setDefaultEvidence(authorityDispositionLosing, sdkterminal.CommandParallelLoser, usageevidence.LegOutcomeFailed)
 			if err := tx.commitLaunchOrRegister(armCtx, ready, workerReqFacts.aScope, false); err != nil {
 				reportOutcome(parallelArmOutcome{
 					cand:    entry.cand,
@@ -1583,11 +1592,11 @@ func (r *parallelRoundReducer) releaseOpenedLegs(ctx context.Context, legs []par
 	return r.e.releaseLosers(ctx, r.req.reqFacts.aScope, opened)
 }
 
-func rollbackAttemptTxOpenFailure(ctx context.Context, tx *attemptTx, rel usagelimit.ReleaseKind, outcome usageevidence.LegOutcome) {
+func rollbackAttemptTxOpenFailure(ctx context.Context, tx *attemptTx, disposition attemptAuthorityDisposition, outcome usageevidence.LegOutcome) {
 	if tx == nil || tx.completed {
 		return
 	}
-	tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, rel, outcome, nil, "")
+	tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, disposition, outcome, nil, "")
 }
 
 func (e *Executor) cleanUpParallelFailure(ctx context.Context, req openNextRequest, legs []parallelLeg, winner int, wo *parallelArmOutcome, losersDone <-chan struct{}, err error) error {
@@ -1788,13 +1797,15 @@ type parallelArmOutcome struct {
 }
 
 type parallelFailureDelta struct {
-	transform        transformExcludeSummary
-	capabilityReject aipapi.NegotiationResult
-	transportReject  aipapi.TransportNegotiationResult
-	admissionErr     error
-	contextLimit     bool
-	parallelFailure  error
-	affinityReset    string
+	transform             transformExcludeSummary
+	capabilityReject      aipapi.NegotiationResult
+	transportReject       aipapi.TransportNegotiationResult
+	admissionErr          error
+	continuationRejection error
+	continuationMatched   bool
+	contextLimit          bool
+	parallelFailure       error
+	affinityReset         string
 	// swallowedUpstreamFailure carries the typed upstream failure a worker
 	// observed (a backend that opened no stream) across the worker/reducer
 	// boundary, so the shared history keeps the backend identity and phase
@@ -1812,6 +1823,8 @@ func parallelFailureDeltaFromHistory(h candidateFailureHistory) parallelFailureD
 		capabilityReject:         h.CapabilityReject,
 		transportReject:          h.TransportReject,
 		admissionErr:             h.AdmissionErr,
+		continuationRejection:    h.ContinuationRejection,
+		continuationMatched:      h.ContinuationMatched,
 		contextLimit:             h.ContextLimit,
 		parallelFailure:          h.ParallelFailure,
 		affinityReset:            h.AffinityReset,
@@ -1845,6 +1858,12 @@ func (d parallelFailureDelta) applyToShared(target *candidateFailureHistory) {
 	}
 	if d.admissionErr != nil {
 		target.AdmissionErr = d.admissionErr
+	}
+	if d.continuationRejection != nil {
+		target.ContinuationRejection = d.continuationRejection
+	}
+	if d.continuationMatched {
+		target.ContinuationMatched = true
 	}
 	if d.contextLimit {
 		target.ContextLimit = true

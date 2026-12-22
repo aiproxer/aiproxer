@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
@@ -23,16 +23,15 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 )
 
-// persistCancellationBilling settles non-money usage-authority reservations for a
+// persistCancellationBilling settles non-money attempt reservations for a
 // canceled attempt. Monetary cancellation work belongs exclusively to post-usage
 // current call/leg rating after terminal handoff.
 //
 // Evidence recovery is first: a mid-stream EventUsageDelta is enough, otherwise
 // FinalizeBilling may recover provider evidence (shared with call-leg usage via finalizeOnce).
-// Authoritative evidence reconciles an already-settled reservation (requirement
-// 7.6, 8.4-8.6); without it the path only settles Cancellation and never
-// re-opens a prior Partial/Final. One tail then applies advisory usage and
-// request settle/release. Settlement uses a non-canceled context so post-output
+// Authoritative evidence is reconciled only by providers that own the prior
+// settlement; without it the path settles Cancellation and never re-opens a
+// prior Partial/Final. Settlement uses a non-canceled context so post-output
 // accounting completes after client cancellation (requirement 11.7).
 func (t *turnTerminal) persistCancellationBilling(ctx context.Context, attempt *attemptSession, reason string, request requestTerminalFacts, p *responsePipeline) {
 	ctx = request.projectContext(ctx, nil)
@@ -51,41 +50,37 @@ func (t *turnTerminal) finishCancellationAuthorityForAttempt(ctx context.Context
 	if t == nil || attempt == nil {
 		return
 	}
-	attempt.authority.ApplyUnreservedUsage(ctx, usagelimit.SettlementKindCancellation, p.operatorUsageForFinalize())
 	t.settleOrReleaseRequestAuthority(ctx, p, request)
 }
 
 // reconcileOrSettleCancellationAuthority routes the cancellation settlement based
-// on whether the reservation is already settled. When already settled AND
-// authoritative usage is available (the caller guarantees usageObserved or
-// finalizeBilling succeeded), it calls ReconcileAuthoritative to adjust the prior
-// estimated settlement with the authoritative usage event. When not yet settled,
-// it routes to settleCancellationAuthority which settles as a Cancellation.
+// on whether the reservation is already settled. A settled reservation stays
+// untouched (coordinator providers own their own reconciliation); otherwise it
+// settles as Cancellation.
 func (t *turnTerminal) reconcileOrSettleCancellationAuthorityForAttempt(ctx context.Context, attempt *attemptSession, p *responsePipeline) {
 	if t == nil || attempt == nil {
 		return
 	}
 	if attempt.authority.Settled() {
-		attempt.authority.ReconcileAuthoritative(ctx, p.operatorUsageForFinalize())
 		return
 	}
 	t.settleCancellationAuthorityForAttempt(ctx, attempt, p)
 }
 
-// settleCancellationAuthority settles the usage-authority reservation for a canceled
+// settleCancellationAuthority settles the attempt reservation for a canceled
 // attempt with the observed usage as a Cancellation. It is a no-op when the
 // reservation is already settled (preventing a double settle of a strict
-// reservation, e.g. after a prior partial/final settle). The losing-attempt
-// release (ReleaseKindLosing when the settle fails) now lives inside the authorityLifecycle
-// owner's Settle, mirroring the finalizeResponseFinishedAuthority path. It passes
-// a non-canceled context to Settle so cancellation of the client request does not
-// abort the post-output settlement (requirement 11.7).
+// reservation, e.g. after a prior partial/final settle). The failed-settle
+// compensation lives inside the authorityLifecycle owner's Settle, mirroring
+// the finalizeResponseFinishedAuthority path. It passes a non-canceled context
+// to Settle so cancellation of the client request does not abort the post-output
+// settlement (requirement 11.7).
 func (t *turnTerminal) settleCancellationAuthorityForAttempt(ctx context.Context, attempt *attemptSession, p *responsePipeline) {
 	if t == nil || attempt == nil || attempt.authority.Settled() {
 		return
 	}
 	usageEv := p.operatorUsageForFinalize()
-	attempt.authority.Settle(ctx, usagelimit.SettlementKindCancellation, usageEv, true)
+	attempt.authority.Settle(ctx, authorityCompletionCancellation, usageEv, true)
 	t.emitBackendEgressMeteringFactForAttempt(ctx, attempt, metering.AttemptOutcomeCanceled, metering.SurfacedNo, usageEv)
 }
 
@@ -152,31 +147,52 @@ func (t *turnTerminal) finalizeTokenAccounting(ctx context.Context, attempt *att
 	}
 	if p.streamUsage == nil {
 		p.setLastAuthorityUsage(aipapi.Event{})
-		attempt.authority.Settle(ctx, usagelimit.SettlementKindFinal, aipapi.Event{}, false)
+		p.setLastCustomerUsage(emptyOperatorUsageShell())
+		attempt.authority.Settle(ctx, authorityCompletionFinal, aipapi.Event{}, false)
 		return aipapi.Event{}, false, nil
 	}
 	// Retained events exclude text/reasoning deltas: provider usage is read
 	// from the retained usage deltas in order and output counting reads the
 	// full released text through OutputText below.
 	retained := p.seenEventsCopy()
-	events := append(retained[:len(retained):len(retained)], finish)
-	result, err := p.streamUsage.Reconstruct(ctx, accountingstream.Input{
-		Backend:    strings.TrimSpace(attempt.cand.Primary.Backend),
-		Model:      strings.TrimSpace(attempt.cand.Primary.Model),
-		Call:       aipapi.CloneCall(request.call),
-		OutputText: p.releasedOutputText(),
-		Events:     events,
-	})
-	if err != nil && p.log != nil {
-		p.log.DebugContext(ctx, "token accounting stream reconstruction", "error", err)
+	var (
+		authorityEv     aipapi.Event
+		clientUsageEv   aipapi.Event
+		customerUsageEv aipapi.Event
+	)
+	if authEv, ok := authorityUsageEventFromAuthoritative(authoritativeProviderUsageEvents(retained)); ok {
+		// Local reconstruction runs only for turns without
+		// authoritative provider usage. Skip request cloning and token
+		// accounting entirely: the provider snapshot already owns the
+		// protocol-facing client projection and authority settlement.
+		authorityEv = authEv
+		clientUsageEv = clientVisibleProviderUsageEvent(authorityEv)
+		customerUsageEv = emptyOperatorUsageShell()
+	} else {
+		events := append(slices.Clip(retained), finish)
+		result, err := p.streamUsage.Reconstruct(ctx, accountingstream.Input{
+			Backend:    strings.TrimSpace(attempt.cand.Primary.Backend),
+			Model:      strings.TrimSpace(attempt.cand.Primary.Model),
+			Call:       aipapi.CloneCall(request.call),
+			OutputText: p.releasedOutputText(),
+			Events:     events,
+		})
+		if err != nil && p.log != nil {
+			p.log.DebugContext(ctx, "token accounting stream reconstruction", "error", err)
+		}
+		if len(result.Events) == 0 {
+			p.setLastAuthorityUsage(aipapi.Event{})
+			p.setLastCustomerUsage(emptyOperatorUsageShell())
+			attempt.authority.Settle(ctx, authorityCompletionFinal, aipapi.Event{}, false)
+			return aipapi.Event{}, false, nil
+		}
+		authorityEv = authorityUsageEvent(result.Events)
+		clientUsageEv = mergeUsageEventsForClient(result.Events, tokenAccountingHasProviderUsage(retained))
+		customerUsageEv = customerPlaneUsageEvent(clientUsageEv)
+		if customerUsageEv.Kind == "" {
+			customerUsageEv = emptyOperatorUsageShell()
+		}
 	}
-	if len(result.Events) == 0 {
-		p.setLastAuthorityUsage(aipapi.Event{})
-		attempt.authority.Settle(ctx, usagelimit.SettlementKindFinal, aipapi.Event{}, false)
-		return aipapi.Event{}, false, nil
-	}
-	authorityEv := authorityUsageEvent(result.Events)
-	clientUsageEv := mergeUsageEventsForClient(result.Events, tokenAccountingHasProviderUsage(retained))
 	// Strip any residual monetary fields: protocol usage is a read-side projection
 	// only. Customer/operator money is owned exclusively by sealed current-record rating.
 	clientUsageEv.CostNanoUnits = 0
@@ -184,29 +200,25 @@ func (t *turnTerminal) finalizeTokenAccounting(ctx context.Context, attempt *att
 	clientUsageEv.CostSource = ""
 	clientUsageEv.CostPresent = false
 	p.setLastAuthorityUsage(authorityEv)
-	p.setLastCustomerUsage(customerPlaneUsageEvent(clientUsageEv))
+	p.setLastCustomerUsage(customerUsageEv)
 	// The legacy token ledger is intentionally not written here. Client-visible
 	// usage remains a protocol/read-side projection; monetary settlement is owned
 	// by the sealed current-record post-usage processor.
-	attempt.authority.Settle(ctx, usagelimit.SettlementKindFinal, authorityEv, false)
+	attempt.authority.Settle(ctx, authorityCompletionFinal, authorityEv, false)
+	if clientUsageEv.Kind == "" {
+		return aipapi.Event{}, false, nil
+	}
 	return clientUsageEv, true, nil
 }
 
 // finalizeResponseFinishedAuthority is the single authority-finalization chokepoint for
 // response_finished completion paths. It runs token-accounting finalization, which settles
-// the usage-authority reservation via the authorityLifecycle owner (the owner folds the
-// losing-attempt release into Settle, so a failed settle releases ReleaseKindLosing and
-// marks the lifecycle settled). Idempotent via the turn terminal's request-level
-// accounting-finalized claim (which gates
+// the attempt reservation via the authorityLifecycle owner (the owner folds the
+// failed-settle compensation into Settle and marks the lifecycle settled). Idempotent
+// via the turn terminal's request-level accounting-finalized claim (which gates
 // usage-delta re-queue, not authority idempotency — the owner owns that via settled). It
 // does NOT mark the stream finished and does NOT queue the event — callers own
 // emission/finish timing.
-//
-// After token-accounting finalization it also applies advisory usage (requirement 7.7) so
-// advisory windows accumulate actual usage even when the request was not reserved. The
-// advisory apply runs on a non-canceled context so post-output accounting completes after
-// client cancellation, and is idempotent via the store source key (duplicate finalize calls
-// are no-ops at the runtime guard and at the store).
 // finishAuthorityInput is the narrow private typed optional input of the
 // response_finished authority chokepoint. It carries no terminal authority of its
 // own: it only names the publication seams the receive stream already owns. Every
@@ -246,10 +258,13 @@ type finishAuthorityInput struct {
 	// attempt error, or an authoritative cancel or Close.
 	//
 	// ownerCtx is the winning owner's bounded cleanup context, so recorder,
-	// observer, and PTC work is never unbounded. usage and usageOK are the REAL
-	// values AuthorityPrepare just computed in this very terminal call; no
-	// pipeline round trip may replace them with an empty shell.
-	acceptedNormal func(ctx context.Context, usage aipapi.Event, usageOK bool) error
+	// observer, and PTC work is never unbounded. usageOK is the REAL value
+	// AuthorityPrepare just computed in this very terminal call; no pipeline
+	// round trip may replace it with an empty shell. The protocol-facing
+	// usage event is deliberately not threaded here: the pending customer
+	// quantity is previewed privately or taken from the customer plane
+	// finalize computed, never imported from the wire projection.
+	acceptedNormal func(ctx context.Context, usageOK bool) error
 }
 
 // publishesPendingCompletion reports whether this turn carries a prepared
@@ -477,7 +492,7 @@ func (t *turnTerminal) finalizeResponseFinishedAuthority(ctx context.Context, ev
 			// NormalFinish, customer request settlement, and billing handoff stay with
 			// the executor that owns them.
 			cleanupCtx, cleanupCancel := cleanupContext(ctx, attemptCleanupTimeout(attempt))
-			stageErr := t.stagePendingAcceptedNormal(cleanupCtx, hooks, attempt, p, preparedUsageEv, preparedOK)
+			stageErr := t.stagePendingAcceptedNormal(cleanupCtx, hooks, attempt, p, preparedOK)
 			if stageErr == nil {
 				// Activation shares the stage's bounded budget, so a withdrawal at this
 				// boundary closes the deferred observer inside the same one.
@@ -501,7 +516,7 @@ func (t *turnTerminal) finalizeResponseFinishedAuthority(ctx context.Context, ev
 				// The winning request owner supplies its OWN existing bounded cleanup
 				// context, so recorder, observer, and PTC publication inherit exactly
 				// the request terminal's budget.
-				if stageErr := t.stagePendingAcceptedNormal(cctx, hooks, attempt, p, preparedUsageEv, preparedOK); stageErr != nil {
+				if stageErr := t.stagePendingAcceptedNormal(cctx, hooks, attempt, p, preparedOK); stageErr != nil {
 					// A rejected publication preflight stops settlement for a batch
 					// that will never be released, never the financial handoff.
 					effectErr = errors.Join(effectErr, stageErr)
@@ -624,7 +639,6 @@ func (t *turnTerminal) stagePendingAcceptedNormal(
 	hooks finishAuthorityInput,
 	attempt *attemptSession,
 	p *responsePipeline,
-	usage aipapi.Event,
 	usageOK bool,
 ) error {
 	if hooks.acceptedNormal == nil || p == nil {
@@ -647,7 +661,7 @@ func (t *turnTerminal) stagePendingAcceptedNormal(
 		// the foreign reservation to its real owner.
 		return errPendingPublicationWithdrawn
 	}
-	return hooks.acceptedNormal(ctx, usage, usageOK)
+	return hooks.acceptedNormal(ctx, usageOK)
 }
 
 // activatePendingPublication releases the staged batch for delivery. It runs only
@@ -755,13 +769,16 @@ func (t *turnTerminal) settleRequestAuthorityWithCustomerOverride(
 		return nil
 	}
 	customerEv := customerOverride
-	if customerEv.Kind == "" {
-		customerEv = p.resolveCustomerUsageForTerminal(ctx, usageEv, request)
-	}
 	var egressFacts []metering.Fact
 	var fact metering.Fact
 	var persisted bool
 	if t.emitFrontendEgress != nil {
+		// Resolve customer usage only when the egress fact can consume it:
+		// without a frontend-ingress holder the emit returns unused, and
+		// reconstruction would CloneCall + count tokens just to discard them.
+		if customerEv.Kind == "" && frontendEgressHolderPresent(ctx) {
+			customerEv = p.resolveCustomerUsageForTerminal(ctx, usageEv, request)
+		}
 		fact, persisted = t.emitFrontendEgressMeteringFact(ctx, request.traceID, customerEv)
 	}
 	if persisted || fact.FactID != "" {
@@ -842,7 +859,14 @@ func applyFrontendIngressInput(holder *checkpoint.RequestHolder, ev aipapi.Event
 	// value as absent. A layer without any presence bits stays unmarked: adding
 	// one bit there would convert the whole legacy event into explicit-presence
 	// mode and silently hide every counter the provider reported without a bit
-	// (including the derived total).
+	// (including the derived total). In explicit-presence mode the total
+	// recomputed below is host-derived: the input side is known (injected
+	// here, or the zero this function assigns to a non-owner scope), so the
+	// derived total is declared present exactly when an output counter is
+	// present too (the convention adapters use for summarized totals: both
+	// counters established). Without a present output the total would assert
+	// the absent output as zero, so it stays absent and is zeroed for the
+	// envelope instead of carrying a non-zero value without presence.
 	ev.InputTokens = int(in)
 	if ev.UsagePresence.Any() {
 		ev.UsagePresence.InputTokens = true
@@ -853,17 +877,39 @@ func applyFrontendIngressInput(holder *checkpoint.RequestHolder, ev aipapi.Event
 		// projection adds every retained scope. Exactly one retained scope owns
 		// the count so a multi-scope event reports it once instead of once per
 		// additive scope; the others contribute no input.
+		// Prefer an explicitly-present retained scope as the owner: declaring
+		// the injected input on an unmarked legacy scope would promote it to
+		// explicit-presence mode and strand its other reported counters
+		// without presence, violating the envelope contract. When no scope
+		// is explicit every owner stays legacy, as before.
 		owner := -1
-		explicit := false
 		for i := range scopes {
 			if scopes[i].Accounting.Plane != aipapi.UsagePlaneClientVisible && scopes[i].Accounting.Plane != "" {
 				continue
 			}
+			if scopes[i].UsagePresence.Any() {
+				owner = i
+				break
+			}
 			if owner < 0 {
 				owner = i
 			}
-			if scopes[i].UsagePresence.Any() {
-				explicit = true
+		}
+		explicit := owner >= 0 && scopes[owner].UsagePresence.Any()
+		// A scope total is derivable only when some retained scope reported
+		// an output counter: the assigned inputs are host-known (owner gets
+		// the ingress count, every other retained scope gets zero), so a
+		// present output anywhere makes each scope total the sum of known
+		// parts and keeps the aggregated scope totals equal to the event
+		// total. With no present output, explicit scopes keep the total
+		// absent instead of asserting absent outputs as zero.
+		outputPresent := false
+		for i := range scopes {
+			if scopes[i].Accounting.Plane != aipapi.UsagePlaneClientVisible && scopes[i].Accounting.Plane != "" {
+				continue
+			}
+			if scopes[i].UsagePresence.OutputTokens {
+				outputPresent = true
 			}
 		}
 		for i := range scopes {
@@ -878,10 +924,24 @@ func applyFrontendIngressInput(holder *checkpoint.RequestHolder, ev aipapi.Event
 				}
 			}
 			scopes[i].TotalTokens = scopes[i].InputTokens + scopes[i].OutputTokens
+			if scopes[i].UsagePresence.Any() && !scopes[i].UsagePresence.TotalTokens {
+				if outputPresent {
+					scopes[i].UsagePresence.TotalTokens = true
+				} else {
+					scopes[i].TotalTokens = 0
+				}
+			}
 		}
 		ev.UsageScopes = scopes
 	}
 	ev.TotalTokens = ev.InputTokens + ev.OutputTokens
+	if ev.UsagePresence.Any() && !ev.UsagePresence.TotalTokens {
+		if ev.UsagePresence.InputTokens && ev.UsagePresence.OutputTokens {
+			ev.UsagePresence.TotalTokens = true
+		} else {
+			ev.TotalTokens = 0
+		}
+	}
 	return ev
 }
 
@@ -890,11 +950,20 @@ func mergeUsageEvents(events []aipapi.Event) aipapi.Event {
 }
 
 func authorityUsageEvent(events []aipapi.Event) aipapi.Event {
-	authoritative := authoritativeProviderUsageEvents(events)
-	if len(authoritative) > 0 {
-		return mergeUsageEventsForClient(coalesceAuthoritativeProviderSnapshots(authoritative), false)
+	if merged, ok := authorityUsageEventFromAuthoritative(authoritativeProviderUsageEvents(events)); ok {
+		return merged
 	}
 	return mergeUsageEvents(events)
+}
+
+// authorityUsageEventFromAuthoritative merges pre-filtered authoritative
+// provider events into the authority projection, reporting whether any were
+// present so callers that already filtered can avoid filtering twice.
+func authorityUsageEventFromAuthoritative(authoritative []aipapi.Event) (aipapi.Event, bool) {
+	if len(authoritative) == 0 {
+		return aipapi.Event{}, false
+	}
+	return mergeUsageEventsForClient(coalesceAuthoritativeProviderSnapshots(authoritative), false), true
 }
 
 // coalesceAuthoritativeProviderSnapshots keeps one source snapshot per stable
@@ -1035,6 +1104,38 @@ func authoritativeProviderUsageEvents(events []aipapi.Event) []aipapi.Event {
 	return out
 }
 
+// clientVisibleProviderUsageEvent projects authoritative provider usage onto the
+// client-visible plane for the protocol-facing usage event. Provider evidence
+// and authority keep the provider plane in result.Events and authorityEv; only
+// this read-side client projection changes plane so frontends report the
+// provider-reported breakdown instead of local reconstruction estimates.
+func clientVisibleProviderUsageEvent(authority aipapi.Event) aipapi.Event {
+	out := aipapi.Event{UsageScopes: []aipapi.ScopedUsageDelta{}}
+	for _, scope := range authority.UsageScopes {
+		if scope.Accounting.Plane != aipapi.UsagePlaneProviderBillable {
+			continue
+		}
+		client := scope
+		// A client-visible projection carries counters, presence and the
+		// cache-inclusion declarations needed for wire translation. Provider
+		// correlation, dedupe and tokenizer metadata stay on the provider plane.
+		client.Accounting = aipapi.UsageAccountingMetadata{
+			Plane:                        aipapi.UsagePlaneClientVisible,
+			Source:                       scope.Accounting.Source,
+			Authority:                    scope.Accounting.Authority,
+			InputTokensExcludeCacheRead:  scope.Accounting.InputTokensExcludeCacheRead,
+			InputTokensExcludeCacheWrite: scope.Accounting.InputTokensExcludeCacheWrite,
+		}
+		out.UsageScopes = append(out.UsageScopes, client)
+	}
+	if len(out.UsageScopes) == 0 {
+		return aipapi.Event{}
+	}
+	projectAggregatedUsageCounters(&out)
+	out.Kind = aipapi.EventUsageDelta
+	return out
+}
+
 func mergeUsageEventsForClient(events []aipapi.Event, skipProviderBillable bool) aipapi.Event {
 	out := aipapi.Event{UsageScopes: []aipapi.ScopedUsageDelta{}}
 	found := false
@@ -1153,8 +1254,7 @@ func (t *turnTerminal) recordPartialTokenAccounting(ctx context.Context, attempt
 	// Keep non-money attempt/request coordination only. Do not write the legacy
 	// token ledger or settle monetary exposure from stream usage.
 	usageEv := p.operatorUsageForFinalize()
-	attempt.authority.Settle(ctx, usagelimit.SettlementKindPartial, usageEv, false)
-	attempt.authority.ApplyUnreservedUsage(ctx, usagelimit.SettlementKindPartial, usageEv)
+	attempt.authority.Settle(ctx, authorityCompletionPartial, usageEv, false)
 	t.emitBackendEgressMeteringFactForAttempt(ctx, attempt, metering.AttemptOutcomeFailed, metering.SurfacedYes, usageEv)
 	if t.committed() {
 		_ = t.settleRequestAuthorityWithFrontendEgress(ctx, p.usageEvidenceOrEmpty(), request, p)

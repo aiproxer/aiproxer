@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
 func TestEventJSONGoldenRoundTrip_allDetailVariants(t *testing.T) {
@@ -56,19 +55,6 @@ func TestEventJSONGoldenRoundTrip_allDetailVariants(t *testing.T) {
 				Detail: &controlplane.UsageDetail{
 					Plane: controlplane.UsagePlaneObserved, Availability: controlplane.UsageAvailabilityObserved,
 					InputTokens: 10, OutputTokens: 5, TotalTokens: 15,
-				},
-			},
-		},
-		{
-			name: "accounting_authority",
-			ev: controlplane.Event{
-				Category: controlplane.CategoryAccountingAuthority, OccurredAt: now, RecordedAt: now,
-				Visibility: controlplane.VisibilityDefault, EvidenceState: controlplane.EvidenceRecorded,
-				RedactionState: controlplane.RedactionNone,
-				Detail: &controlplane.AccountingAuthorityDetail{
-					RuleID: "tenant.quota", Outcome: controlplane.AccountingOutcomeReserve,
-					Authority: controlplane.AccountingAuthoritySourceReserved, Unit: "tokens",
-					EvidenceState: controlplane.EvidenceRecorded, RedactionState: controlplane.RedactionNone,
 				},
 			},
 		},
@@ -162,49 +148,5 @@ func TestEventJSONGoldenRoundTrip_richAuthWithCorrelation(t *testing.T) {
 	}
 	if back.Session() != nil || back.Attempt() != nil {
 		t.Fatalf("unexpected extra detail blocks")
-	}
-}
-
-func TestEventJSONGoldenRoundTrip_accountingAuthorityWithScope(t *testing.T) {
-	t.Parallel()
-	now := time.Time{}.Add(2 * time.Second)
-	ev := controlplane.Event{
-		ID:             controlplane.EventID{StoreID: "mem", Sequence: 8},
-		SourceEventKey: "accounting:trace-1:reserve:ok",
-		Category:       controlplane.CategoryAccountingAuthority,
-		OccurredAt:     now,
-		RecordedAt:     now,
-		Correlation:    controlplane.Correlation{TraceID: "trace-1", RequestID: "req-1", BLegID: "b-1"},
-		Scope:          controlplane.ScopeSnapshot{PrincipalID: scope.Known("principal-1")},
-		Source:         controlplane.SourceRef{Name: "accountingsink", Version: "v1"},
-		Visibility:     controlplane.VisibilityDefault,
-		EvidenceState:  controlplane.EvidenceRecorded,
-		RedactionState: controlplane.RedactionNone,
-		Detail: &controlplane.AccountingAuthorityDetail{
-			Correlation: controlplane.Correlation{TraceID: "trace-1", RequestID: "req-1", BLegID: "b-1"},
-			Scope:       controlplane.ScopeSnapshot{PrincipalID: scope.Known("principal-1")},
-			RuleID:      "tenant.quota", RuleType: "quota",
-			Outcome: controlplane.AccountingOutcomeReserve, ReasonCode: "reservation_required",
-			Authority: controlplane.AccountingAuthoritySourceReserved, ReservationID: "reservation-1",
-			Unit: "tokens", Limit: 1000, Consumed: 750, Reserved: 250, Remaining: 0,
-			WindowStart: now, WindowEnd: now.Add(time.Hour), WindowResetAt: now.Add(2 * time.Hour),
-			EvidenceState: controlplane.EvidenceRecorded, RedactionState: controlplane.RedactionNone,
-		},
-	}
-	raw, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	want := string(raw)
-	var back controlplane.Event
-	if err := json.Unmarshal(raw, &back); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	raw2, err := json.Marshal(back)
-	if err != nil {
-		t.Fatalf("remarshal: %v", err)
-	}
-	if string(raw2) != want {
-		t.Fatalf("byte drift after round-trip\ngot:  %s\nwant: %s", raw2, want)
 	}
 }

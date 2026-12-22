@@ -33,7 +33,7 @@ func TestBuild_TerminalWorkOwnershipFromProductionOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{
 		TerminalWorkStore: store,
@@ -70,7 +70,7 @@ func TestBuild_TerminalWorkOwnershipFromProductionOptions(t *testing.T) {
 
 func TestBuild_TerminalWorkAbsentWithoutStore(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	_, cand := mustProcessAndCandidate(t, cfg, opts)
 	if runtimebundle.CandidateTerminalWorkProcessor(cand) != nil || runtimebundle.CandidateTerminalWorkRegistry(cand) != nil {
@@ -106,7 +106,7 @@ func TestBuild_TerminalWorkUnresolvedProviders(t *testing.T) {
 	if err := store.PromotePending(context.Background(), terminalwork.PromotePendingCommand{WorkID: rec.WorkID, Now: clock}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{
 		TerminalWorkStore:   store,

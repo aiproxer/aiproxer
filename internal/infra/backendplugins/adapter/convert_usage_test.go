@@ -334,7 +334,7 @@ func hostUsageExecutor(t *testing.T, output []aipapi.Event, reconstruct bool) *r
 	ex.Rand = routing.NewSeededRng(1)
 	testkit.WireConformanceExecutorSecureSession(t, ex)
 	if reconstruct {
-		ex.StreamUsage = accountingstream.New(hostUsageCounter{}, accountingstream.Config{})
+		ex.StreamUsage = accountingstream.New(hostUsageCounter{})
 	}
 	ex.Backends = map[string]execbackend.Backend{"connector": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming), Open: open}}
 	return ex

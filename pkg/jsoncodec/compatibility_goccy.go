@@ -6,6 +6,7 @@ import (
 	"encoding"
 	stdjson "encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -61,15 +62,12 @@ func compatibleTypeWalk(typ reflect.Type, encode bool, seen map[reflect.Type]boo
 		}
 		return compatibleTypeWalk(typ.Key(), encode, seen) && compatibleTypeWalk(typ.Elem(), encode, seen)
 	case reflect.Struct:
-		for i := 0; i < typ.NumField(); i++ {
-			field := typ.Field(i)
+		for field := range typ.Fields() {
 			if field.Tag.Get("json") == "-" || field.PkgPath != "" && !field.Anonymous {
 				continue
 			}
-			for _, option := range strings.Split(field.Tag.Get("json"), ",")[1:] {
-				if option == "string" {
-					return false
-				}
+			if slices.Contains(strings.Split(field.Tag.Get("json"), ",")[1:], "string") {
+				return false
 			}
 			if !compatibleTypeWalk(field.Type, encode, seen) {
 				return false

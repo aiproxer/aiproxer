@@ -16,11 +16,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -502,13 +499,7 @@ func TestInterleavedThinkerBillingCorrectness(t *testing.T) {
 
 	// 2. Verify continuation stream carries billing identity/snapshot fields from thinker.
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:       true,
-			Reserved:      true,
-			ReservationID: "reservation-executor",
-			PolicyRecord:  policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveRequestDecision("reservation-executor"),
 	}
 	ex, thinker := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 

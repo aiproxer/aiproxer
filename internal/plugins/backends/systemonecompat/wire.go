@@ -254,5 +254,11 @@ func (u wireUsage) event() (aipapi.Event, error) {
 		usage.CostNanoUnits, usage.CostPresent = int64(nano), true
 		usage.Currency, usage.CostSource = "USD", "provider_reported"
 	}
+	if usage.UsagePresence.Any() || usage.CostPresent {
+		usage.Accounting = aipapi.UsageAccountingMetadata{
+			Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported,
+			Authority: aipapi.UsageAuthorityAuthoritative, DedupeKey: "systemone.usage:stream",
+		}
+	}
 	return usage, nil
 }

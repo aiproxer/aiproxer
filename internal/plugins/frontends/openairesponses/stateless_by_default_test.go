@@ -248,7 +248,7 @@ func TestMountedResponses_StatelessByDefault(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, rr.Code, "%s", rr.Body)
 		var created string
-		for _, line := range strings.Split(rr.Body.String(), "\n") {
+		for line := range strings.SplitSeq(rr.Body.String(), "\n") {
 			if strings.Contains(line, `"type":"response.created"`) {
 				created = line
 				break

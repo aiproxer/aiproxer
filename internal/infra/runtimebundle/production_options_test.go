@@ -42,7 +42,7 @@ func (prodAllowRequest) ReleaseRequest(context.Context, authority.RequestRelease
 
 func TestBuild_ProductionOptionsOutsideTesting(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{
 		MeteringRecorder: prodMeter{},

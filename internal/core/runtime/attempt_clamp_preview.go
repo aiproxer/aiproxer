@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
@@ -25,36 +24,17 @@ const maxClampPreviewIterations = 4
 type attemptClampPreviewFunc func(ctx context.Context, in authority.AttemptAdmission) ([]authority.Clamp, error)
 
 // resolveAttemptClampPreviewer selects the clamp-preview path: the full
-// AttemptCoordinator when at least one slot implements AttemptClampPreviewer,
-// otherwise a direct UsageAuthority adapter fallback (V-15) so single-provider
-// deployments without a multi-provider AttemptCoordinator still get bounded,
-// side-effect-free clamp preview.
+// AttemptCoordinator when at least one slot implements AttemptClampPreviewer.
 func (e *Executor) resolveAttemptClampPreviewer() attemptClampPreviewFunc {
-	if e == nil {
+	if e == nil || e.AttemptCoordinator == nil {
 		return nil
 	}
-	if e.AttemptCoordinator != nil {
-		for _, slot := range e.AttemptCoordinator.Slots {
-			if _, ok := slot.Provider.(authority.AttemptClampPreviewer); ok {
-				return e.AttemptCoordinator.PreviewClamps
-			}
+	for _, slot := range e.AttemptCoordinator.Slots {
+		if _, ok := slot.Provider.(authority.AttemptClampPreviewer); ok {
+			return e.AttemptCoordinator.PreviewClamps
 		}
-		return nil
 	}
-	adapter := newUsageAuthorityProviderAdapter(e.UsageAuthority)
-	if adapter == nil {
-		return nil
-	}
-	return func(ctx context.Context, in authority.AttemptAdmission) ([]authority.Clamp, error) {
-		d, err := adapter.PreviewAttempt(ctx, in)
-		if err != nil {
-			return nil, &authoritycoord.UnavailableError{ProviderID: usageAuthorityAttemptProviderID, Err: err}
-		}
-		if d.Kind == authority.DecisionDeny {
-			return nil, fmt.Errorf("executor: attempt clamp preview denied by usage authority")
-		}
-		return d.Clamps, nil
-	}
+	return nil
 }
 
 // previewAndApplyAttemptClamps runs side-effect-free bounded strictly-narrowing

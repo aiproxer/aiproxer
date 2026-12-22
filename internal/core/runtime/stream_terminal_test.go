@@ -10,10 +10,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -254,20 +251,10 @@ func TestRecvCloseRace_SingleSettlement(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-recv-close",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-recv-close", 5),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
-	state := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
+	state := testAuthorityStateForDecision(auth.admitResult)
 	cand := authorityCandidate()
 	entered := make(chan struct{}, 1)
 	rs := &retryRecvStream{

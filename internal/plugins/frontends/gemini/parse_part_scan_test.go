@@ -76,12 +76,14 @@ func TestParsePartScanBoundaries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			part, err := parsePart(jsoncodec.RawMessage(tc.raw))
+			parts, err := parsePart(jsoncodec.RawMessage(tc.raw), aipapi.RoleAssistant)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
+			require.Len(t, parts, 1)
+			part := parts[0]
 			require.Equal(t, tc.kind, part.Kind)
 			if tc.text != "" {
 				require.Equal(t, tc.text, part.Text)
@@ -100,8 +102,10 @@ func TestParsePartScanBoundaries(t *testing.T) {
 func TestParsePartInvalidUTF8TextReplacement(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"text":"a` + "\xff" + ` b"}`)
-	part, err := parsePart(jsoncodec.RawMessage(raw))
+	parts, err := parsePart(jsoncodec.RawMessage(raw), aipapi.RoleAssistant)
 	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	part := parts[0]
 	require.Equal(t, aipapi.PartText, part.Kind)
 	require.Equal(t, "a\uFFFD b", part.Text)
 }
@@ -113,6 +117,6 @@ func TestParsePartInvalidUTF8TextReplacement(t *testing.T) {
 func TestParsePartFoldedAfterNestedValue(t *testing.T) {
 	t.Parallel()
 	raw := `{"meta":{"s":"}][{"},"TEXT":"hi"}`
-	_, err := parsePart(jsoncodec.RawMessage(raw))
+	_, err := parsePart(jsoncodec.RawMessage(raw), aipapi.RoleAssistant)
 	require.Error(t, err)
 }

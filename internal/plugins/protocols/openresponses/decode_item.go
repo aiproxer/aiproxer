@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
@@ -223,9 +224,20 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 			rItem.Reasoning.EncryptedContent = cloneBytes(wire.ReasoningEncryptedContent)
 		}
 		if jsonpresence.IsPresentNonNullJSON(wire.Reasoning) {
+			// A hybrid item whose legacy reasoning plaintext diverges
+			// from its official summary/content plaintext has two
+			// independent plaintext sources; downstream dialect bridges
+			// can cross only one, so the other would be silently dropped.
+			// Fail closed at decode instead. Derived-equal dual carriers
+			// (the encoder emits the derived Text beside the exact
+			// carriers) and empty legacy placeholders carry no divergent
+			// plaintext and decode normally.
 			text, signature, opaque, err := decodeReasoningPayload(wire.Reasoning)
 			if err != nil {
 				return aipapi.Item{}, err
+			}
+			if hybridReasoningDiverges(text, wire.Summary, wire.Content) {
+				return aipapi.Item{}, fmt.Errorf("%w: reasoning legacy text diverges from official summary/content", ErrDecodeFailed)
 			}
 			rItem.Reasoning.Text = text
 			if signature != "" {
@@ -284,6 +296,77 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 	}
 
 	return item, nil
+}
+
+func hybridReasoningDiverges(legacyText string, summary, content []byte) bool {
+	if !officialCarrierCarries(summary) && !officialCarrierCarries(content) {
+		return false
+	}
+	legacy := compactWhitespace(legacyText)
+	if legacy == "" {
+		return false
+	}
+	if text, ok := reasoningCarrierText(summary, true); ok && compactWhitespace(text) == legacy {
+		return false
+	}
+	if text, ok := reasoningCarrierText(content, false); ok && compactWhitespace(text) == legacy {
+		return false
+	}
+	return true
+}
+
+func officialCarrierCarries(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !jsonpresence.IsJSONNull(trimmed) && !isEmptyJSONArray(trimmed) && !bytes.Equal(trimmed, []byte(`""`))
+}
+
+func isEmptyJSONArray(trimmed []byte) bool {
+	return len(trimmed) >= 2 && trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']' && len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0
+}
+
+func reasoningCarrierText(raw []byte, summary bool) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || jsonpresence.IsJSONNull(trimmed) {
+		return "", true
+	}
+	if trimmed[0] == '"' {
+		var text string
+		if err := jsoncodec.UnmarshalValidated(trimmed, &text); err != nil {
+			return "", false
+		}
+		return text, true
+	}
+	var parts []WireContentPart
+	if err := jsoncodec.UnmarshalValidated(trimmed, &parts); err != nil {
+		return "", false
+	}
+	var sb strings.Builder
+	for _, part := range parts {
+		keep := false
+		switch t := strings.TrimSpace(part.Type); t {
+		case "":
+			keep = true
+		case "summary_text":
+			keep = summary
+		case "reasoning_text", "output_text", "input_text", "text":
+			keep = !summary
+		}
+		if keep {
+			sb.WriteString(part.Text)
+		}
+	}
+	return sb.String(), true
+}
+
+func compactWhitespace(text string) string {
+	var sb strings.Builder
+	sb.Grow(len(text))
+	for _, r := range text {
+		if !unicode.IsSpace(r) {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
 }
 
 func decodeReasoningPayload(raw []byte) (text, signature string, opaque jsoncodec.RawMessage, err error) {

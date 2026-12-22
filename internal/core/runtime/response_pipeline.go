@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	secureapp "github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
@@ -125,6 +126,9 @@ type responsePipeline struct {
 
 	terminalSnapshot func() (committed, accountingFinalized bool)
 	customerUsageFn  func(context.Context, string, []aipapi.Event) aipapi.Event
+
+	continuationObserver   routing.ContinuationSurfaceObserver
+	continuationSuppressed bool
 }
 
 // recvProjection is the last context projection Recv built from the frozen

@@ -39,7 +39,7 @@ func TestAggregateProtectedTrafficPostureFromIndependentComponents(t *testing.T)
 			LastUpdatedAt:    now,
 		},
 		{
-			Component:        controlplane.ReadinessComponentUsageAuthority,
+			Component:        controlplane.ReadinessComponentRequestCoordinator,
 			State:            controlplane.CapabilityReady,
 			EnforcementScope: controlplane.EnforcementScopeDistributedStrict,
 			LastUpdatedAt:    now,
@@ -65,7 +65,7 @@ func TestAggregateProtectedTrafficPostureUnavailableWhenStrictAuthorityDown(t *t
 	now := time.Unix(1700000000, 0).UTC()
 	components := []controlplane.ReadinessComponentStatus{
 		{
-			Component:        controlplane.ReadinessComponentUsageAuthority,
+			Component:        controlplane.ReadinessComponentConcurrencyAuthority,
 			State:            controlplane.CapabilityUnavailable,
 			EnforcementScope: controlplane.EnforcementScopeDistributedStrict,
 		},

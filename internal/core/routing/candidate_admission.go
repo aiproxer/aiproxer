@@ -29,14 +29,19 @@ func CheckContinuationCandidate(constraint ContinuationConstraint, candidate Att
 	if !constraint.Lineage.ProviderBound && len(constraint.NativeRequirements) == 0 {
 		return nil
 	}
-	if backend := strings.TrimSpace(constraint.Lineage.ProviderID); backend != "" && backend != strings.TrimSpace(candidate.Primary.Backend) {
-		return fmt.Errorf("%w: backend %q", ErrContinuationCandidatePinned, backend)
-	}
-	if model := strings.TrimSpace(constraint.Lineage.Model); model != "" && model != strings.TrimSpace(candidate.Primary.Model) {
-		return fmt.Errorf("%w: model %q", ErrContinuationCandidatePinned, model)
-	}
-	if key := strings.TrimSpace(constraint.Lineage.CandidateKey); key != "" && key != strings.TrimSpace(candidate.Key) {
-		return fmt.Errorf("%w: candidate %q", ErrContinuationCandidatePinned, key)
+	if constraint.Lineage.ProviderBound {
+		if backend := strings.TrimSpace(constraint.Lineage.ProviderID); backend != "" && backend != strings.TrimSpace(candidate.Primary.Backend) {
+			return fmt.Errorf("%w: backend %q", ErrContinuationCandidatePinned, backend)
+		}
+		if key := strings.TrimSpace(constraint.Lineage.CandidateKey); key != "" {
+			if key != strings.TrimSpace(candidate.Key) {
+				return fmt.Errorf("%w: candidate %q", ErrContinuationCandidatePinned, key)
+			}
+		} else if model := strings.TrimSpace(constraint.Lineage.Model); model != "" && model != strings.TrimSpace(candidate.Primary.Model) {
+			// CandidateKey pins the exact candidate (including its model).
+			// Older records without a key fall back to the model pin.
+			return fmt.Errorf("%w: model %q", ErrContinuationCandidatePinned, model)
+		}
 	}
 	for _, req := range constraint.NativeRequirements {
 		if strings.TrimSpace(req.BackendID) != strings.TrimSpace(candidate.Primary.Backend) || strings.TrimSpace(req.Model) != strings.TrimSpace(candidate.Primary.Model) {

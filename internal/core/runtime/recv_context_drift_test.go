@@ -646,7 +646,7 @@ func TestFrozenFacts_CustomerUsageReconstruction_IgnoresPoisonedMetering(t *test
 			metering: frozenHolder,
 		}
 
-		reconstructor := accountingstream.New(nil, accountingstream.Config{})
+		reconstructor := accountingstream.New(nil)
 		events := []aipapi.Event{
 			{Kind: aipapi.EventUsageDelta, OutputTokens: 10},
 		}

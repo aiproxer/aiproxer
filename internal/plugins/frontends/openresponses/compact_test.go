@@ -3,6 +3,7 @@ package openresponses_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -145,6 +146,42 @@ func TestCompact_AccumulatesUsageDeltas(t *testing.T) {
 	}
 }
 
+func TestCompact_SplitUsageFramesDeriveTotalFromInputAndOutput(t *testing.T) {
+	stream := aipapi.NewFixedEventStream([]aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{
+			Kind: aipapi.EventUsageDelta, InputTokens: 10, OutputTokens: 0, TotalTokens: 10,
+			UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true, TotalTokens: true},
+		},
+		{
+			Kind: aipapi.EventUsageDelta, InputTokens: 0, OutputTokens: 5,
+			UsagePresence: aipapi.UsagePresence{OutputTokens: true},
+		},
+		{Kind: aipapi.EventResponseFinished},
+	})
+	executor := &compactExecutor{stream: stream}
+	handler := openresponses.NewHandler(openresponses.HandlerConfig{
+		AllowUnauthenticated:    true,
+		Executor:                executor,
+		CompactResourceIDSource: compactIDClock{},
+		ResponseClock:           compactIDClock{},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/openresponses/v1/responses/compact", bytes.NewBufferString(`{"model":"gpt-4o","input":"compact this"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"input_tokens":10`)) ||
+		!bytes.Contains(rec.Body.Bytes(), []byte(`"output_tokens":5`)) ||
+		!bytes.Contains(rec.Body.Bytes(), []byte(`"total_tokens":15`)) {
+		t.Fatalf("split usage did not derive total from input+output: %s", rec.Body.String())
+	}
+}
+
 func TestCompact_ClosesCanonicalStreamExactlyOnceAndSanitizesPreOutputFailure(t *testing.T) {
 	stream := &closeCountingCompactStream{events: []aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -192,6 +229,146 @@ func TestCompact_UnsupportedCapabilityIsSanitizedBeforeResource(t *testing.T) {
 	}
 	if !bytes.Contains(rec.Body.Bytes(), []byte("compaction is not supported for this route")) {
 		t.Fatalf("client-safe capability reason missing from response: %s", rec.Body.String())
+	}
+}
+
+// TestCompact_UsageFoldingMatchesCollectedSemanticsOnWire pins the compact
+// surface to the same aipapi.Collected.AccumulateUsage semantics that
+// TestStateMachine_UsageFoldingMatchesCollected pins at the state-machine
+// level, observed in the compact JSON the client receives. The cases here
+// fill compact-surface gaps the state-machine test cannot observe:
+// provider-plane presence frames, total-absent split frames, client-visible
+// replacement and all-zero explicit replacement through collectCompact, and
+// a usage-free stream. Expected totals are hard-coded from the Collected
+// semantics: one client-visible perspective replaces the provider fallback
+// once (including an explicit zero), split provider deltas accumulate, and
+// the wire total is inclusive input plus output.
+func TestCompact_UsageFoldingMatchesCollectedSemanticsOnWire(t *testing.T) {
+	t.Parallel()
+	provider := func(input, output, total, cacheRead, reasoning int) aipapi.Event {
+		return aipapi.Event{
+			Kind: aipapi.EventUsageDelta, InputTokens: input, OutputTokens: output,
+			CacheReadTokens: cacheRead, ReasoningTokens: reasoning, TotalTokens: total,
+			UsagePresence: aipapi.UsagePresence{
+				InputTokens: true, OutputTokens: true, CacheReadTokens: true,
+				ReasoningTokens: true, TotalTokens: true,
+			},
+			Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+		}
+	}
+	clientVisible := func(input, output, total int) aipapi.Event {
+		return aipapi.Event{
+			Kind: aipapi.EventUsageDelta, InputTokens: input, OutputTokens: output, TotalTokens: total,
+			UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true, TotalTokens: true},
+			Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		usageEvents   []aipapi.Event
+		wantInput     int
+		wantOutput    int
+		wantTotal     int
+		wantCached    int
+		wantReasoning int
+	}{
+		{
+			name:        "single provider frame with total present",
+			usageEvents: []aipapi.Event{provider(8, 3, 11, 2, 1)},
+			wantInput:   8, wantOutput: 3, wantTotal: 11, wantCached: 2, wantReasoning: 1,
+		},
+		{
+			name: "split input-only then output-only frames with total absent",
+			usageEvents: []aipapi.Event{
+				{
+					Kind: aipapi.EventUsageDelta, InputTokens: 10,
+					UsagePresence: aipapi.UsagePresence{InputTokens: true},
+					Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+				},
+				{
+					Kind: aipapi.EventUsageDelta, OutputTokens: 5,
+					UsagePresence: aipapi.UsagePresence{OutputTokens: true},
+					Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+				},
+			},
+			wantInput: 10, wantOutput: 5, wantTotal: 15,
+		},
+		{
+			name:        "client-visible usage replaces provider fallback",
+			usageEvents: []aipapi.Event{provider(3, 7, 10, 0, 0), clientVisible(5, 2, 7)},
+			wantInput:   5, wantOutput: 2, wantTotal: 7,
+		},
+		{
+			name:        "all-zero client-visible usage replaces provider fallback",
+			usageEvents: []aipapi.Event{provider(3, 7, 10, 0, 0), clientVisible(0, 0, 0)},
+			wantInput:   0, wantOutput: 0, wantTotal: 0,
+		},
+		{
+			name:        "usage-free stream",
+			usageEvents: nil,
+			wantInput:   0, wantOutput: 0, wantTotal: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sequence := []aipapi.Event{
+				{Kind: aipapi.EventResponseStarted},
+				{Kind: aipapi.EventMessageStarted},
+				{Kind: aipapi.EventTextDelta, Delta: "compressed"},
+			}
+			sequence = append(sequence, tc.usageEvents...)
+			sequence = append(sequence, aipapi.Event{Kind: aipapi.EventResponseFinished})
+			executor := &compactExecutor{stream: aipapi.NewFixedEventStream(sequence)}
+			handler := openresponses.NewHandler(openresponses.HandlerConfig{
+				AllowUnauthenticated:    true,
+				Executor:                executor,
+				CompactResourceIDSource: compactIDClock{},
+				ResponseClock:           compactIDClock{},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/openresponses/v1/responses/compact", bytes.NewBufferString(`{"model":"gpt-4o","input":"compact this"}`))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+			}
+			var top map[string]json.RawMessage
+			if err := json.Unmarshal(rec.Body.Bytes(), &top); err != nil {
+				t.Fatalf("decode compact resource: %v: %s", err, rec.Body.String())
+			}
+			if _, ok := top["usage"]; !ok {
+				t.Fatalf("compact resource omits the usage object: %s", rec.Body.String())
+			}
+			var decoded struct {
+				Usage struct {
+					InputTokens        int `json:"input_tokens"`
+					OutputTokens       int `json:"output_tokens"`
+					TotalTokens        int `json:"total_tokens"`
+					InputTokensDetails struct {
+						CachedTokens int `json:"cached_tokens"`
+					} `json:"input_tokens_details"`
+					OutputTokensDetails struct {
+						ReasoningTokens int `json:"reasoning_tokens"`
+					} `json:"output_tokens_details"`
+				} `json:"usage"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("decode compact usage: %v: %s", err, rec.Body.String())
+			}
+			got := decoded.Usage
+			if got.InputTokens != tc.wantInput || got.OutputTokens != tc.wantOutput ||
+				got.TotalTokens != tc.wantTotal ||
+				got.InputTokensDetails.CachedTokens != tc.wantCached ||
+				got.OutputTokensDetails.ReasoningTokens != tc.wantReasoning {
+				t.Fatalf("compact usage = input:%d output:%d total:%d cached:%d reasoning:%d, want input:%d output:%d total:%d cached:%d reasoning:%d: %s",
+					got.InputTokens, got.OutputTokens, got.TotalTokens,
+					got.InputTokensDetails.CachedTokens, got.OutputTokensDetails.ReasoningTokens,
+					tc.wantInput, tc.wantOutput, tc.wantTotal, tc.wantCached, tc.wantReasoning,
+					rec.Body.String())
+			}
+		})
 	}
 }
 

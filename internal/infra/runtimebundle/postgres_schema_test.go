@@ -16,7 +16,6 @@ func TestDualPlaneComponentsForDSNShared(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{
 		Accounting: config.AccountingConfig{
-			Authority:   config.AccountingAuthorityConfig{Enabled: true, Store: "postgres", PostgresDSN: "postgres://u:p@host/db?sslmode=disable"},
 			Concurrency: config.ConcurrencyAuthorityConfig{Enabled: true, Store: "postgres", PostgresDSN: "postgres://u:p@host/db?sslmode=disable"},
 		},
 		Metering: config.MeteringConfig{
@@ -56,7 +55,6 @@ func TestDualPlaneMigratorEnsureOneAdminOpenSharedDSN(t *testing.T) {
 	cfg := &config.Config{
 		Database: config.DatabaseConfig{SchemaMode: config.DatabaseSchemaModeAutoMigrate, MaxOpenConns: 8},
 		Accounting: config.AccountingConfig{
-			Authority:   config.AccountingAuthorityConfig{Enabled: true, Store: "postgres", PostgresDSN: "postgres://u:p@host/db"},
 			Concurrency: config.ConcurrencyAuthorityConfig{Enabled: true, Store: "postgres", PostgresDSN: "postgres://u:p@host/db"},
 		},
 		Metering: config.MeteringConfig{

@@ -10,10 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // BenchmarkParallelRaceLegsAuthority measures parallel race open under usage-authority
@@ -22,12 +19,7 @@ func BenchmarkParallelRaceLegsAuthority(b *testing.B) {
 	for _, legs := range []int{2, 4, 8} {
 		b.Run(fmt.Sprintf("legs_%d", legs), func(b *testing.B) {
 			auth := &recordingAuthorityService{
-				admitResult: usagelimit.AdmissionResult{
-					Allowed: true, Reserved: true, ReservationID: "reservation-parallel",
-					ReservedAmount: authorityInputAmount(1),
-					PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-				},
-				status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+				admitResult: testReserveInputDecision("reservation-parallel", 1),
 			}
 			store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
 			if err != nil {
@@ -36,7 +28,7 @@ func BenchmarkParallelRaceLegsAuthority(b *testing.B) {
 			ex := TestExecutor()
 			ex.Store = store
 			ex.Bus = hooks.New(hooks.Config{})
-			ex.UsageAuthority = auth
+			installTestAttemptAuthority(ex, auth)
 			ex.Rand = routing.NewSeededRng(42)
 			ex.Backends = make(map[string]execbackend.Backend, legs)
 			candidates := make([]routing.AttemptCandidate, 0, legs)

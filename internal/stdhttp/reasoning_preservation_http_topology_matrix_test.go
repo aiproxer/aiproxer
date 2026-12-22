@@ -509,6 +509,9 @@ func runCrossDialectResponsesToChat(t *testing.T, onUnrep, routingPolicy string)
 		{
 			ResponseID: "resp_neg1",
 			Reasoning: []refresponses.ReasoningOutputItem{
+				// Summary plaintext beside an encrypted capsule is
+				// capsule-bearing and unbridgeable, so the cross-dialect
+				// negative still holds under bridge-aware restore.
 				rpExactReasoning("rs_neg", "secret-plan", refresponses.EncryptedValue),
 			},
 			VisibleText: "visible-neg",

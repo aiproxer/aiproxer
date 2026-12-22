@@ -62,6 +62,7 @@ type StateMachine struct {
 	textBuilders      map[int]*deltaBuffer
 	textPartIndexes   map[int]int
 	reasoningBuilders map[int]*deltaBuffer
+	signatureBuilders map[int]*deltaBuffer
 	toolArgBuilders   map[int]*deltaBuffer
 
 	// tx is reused between events. txActive is set only while
@@ -153,6 +154,7 @@ type smSnapshot struct {
 	textBuffers                 []bufferCheckpoint
 	textPartIndexes             []indexCheckpoint
 	reasoningBuffers            []bufferCheckpoint
+	signatureBuffers            []bufferCheckpoint
 	toolArgBuffers              []bufferCheckpoint
 }
 
@@ -162,6 +164,7 @@ func (snap *smSnapshot) reset() {
 	clear(snap.toolChanges)
 	clear(snap.textBuffers)
 	clear(snap.reasoningBuffers)
+	clear(snap.signatureBuffers)
 	clear(snap.toolArgBuffers)
 	snap.streamErr = nil
 	snap.itemCopies = snap.itemCopies[:0]
@@ -169,6 +172,7 @@ func (snap *smSnapshot) reset() {
 	snap.textBuffers = snap.textBuffers[:0]
 	snap.textPartIndexes = snap.textPartIndexes[:0]
 	snap.reasoningBuffers = snap.reasoningBuffers[:0]
+	snap.signatureBuffers = snap.signatureBuffers[:0]
 	snap.toolArgBuffers = snap.toolArgBuffers[:0]
 }
 
@@ -209,6 +213,10 @@ func (sm *StateMachine) journalTextBuffer(index int, buffer *deltaBuffer, presen
 
 func (sm *StateMachine) journalReasoningBuffer(index int, buffer *deltaBuffer, present bool) {
 	sm.journalBuffer(&sm.tx.reasoningBuffers, index, buffer, present)
+}
+
+func (sm *StateMachine) journalSignatureBuffer(index int, buffer *deltaBuffer, present bool) {
+	sm.journalBuffer(&sm.tx.signatureBuffers, index, buffer, present)
 }
 
 func (sm *StateMachine) journalToolArgBuffer(index int, buffer *deltaBuffer, present bool) {
@@ -287,6 +295,7 @@ func (sm *StateMachine) restoreSnapshot(snap *smSnapshot) {
 	}
 	restoreBuffers(sm.textBuilders, snap.textBuffers)
 	restoreBuffers(sm.reasoningBuilders, snap.reasoningBuffers)
+	restoreBuffers(sm.signatureBuilders, snap.signatureBuffers)
 	restoreBuffers(sm.toolArgBuilders, snap.toolArgBuffers)
 	for _, checkpoint := range snap.textPartIndexes {
 		if checkpoint.present {
@@ -349,6 +358,9 @@ func (sm *StateMachine) materializeItem(index int) {
 	if builder := sm.reasoningBuilders[index]; builder != nil && item.Reasoning != nil && item.Reasoning.Reasoning != nil {
 		item.Reasoning.Reasoning.Text = builder.String()
 	}
+	if builder := sm.signatureBuilders[index]; builder != nil && item.Reasoning != nil && item.Reasoning.Reasoning != nil {
+		item.Reasoning.Reasoning.Signature = builder.String()
+	}
 	if builder := sm.toolArgBuilders[index]; builder != nil && item.ToolCall != nil {
 		item.ToolCall.Arguments = builder.String()
 	}
@@ -378,6 +390,7 @@ func NewStateMachine(envelope EnvelopeMetadata, options aipapi.GenerationOptions
 		textBuilders:      make(map[int]*deltaBuffer),
 		textPartIndexes:   make(map[int]int),
 		reasoningBuilders: make(map[int]*deltaBuffer),
+		signatureBuilders: make(map[int]*deltaBuffer),
 		toolArgBuilders:   make(map[int]*deltaBuffer),
 	}
 }
@@ -397,10 +410,26 @@ func (sm *StateMachine) SequenceNumber() int {
 	return sm.sequenceNum
 }
 
+// ItemCount returns the number of accumulated trajectory items
+// without materializing delta accumulators. Per-event limit checks
+// (drive) use it instead of Trajectory, which copies every builder's
+// accumulated bytes on each call.
+func (sm *StateMachine) ItemCount() int {
+	return len(sm.trajectory)
+}
+
 // Trajectory returns a deep copy of accumulated canonical items.
 func (sm *StateMachine) Trajectory() []aipapi.Item {
 	sm.materializeAll()
 	return cloneItems(sm.trajectory)
+}
+
+// Usage returns the accumulated wire usage counters for the processed stream.
+func (sm *StateMachine) Usage() UsageStats {
+	if sm == nil {
+		return UsageStats{}
+	}
+	return sm.usage
 }
 
 func (sm *StateMachine) nextSeq() int {
@@ -424,7 +453,17 @@ func (sm *StateMachine) reserveEncodedDelta(delta string) error {
 	// exactly, and the non-ASCII walk reproduces appendString's escaping for
 	// invalid UTF-8, U+2028, and U+2029 while counting the remaining bytes as
 	// themselves.
-	return sm.setResourceBytes(sm.resourceBytes + jsonStringEncodedLen(delta))
+	return sm.reserveBytes(jsonStringEncodedLen(delta))
+}
+
+// reserveBytes charges raw payload bytes to the same resource budget.
+// Raw carriers (opaque, summary, content, encrypted content) are
+// already JSON bytes, so no encoded-length walk applies.
+func (sm *StateMachine) reserveBytes(n int) error {
+	if n <= 0 {
+		return nil
+	}
+	return sm.setResourceBytes(sm.resourceBytes + n)
 }
 
 // jsonStringEncodedLen returns the length of the JSON string encoding of s

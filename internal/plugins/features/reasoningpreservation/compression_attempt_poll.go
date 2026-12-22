@@ -43,9 +43,10 @@ type CompressionPollAttemptResult struct {
 }
 
 // PollOnceForMatchingArtifact performs a single non-blocking Poll for the first
-// restorable artifact (ClassMissing and destination-supported) that has a pending
-// bound JobID. It shares ClassifyAssistantTurns / dialectSet semantics with
-// RestoreMissingReasoning via collectRestoreCandidates. Never calls Await or busy-waits;
+// restorable artifact (ClassMissing and natively destination-supported) that has
+// a pending bound JobID. It shares classification with RestoreMissingReasoning via
+// collectRestoreCandidates but stays native-only (nativeDialectSet): surrogate
+// replay never crosses a dialect bridge. Never calls Await or busy-waits;
 // operational errors are compression-local and must NOT trigger authoritative
 // on_state_error reject.
 func PollOnceForMatchingArtifact(ctx context.Context, call *aipapi.Call, cs CompressionStore, partition SessionPartition, artifacts []TurnArtifact, support aipapi.ReasoningReplaySupport, svc CompressionServices) CompressionPollAttemptResult {
@@ -57,10 +58,11 @@ func PollOnceForMatchingArtifact(ctx context.Context, call *aipapi.Call, cs Comp
 		}
 		return CompressionPollAttemptResult{Kind: PollKindPollError, Err: err}
 	}
-	// Filter to supported only for poll
+	// Filter to supported missing only for poll: lossy-echo turns are
+	// restore-only upgrades, never compression candidates.
 	var supported []restoreCandidate
 	for _, c := range candidates {
-		if !c.Unsupported {
+		if c.Classification == ClassMissing && !c.Unsupported {
 			supported = append(supported, c)
 		}
 	}

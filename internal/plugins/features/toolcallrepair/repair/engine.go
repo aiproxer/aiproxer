@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
@@ -273,9 +274,9 @@ func resolveRepairTool(in Input, origName string) (tool aipapi.ToolDef, toolName
 // toolName normalized; a second normalized match is ambiguous.
 func resolveRepairToolScan(catalog []aipapi.ToolDef, origName string) (tool aipapi.ToolDef, toolName string, nameChanged bool, failReason string) {
 	toolName = origName
-	for i := len(catalog) - 1; i >= 0; i-- {
-		if catalog[i].Name == origName {
-			return cloneToolDef(catalog[i]), toolName, false, ""
+	for _, c := range slices.Backward(catalog) {
+		if c.Name == origName {
+			return cloneToolDef(c), toolName, false, ""
 		}
 	}
 	norm := NormalizeASCIIName(origName)

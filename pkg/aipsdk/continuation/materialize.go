@@ -299,10 +299,32 @@ func mergeLineage(dst *Lineage, next Lineage) error {
 	if !next.ProviderBound {
 		return nil
 	}
-	if dst.ProviderBound != next.ProviderBound || dst.ProviderID != next.ProviderID || dst.Model != next.Model || dst.CandidateKey != next.CandidateKey {
+	merged := *dst
+	var ok bool
+	if merged.ProviderID, ok = mergeLineageField(merged.ProviderID, next.ProviderID); !ok {
 		return ErrLineageMismatch
 	}
+	if merged.Model, ok = mergeLineageField(merged.Model, next.Model); !ok {
+		return ErrLineageMismatch
+	}
+	if merged.CandidateKey, ok = mergeLineageField(merged.CandidateKey, next.CandidateKey); !ok {
+		return ErrLineageMismatch
+	}
+	*dst = merged
 	return nil
+}
+
+// mergeLineageField coalesces an older provider-bound link's absent field
+// with the present value from a newer link, while rejecting conflicting pins.
+func mergeLineageField(current, next string) (string, bool) {
+	switch {
+	case current == "":
+		return next, true
+	case next == "" || current == next:
+		return current, true
+	default:
+		return current, false
+	}
 }
 
 // checkedAddItemCounts returns a+b when it fits in an int, otherwise it reports

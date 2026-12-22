@@ -18,6 +18,7 @@ func TestStateMachine_RollbackJournalRestoresAccumulators(t *testing.T) {
 	}{
 		{sm.textBuilders, sm.journalTextBuffer},
 		{sm.reasoningBuilders, sm.journalReasoningBuffer},
+		{sm.signatureBuilders, sm.journalSignatureBuffer},
 		{sm.toolArgBuilders, sm.journalToolArgBuffer},
 	} {
 		existing := &deltaBuffer{data: []byte("original")}
@@ -39,7 +40,7 @@ func TestStateMachine_RollbackJournalRestoresAccumulators(t *testing.T) {
 	sm.restoreSnapshot(snap)
 
 	for name, builders := range map[string]map[int]*deltaBuffer{
-		"text": sm.textBuilders, "reasoning": sm.reasoningBuilders, "tool arguments": sm.toolArgBuilders,
+		"text": sm.textBuilders, "reasoning": sm.reasoningBuilders, "signature": sm.signatureBuilders, "tool arguments": sm.toolArgBuilders,
 	} {
 		require.Contains(t, builders, 0, name)
 		require.Equal(t, "original", builders[0].String(), name)
@@ -55,6 +56,7 @@ func TestStateMachine_RollbackJournalIsReused(t *testing.T) {
 		{Kind: aipapi.EventResponseStarted},
 		{Kind: aipapi.EventReasoningPart, Reasoning: &aipapi.ReasoningPart{Text: "seed"}},
 		{Kind: aipapi.EventReasoningDelta, Delta: "more"},
+		{Kind: aipapi.EventReasoningSignatureDelta, Signature: "sig"},
 		{Kind: aipapi.EventMessageStarted},
 		{Kind: aipapi.EventTextDelta, Delta: "committed"},
 		{Kind: aipapi.EventToolCallStarted, ToolCallID: "call_journal", ToolName: "fn"},
@@ -66,6 +68,7 @@ func TestStateMachine_RollbackJournalIsReused(t *testing.T) {
 	journal := sm.tx
 	requireClearedCheckpoints(t, journal.textBuffers)
 	requireClearedCheckpoints(t, journal.reasoningBuffers)
+	requireClearedCheckpoints(t, journal.signatureBuffers)
 	requireClearedCheckpoints(t, journal.toolArgBuffers)
 	requireClearedCheckpoints(t, journal.itemCopies)
 	requireClearedCheckpoints(t, journal.toolChanges)

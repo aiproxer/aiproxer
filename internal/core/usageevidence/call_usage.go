@@ -159,6 +159,10 @@ func (r CallUsageRecord) Seal() (CallUsageRecord, error) {
 		return CallUsageRecord{}, err
 	}
 	out := r
+	if r.DispatchAttestation != nil {
+		attestation := *r.DispatchAttestation
+		out.DispatchAttestation = &attestation
+	}
 	workload, err := normalizeWorkloadIdentity(r.Workload)
 	if err != nil {
 		return CallUsageRecord{}, err
@@ -313,6 +317,7 @@ func (l CallLegUsageRecord) Seal() (CallLegUsageRecord, error) {
 	out.ObservationRefs = canonicalObservationRefs(prepared.ObservationRefs)
 	out.EvidenceConflicts = canonicalEvidenceConflicts(prepared.EvidenceConflicts)
 	out.EconomicDispositions = canonicalEconomicEvidenceDispositions(prepared.EconomicDispositions)
+	out = out.cloneOwnedCarriers()
 	key, err := CallLegUsageKey(out.CallID, out.BLegID)
 	if err != nil {
 		return CallLegUsageRecord{}, err
@@ -590,14 +595,18 @@ func (l CallLegUsageRecord) validate() error {
 	if !validLegOutcome(l.Outcome) || !validSurfacedState(l.Surfaced) {
 		return fmt.Errorf("%w: invalid call-leg outcome/surfaced state", ErrInvalidRecord)
 	}
-	// A provider error answer is only a pre-output fact about a failed attempt.
-	// Refusing any other shape keeps a forged or stale class from turning a
-	// served (or output-producing) leg into a known-zero one.
+	// A provider error answer is only a pre-output fact about a failed,
+	// unsurfaced, uncharged attempt. Refusing any other shape keeps a forged
+	// or stale class from turning a served (or output-producing) leg into a
+	// known-zero one.
 	if !validProviderAnswerClass(l.ProviderAnswerClass) {
 		return fmt.Errorf("%w: unsupported provider answer class %q", ErrInvalidRecord, l.ProviderAnswerClass)
 	}
 	if l.ProviderAnswerClass != ProviderAnswerNone && (l.Outcome != LegOutcomeFailed || l.Surfaced != SurfacedNo) {
 		return fmt.Errorf("%w: provider error answer requires a failed, unsurfaced leg", ErrInvalidRecord)
+	}
+	if l.ProviderAnswerClass != ProviderAnswerNone && l.CustomerChargeApplies != nil && *l.CustomerChargeApplies {
+		return fmt.Errorf("%w: provider error answer requires an uncharged leg", ErrInvalidRecord)
 	}
 	if _, err := normalizeWorkloadIdentity(l.Workload); err != nil {
 		return err

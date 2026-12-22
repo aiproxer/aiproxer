@@ -264,7 +264,12 @@ func TestReplaySemantics_CompressionDisabledByteStructureEquivalence(t *testing.
 	partition := reasoningpreservation.NewSessionPartition("session-equivalence")
 	ctx := context.Background()
 	plainPart := reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "plain reasoning", "", nil)
-	exactPart := reasoningPart(aipapi.ReasoningDialectAnthropicThinkingV1, "signed", "sig", nil)
+	// Exact placement uses the redacted-thinking dialect: it is never
+	// bridgeable-declared, so a candidate declaring it alongside the
+	// chat dialect holds it as native support. (Anthropic thinking
+	// declared next to chat text is a #3406 bridge declaration, not
+	// native support — see nativeDialectSet.)
+	exactPart := reasoningPart(aipapi.ReasoningDialectAnthropicRedactedThinkingV1, "", "", json.RawMessage(`{"type":"redacted_thinking","data":"redacted-blob"}`))
 	placements := []reasoningpreservation.PlacedReasoning{
 		placedReasoning(0, plainPart),
 		placedReasoning(1, exactPart),
@@ -278,7 +283,7 @@ func TestReplaySemantics_CompressionDisabledByteStructureEquivalence(t *testing.
 	}
 	wantPlacements := []reasoningpreservation.PlacedReasoning{
 		placedReasoning(0, reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "plain reasoning", "", nil)),
-		placedReasoning(1, reasoningPart(aipapi.ReasoningDialectAnthropicThinkingV1, "signed", "sig", nil)),
+		placedReasoning(1, reasoningPart(aipapi.ReasoningDialectAnthropicRedactedThinkingV1, "", "", json.RawMessage(`{"type":"redacted_thinking","data":"redacted-blob"}`))),
 	}
 	art := reasoningpreservation.TurnArtifact{
 		ID:             "eq-1",
@@ -312,7 +317,7 @@ func TestReplaySemantics_CompressionDisabledByteStructureEquivalence(t *testing.
 		Call:          &call,
 		Artifacts:     snap,
 		Eligible:      true,
-		ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1, aipapi.ReasoningDialectAnthropicThinkingV1}},
+		ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1, aipapi.ReasoningDialectAnthropicRedactedThinkingV1}},
 	})
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
@@ -326,7 +331,7 @@ func TestReplaySemantics_CompressionDisabledByteStructureEquivalence(t *testing.
 	if call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[0].Reasoning == nil || call.Items[0].Reasoning.Reasoning == nil || call.Items[0].Reasoning.Reasoning.Text != "plain reasoning" {
 		t.Fatalf("restored plain payload mutated: %+v", call.Items)
 	}
-	if call.Items[2].Kind != aipapi.ItemKindReasoning || call.Items[2].Reasoning == nil || call.Items[2].Reasoning.Reasoning == nil || call.Items[2].Reasoning.Reasoning.Signature != "sig" {
+	if call.Items[2].Kind != aipapi.ItemKindReasoning || call.Items[2].Reasoning == nil || call.Items[2].Reasoning.Reasoning == nil || !reflect.DeepEqual(call.Items[2].Reasoning.Reasoning, exactPart.Reasoning) {
 		t.Fatalf("restored exact payload mutated: %+v", call.Items)
 	}
 	snap[0].Reasoning[0].Part.Reasoning.Text = "second-mutation"

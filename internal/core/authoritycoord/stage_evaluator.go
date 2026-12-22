@@ -289,8 +289,7 @@ func runStageSettle[SettleIn any, P any](
 			continue
 		}
 		if wait != nil {
-			<-wait
-			if err := tracker.waitResult(id); err != nil {
+			if err := <-wait; err != nil {
 				if !recordAll {
 					strength, failBeh := cfg.resolvePosture(slot)
 					if strength == authority.StrengthAdvisory || failBeh == authority.FailureFailOpen {

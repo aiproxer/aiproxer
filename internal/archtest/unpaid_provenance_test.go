@@ -24,8 +24,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
 // unpaidMintName is the single opaque constructor under guard.
@@ -155,33 +153,5 @@ func TestUnpaidProvenanceMint_ExactFileAndFunctionAllowlist(t *testing.T) {
 			"mint site could un-bill a send the provider really charged. Adding one is a\n"+
 			"reviewed owner decision, not a convention:\n  %s",
 			strings.Join(violations, "\n  "))
-	}
-}
-
-// TestUnpaidProvenanceSeamRefusesUnclaimedKey pins the seam rule this guard
-// protects: a proven_unpaid transition without the approved claim is refused,
-// and the refusal is a typed, classification-safe identity.
-func TestUnpaidProvenanceSeamRefusesUnclaimedKey(t *testing.T) {
-	t.Parallel()
-	root := repoRoot(t)
-	for rel, want := range map[string][]string{
-		"enterprise/internal/core/billing/financial_funding.go": {
-			"ErrFinancialUnpaidProvenance",
-			"billingport.UnpaidProducerPreGenerationAuthRejection",
-			"validateUnpaidProvenance",
-		},
-	} {
-		text, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			if os.IsNotExist(err) && opensource.IsOpenSourceTree(root) {
-				t.Skip("unpaid provenance seam source is excluded from the public export")
-			}
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		for _, marker := range want {
-			if !strings.Contains(string(text), marker) {
-				t.Fatalf("%s lost the unpaid provenance seam marker %q", rel, marker)
-			}
-		}
 	}
 }

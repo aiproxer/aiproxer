@@ -10,10 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 type boundInterleavedCatalogRecorder struct {
@@ -32,14 +29,7 @@ func (r *boundInterleavedCatalogRecorder) Resolve(ctx context.Context, c routing
 
 func TestBoundModel_InterleavedContinuationRetainsBoundCatalogOnBareContext(t *testing.T) {
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "bound-model-reservation",
-			ReservedAmount: authorityInputAmount(9),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("bound-model-reservation", 9),
 	}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 

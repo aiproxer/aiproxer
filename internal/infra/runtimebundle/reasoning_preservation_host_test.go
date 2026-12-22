@@ -18,7 +18,7 @@ import (
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 )
 
-func TestBuildHost_absentReasoningPreservationWithoutCodexHasNoParticipants(t *testing.T) {
+func TestBuildHost_absentReasoningPreservationWithoutCodexInjectsCatalogOnly(t *testing.T) {
 	t.Parallel()
 	path := runtimebundle.MaterializeExampleConfigForTest(t, filepath.Join("..", "..", "..", "config", "examples", "dogfood-local-stub.yaml"))
 
@@ -31,7 +31,7 @@ func TestBuildHost_absentReasoningPreservationWithoutCodexHasNoParticipants(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertInventoryFeatureRowAbsent(t, snap, standardplugins.ReasoningOutputPreservationFeatureID)
+		assertInventoryFeatureRowEnabled(t, snap, standardplugins.ReasoningOutputPreservationFeatureID, true)
 	})
 
 	t.Run("serve", func(t *testing.T) {
@@ -46,9 +46,10 @@ func TestBuildHost_absentReasoningPreservationWithoutCodexHasNoParticipants(t *t
 			t.Fatal(err)
 		}
 		hostServeCleanup(t, host)
-		assertFeatureRowAbsent(t, host.Config(), standardplugins.ReasoningOutputPreservationFeatureID)
-		assertReasoningRegistrationAbsent(t, host)
-		assertHasReasoningParticipants(t, host, false)
+		assertFeatureRowEnabled(t, host.Config(), standardplugins.ReasoningOutputPreservationFeatureID, true)
+		assertReasoningRegistrationEnabled(t, host, true)
+		assertHasReasoningParticipants(t, host, true)
+		assertCatalogOnlyInjectedRow(t, host.Config())
 		if runtimebundle.HostProcess(host) == nil || runtimebundle.HostManager(host).Active() == nil {
 			t.Fatal("BuildHost must publish generation host handles")
 		}
@@ -126,13 +127,29 @@ func assertFeatureRowEnabled(t *testing.T, cfg *config.Config, id string, wantEn
 	}
 }
 
-func assertFeatureRowAbsent(t *testing.T, cfg *config.Config, id string) {
+func assertCatalogOnlyInjectedRow(t *testing.T, cfg *config.Config) {
 	t.Helper()
+	id := standardplugins.ReasoningOutputPreservationFeatureID
 	for _, row := range cfg.Plugins.Features {
-		if row.FactoryID() == id || row.InstanceID() == id {
-			t.Fatalf("feature %q unexpectedly present: %+v", id, row)
+		if row.FactoryID() != id && row.InstanceID() != id {
+			continue
 		}
+		decoded, err := reasoningpreservation.DecodeConfig(row.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Action != reasoningpreservation.ActionRestore || !decoded.UseBuiltinCatalog || len(decoded.Rules) != 0 {
+			t.Fatalf("absent row without codex must inject catalog-only defaults: %+v", decoded)
+		}
+		if decoded.OnUnrepresentable != reasoningpreservation.PolicyLogSkip || decoded.OnStateError != reasoningpreservation.PolicyLogSkip {
+			t.Fatalf("catalog-only policies must be log_skip: %+v", decoded)
+		}
+		if decoded.State.MaxTurnsPerSession != 256 || decoded.State.MaxReasoningBytesPerTurn != 1048576 || decoded.State.MaxSessionBytes != 33554432 {
+			t.Fatalf("catalog-only state bounds = %+v", decoded.State)
+		}
+		return
 	}
+	t.Fatalf("feature %q not present in config features", id)
 }
 
 // assertInventoryFeatureRowEnabled is the [runtimebundle.InspectInventory]
@@ -155,15 +172,6 @@ func assertInventoryFeatureRowEnabled(t *testing.T, snap diag.InventorySnapshot,
 	}
 }
 
-func assertInventoryFeatureRowAbsent(t *testing.T, snap diag.InventorySnapshot, id string) {
-	t.Helper()
-	for _, row := range snap.Features {
-		if row.FactoryKind == id || row.ID == id {
-			t.Fatalf("feature %q unexpectedly present in inventory", id)
-		}
-	}
-}
-
 func assertReasoningRegistrationEnabled(t *testing.T, host *runtimebundle.Host, wantEnabled bool) {
 	t.Helper()
 	id := standardplugins.ReasoningOutputPreservationFeatureID
@@ -182,15 +190,6 @@ func assertReasoningRegistrationEnabled(t *testing.T, host *runtimebundle.Host, 
 	}
 	if !found {
 		t.Fatalf("feature %q missing from recomputed Registrations (inject must precede RegistrationsFromConfig)", id)
-	}
-}
-
-func assertReasoningRegistrationAbsent(t *testing.T, host *runtimebundle.Host) {
-	t.Helper()
-	for _, r := range config.RegistrationsFromConfig(host.Config()) {
-		if r.Kind == aipsdk.PluginKindFeature && (r.FactoryKind == standardplugins.ReasoningOutputPreservationFeatureID || r.ID == standardplugins.ReasoningOutputPreservationFeatureID) {
-			t.Fatalf("reasoning feature unexpectedly registered: %+v", r)
-		}
 	}
 }
 

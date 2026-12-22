@@ -16,9 +16,6 @@ const (
 	// CapabilityBilling is the monetary billing composition capability
 	// (accounting.pricing and accounting.billing configuration).
 	CapabilityBilling = "billing"
-	// CapabilityUsageLimits is the usage-limit (budget and limit enforcement)
-	// capability (accounting.authority.rules configuration).
-	CapabilityUsageLimits = "usage-limits"
 )
 
 // Has reports whether the composition root declared the capability.
@@ -28,11 +25,9 @@ func (s CapabilitySet) Has(name string) bool { return s[name] }
 // unless the composition root declared the matching capability. Strict YAML
 // decoding has no key-presence flag, so the predicate for each key is explicit:
 // an omitted, null, empty, or zero block decodes to a zero value and is not a
-// request, while any non-empty monetary or rule field is one. The predicate
-// deliberately ignores accounting.authority.enabled on its own (provider quota
-// windows and nonfinancial authority posture stay open source), and it applies
-// to non-empty rules even while accounting.authority.enabled is false so a
-// disabled-but-configured rule surface is never silently ignored.
+// request, while any non-empty monetary field is one. An enabled
+// accounting.authority block is rejected earlier by validateAccountingAuthority
+// with the explicit retirement/migration diagnostic.
 func validateEnterpriseOnlyAccountingKeys(cfg *Config, capabilities CapabilitySet) error {
 	if cfg == nil {
 		return nil
@@ -43,9 +38,6 @@ func validateEnterpriseOnlyAccountingKeys(cfg *Config, capabilities CapabilitySe
 	}
 	if strings.TrimSpace(a.Billing.ReportsPath) != "" && !capabilities.Has(CapabilityBilling) {
 		return enterpriseCapabilityError("accounting.billing", CapabilityBilling)
-	}
-	if len(a.Authority.Rules) > 0 && !capabilities.Has(CapabilityUsageLimits) {
-		return enterpriseCapabilityError("accounting.authority.rules", CapabilityUsageLimits)
 	}
 	return nil
 }

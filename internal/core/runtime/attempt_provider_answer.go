@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
@@ -49,7 +48,7 @@ func terminalProviderAnswerClass(evidence attemptEvidence, leg usageevidence.Cal
 // rollbackSimple's terminal evidence exactly, including the context-derived
 // error fallback, and adds only the neutral provider-answer fact, so no
 // cancellation, record or release behaviour changes.
-func (tx *attemptTx) rollbackOpenFailureWithProviderAnswer(ctx context.Context, rel usagelimit.ReleaseKind, outcome usageevidence.LegOutcome, class usageevidence.ProviderAnswerClass) {
+func (tx *attemptTx) rollbackOpenFailureWithProviderAnswer(ctx context.Context, disposition attemptAuthorityDisposition, outcome usageevidence.LegOutcome, class usageevidence.ProviderAnswerClass) {
 	if tx == nil || tx.completed {
 		return
 	}
@@ -58,14 +57,14 @@ func (tx *attemptTx) rollbackOpenFailureWithProviderAnswer(ctx context.Context, 
 		rErr = ctx.Err()
 	}
 	tx.rollback(ctx, sdkterminal.CommandBackendOpenFailure, attemptEvidence{
-		Command:             sdkterminal.CommandBackendOpenFailure,
-		ReleaseKind:         rel,
-		LegOutcome:          outcome,
-		Usage:               emptyOperatorUsageShell(),
-		Err:                 rErr,
-		TraceID:             tx.reqFacts.traceID,
-		ALegID:              tx.reqFacts.aLegID,
-		StartedAt:           tx.openStartedAt,
-		ProviderAnswerClass: class,
+		Command:              sdkterminal.CommandBackendOpenFailure,
+		AuthorityDisposition: disposition,
+		LegOutcome:           outcome,
+		Usage:                emptyOperatorUsageShell(),
+		Err:                  rErr,
+		TraceID:              tx.reqFacts.traceID,
+		ALegID:               tx.reqFacts.aLegID,
+		StartedAt:            tx.openStartedAt,
+		ProviderAnswerClass:  class,
 	})
 }

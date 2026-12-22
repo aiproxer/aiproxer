@@ -18,15 +18,24 @@ func reasoningItemError(fixed string) error {
 	return fmt.Errorf("openairesponses: invalid reasoning item: %s", fixed)
 }
 
-// In-flight assembly bounds reuse canonical call/part caps so a single stream cannot
-// retain unbounded draft maps or summary/content delta text.
+// In-flight assembly bounds cap retained draft maps and
+// summary/content delta text so a single stream cannot retain
+// unbounded assembly state.
 const (
-	maxReasoningDrafts        = aipapi.MaxReasoningPartsPerMessage
-	maxReasoningAssemblyBytes = aipapi.MaxReasoningBytesPerCall
+	maxReasoningDrafts = aipapi.MaxReasoningPartsPerMessage
+	// maxReasoningAssemblyBytes is the in-flight upstream Responses
+	// stream assembly retention bound. It is intentionally
+	// independent of the per-call client-history aggregate
+	// (MaxReasoningBytesPerCall): upstream streams are not bounded
+	// by the frontend request-body cap rationale.
+	maxReasoningAssemblyBytes = 8 << 20
 )
 
+// textPartDraft accumulates one summary/content part. The builder keeps
+// delta appends amortized linear; += on a string would copy the whole
+// prefix per delta, quadratic within the assembly byte bound.
 type textPartDraft struct {
-	text string
+	text strings.Builder
 	set  bool
 }
 
@@ -72,6 +81,20 @@ func (m *Mapper) addAssemblyBytes(n int) error {
 		return reasoningAssemblyError("byte limit")
 	}
 	m.reasoningAssemblyBytes += n
+	return nil
+}
+
+// replaceTextPart sets authoritative part text, charging assembly
+// budget for net growth before copying. Checking before the builder
+// write keeps an oversize replacement from allocating a full copy
+// that is then rejected; shrinkage is not credited, matching the
+// monotonic accounting the done paths used before.
+func (m *Mapper) replaceTextPart(p *textPartDraft, text string) error {
+	if err := m.addAssemblyBytes(len(text) - p.text.Len()); err != nil {
+		return err
+	}
+	p.text.Reset()
+	p.text.WriteString(text)
 	return nil
 }
 
@@ -236,9 +259,7 @@ func (m *Mapper) ReasoningSummaryPartAdded(itemID string, outputIndex, summaryIn
 	}
 	p := d.summaryPart(summaryIndex)
 	if !p.set {
-		old := len(p.text)
-		p.text = text
-		if err := m.addAssemblyBytes(len(p.text) - old); err != nil {
+		if err := m.replaceTextPart(p, text); err != nil {
 			return err
 		}
 	}
@@ -255,14 +276,10 @@ func (m *Mapper) ReasoningSummaryPartDone(itemID string, outputIndex, summaryInd
 		return nil
 	}
 	p := d.summaryPart(summaryIndex)
-	old := len(p.text)
-	p.text = text
-	p.set = true
-	if len(text) > old {
-		if err := m.addAssemblyBytes(len(text) - old); err != nil {
-			return err
-		}
+	if err := m.replaceTextPart(p, text); err != nil {
+		return err
 	}
+	p.set = true
 	return nil
 }
 
@@ -282,7 +299,7 @@ func (m *Mapper) ReasoningSummaryTextDelta(itemID string, outputIndex, summaryIn
 	if err := m.addAssemblyBytes(len(delta)); err != nil {
 		return err
 	}
-	p.text += delta
+	p.text.WriteString(delta)
 	return nil
 }
 
@@ -296,14 +313,10 @@ func (m *Mapper) ReasoningSummaryTextDone(itemID string, outputIndex, summaryInd
 		return nil
 	}
 	p := d.summaryPart(summaryIndex)
-	old := len(p.text)
-	p.text = text
-	p.set = true
-	if len(text) > old {
-		if err := m.addAssemblyBytes(len(text) - old); err != nil {
-			return err
-		}
+	if err := m.replaceTextPart(p, text); err != nil {
+		return err
 	}
+	p.set = true
 	return nil
 }
 
@@ -324,7 +337,7 @@ func (m *Mapper) ReasoningTextDelta(itemID string, outputIndex, contentIndex int
 	if err := m.addAssemblyBytes(len(delta)); err != nil {
 		return err
 	}
-	p.text += delta
+	p.text.WriteString(delta)
 	return nil
 }
 
@@ -339,14 +352,10 @@ func (m *Mapper) ReasoningTextDone(itemID string, outputIndex, contentIndex int6
 	}
 	d.contentObserved = true
 	p := d.contentPart(contentIndex)
-	old := len(p.text)
-	p.text = text
-	p.set = true
-	if len(text) > old {
-		if err := m.addAssemblyBytes(len(text) - old); err != nil {
-			return err
-		}
+	if err := m.replaceTextPart(p, text); err != nil {
+		return err
 	}
+	p.set = true
 	return nil
 }
 
@@ -664,7 +673,7 @@ func (d *reasoningDraft) assembledSummaryJSON() (jsoncodec.RawMessage, bool) {
 		if p == nil {
 			continue
 		}
-		parts = append(parts, map[string]string{"type": "summary_text", "text": p.text})
+		parts = append(parts, map[string]string{"type": "summary_text", "text": p.text.String()})
 	}
 	if len(parts) == 0 {
 		return nil, false
@@ -691,7 +700,7 @@ func (d *reasoningDraft) assembledContentJSON() (jsoncodec.RawMessage, bool) {
 		if p == nil {
 			continue
 		}
-		parts = append(parts, map[string]string{"type": "reasoning_text", "text": p.text})
+		parts = append(parts, map[string]string{"type": "reasoning_text", "text": p.text.String()})
 	}
 	if len(parts) == 0 {
 		return nil, false

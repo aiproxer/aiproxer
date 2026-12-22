@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -45,7 +44,7 @@ func (a *attemptSession) finishAsReplaced(ctx context.Context) {
 	}
 }
 
-func (tx *attemptTx) Rollback(ctx context.Context, cmd sdkterminal.Command, releaseKind usagelimit.ReleaseKind, outcome usageevidence.LegOutcome, usage aipapi.Event) {
+func (tx *attemptTx) Rollback(ctx context.Context, cmd sdkterminal.Command, releaseKind attemptAuthorityDisposition, outcome usageevidence.LegOutcome, usage aipapi.Event) {
 	if tx == nil || tx.completed {
 		return
 	}
@@ -54,14 +53,14 @@ func (tx *attemptTx) Rollback(ctx context.Context, cmd sdkterminal.Command, rele
 		err = ctx.Err()
 	}
 	evidence := attemptEvidence{
-		Command:     cmd,
-		ReleaseKind: releaseKind,
-		LegOutcome:  outcome,
-		Usage:       usage,
-		Err:         err,
-		TraceID:     tx.reqFacts.traceID,
-		ALegID:      tx.reqFacts.aLegID,
-		StartedAt:   tx.openStartedAt,
+		Command:              cmd,
+		AuthorityDisposition: releaseKind,
+		LegOutcome:           outcome,
+		Usage:                usage,
+		Err:                  err,
+		TraceID:              tx.reqFacts.traceID,
+		ALegID:               tx.reqFacts.aLegID,
+		StartedAt:            tx.openStartedAt,
 	}
 	tx.rollback(ctx, cmd, evidence)
 }
@@ -79,20 +78,20 @@ func (tx *attemptTx) RollbackParallelLoser(ctx context.Context, usage aipapi.Eve
 		detailErr = recvErr
 	}
 	evidence := attemptEvidence{
-		Command:       sdkterminal.CommandParallelLoser,
-		ReleaseKind:   usagelimit.ReleaseKindLosing,
-		LegOutcome:    usageevidence.LegOutcomeFailed,
-		Usage:         usage,
-		Err:           detailErr,
-		RecordOutcome: outcome,
-		RecordReason:  reason,
-		TraceID:       tx.reqFacts.traceID,
-		ALegID:        tx.reqFacts.aLegID,
-		StartedAt:     tx.openStartedAt,
+		Command:              sdkterminal.CommandParallelLoser,
+		AuthorityDisposition: authorityDispositionLosing,
+		LegOutcome:           usageevidence.LegOutcomeFailed,
+		Usage:                usage,
+		Err:                  detailErr,
+		RecordOutcome:        outcome,
+		RecordReason:         reason,
+		TraceID:              tx.reqFacts.traceID,
+		ALegID:               tx.reqFacts.aLegID,
+		StartedAt:            tx.openStartedAt,
 	}
 	tx.rollback(ctx, sdkterminal.CommandParallelLoser, evidence)
 }
 
-func (tx *attemptTx) Abort(ctx context.Context, cmd sdkterminal.Command, releaseKind usagelimit.ReleaseKind, outcome usageevidence.LegOutcome, usage aipapi.Event) {
+func (tx *attemptTx) Abort(ctx context.Context, cmd sdkterminal.Command, releaseKind attemptAuthorityDisposition, outcome usageevidence.LegOutcome, usage aipapi.Event) {
 	tx.Rollback(ctx, cmd, releaseKind, outcome, usage)
 }

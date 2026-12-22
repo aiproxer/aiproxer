@@ -684,7 +684,11 @@ func TestReasoningPart_instructionsAssistantOnlyAndOverflowField(t *testing.T) {
 
 	t.Run("instructions_only_overflow_reports_instructions_field", func(t *testing.T) {
 		t.Parallel()
-		half := aipapi.MaxReasoningBytesPerCall/2 + 1
+		fill := strings.Repeat("a", aipapi.MaxReasoningTextBytes)
+		parts := make([]aipapi.Part, 0, aipapi.MaxReasoningBytesPerCall/aipapi.MaxReasoningTextBytes+1)
+		for range aipapi.MaxReasoningBytesPerCall/aipapi.MaxReasoningTextBytes + 1 {
+			parts = append(parts, reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, fill, "", nil))
+		}
 		call := aipapi.Call{
 			Items: []aipapi.Item{{
 				Kind:    aipapi.ItemKindMessage,
@@ -692,11 +696,8 @@ func TestReasoningPart_instructionsAssistantOnlyAndOverflowField(t *testing.T) {
 				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "q"}},
 			}},
 			Instructions: []aipapi.Message{{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, strings.Repeat("a", half), "", nil),
-					reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, strings.Repeat("b", half), "", nil),
-				},
+				Role:  aipapi.RoleAssistant,
+				Parts: parts,
 			}},
 		}
 		ve := requireValidationError(t, call.Validate())
@@ -708,4 +709,30 @@ func TestReasoningPart_instructionsAssistantOnlyAndOverflowField(t *testing.T) {
 			t.Fatalf("expected reasoning overflow message, got %q", ve.Message)
 		}
 	})
+}
+
+// Claim: the per-call reasoning aggregate is literally 32 MiB
+// (32<<20), aligned with the frontends' default request-body cap:
+// four per-part-capped (8 MiB) reasoning texts validate, and one
+// further byte is rejected naming the literal bound.
+// Source: pkg/aipapi/limits.go MaxReasoningBytesPerCall.
+// Mutant: revert the aggregate to MaxPartTextBytes (8 MiB) -> the
+// exactly-at-bound call is rejected -> FAIL. The symbolic overflow
+// tests above derive their sizes from the constant and cannot see
+// that regression.
+func TestCallValidate_reasoningBytesPerCallLiteralBound(t *testing.T) {
+	t.Parallel()
+	fill := strings.Repeat("x", 8<<20)
+	parts := make([]aipapi.Part, 0, 4)
+	for range 4 {
+		parts = append(parts, reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, fill, "", nil))
+	}
+	if err := assistantReasoningCall(parts...).Validate(); err != nil {
+		t.Fatalf("exactly 32 MiB reasoning payload must validate: %v", err)
+	}
+	parts = append(parts, reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "x", "", nil))
+	ve := requireValidationError(t, assistantReasoningCall(parts...).Validate())
+	if !strings.Contains(ve.Message, "33554432") {
+		t.Fatalf("expected literal 32 MiB bound in rejection, got %q", ve.Message)
+	}
 }

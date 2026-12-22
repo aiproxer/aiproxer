@@ -90,7 +90,7 @@ var CoreOwnershipManifest = []CoreOwnershipEntry{
 	{Package: "tokenaccounting", Category: CoreOwnershipKernelInvariant, Reason: "Token counting, budget enforcement, ledger, preflight."},
 	{Package: "traffic", Category: CoreOwnershipKernelInvariant, Reason: "Traffic shaping and admission tokens."},
 	{Package: "usageevidence", Category: CoreOwnershipKernelInvariant, Reason: "Immutable usage records, evidence and correlation identities required without optional billing; no pricing or monetary decisions."},
-	{Package: "usagelimit", Category: CoreOwnershipGenericExtension, Reason: "Usage-limit protocol, value contracts and neutral default without rule enforcement.", Consumers: "runtime admission/completion through the usage-limits port; the usage-authority implementation lives in the Enterprise tree since task 6.1 Slice B"},
+	{Package: "usagelimit", Category: CoreOwnershipGenericExtension, Reason: "Ingress admission contracts and quantity unit/preflight value contracts without rule enforcement.", Consumers: "stdhttp contract, frontend plugins, pkg/aipruntime, runtimebundle, and Enterprise limits/compose"},
 	{Package: "workspace", Category: CoreOwnershipKernelInvariant, Reason: "Workspace isolation boundary contracts."},
 }
 

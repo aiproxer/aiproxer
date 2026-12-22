@@ -21,33 +21,12 @@ import (
 
 const pricingBlock = "accounting:\n  pricing:\n    currency: USD\n"
 
-const usageLimitRuleBlock = `accounting:
-  authority:
-    enabled: true
-    mode: strict
-    store: memory
-    startup_posture: fail_closed
-    rules:
-      - id: customer.requests
-        kind: quota
-        mode: strict
-        unit: requests
-        limit: 10
-        perspective: customer
-        lifecycle_scope: logical_request
-        basis: frontend_ingress
-        namespace: usage-authority/v2
-        version: "1"
-`
+const liveLimitsBlock = "enterprise_limits: {startup: {}}\n"
 
 const metricsEnabledBlock = "observability:\n  metrics:\n    enabled: true\n"
 
 func billingCapabilities() config.CapabilitySet {
 	return config.CapabilitySet{config.CapabilityBilling: true}
-}
-
-func usageLimitsCapabilities() config.CapabilitySet {
-	return config.CapabilitySet{config.CapabilityUsageLimits: true}
 }
 
 func dogfoodBytes(tb testing.TB) []byte {
@@ -155,7 +134,7 @@ func TestEnterpriseCapabilitySnapshot_ImmutableAcrossReload(t *testing.T) {
 
 	// Mutate both directions on the caller's map after BuildHost returned.
 	delete(callerCaps, "billing")
-	callerCaps["usage-limits"] = true
+	callerCaps["live-limits"] = true
 
 	bumpMaxAttempts := func(body []byte) []byte {
 		return bytes.Replace(body, []byte("max_attempts: 3"), []byte("max_attempts: 4"), 1)
@@ -165,9 +144,9 @@ func TestEnterpriseCapabilitySnapshot_ImmutableAcrossReload(t *testing.T) {
 		t.Fatalf("pricing publication on the snapshot = %+v, want ResultPublished", res)
 	}
 
-	writeDogfood(t, path, usageLimitRuleBlock, nil)
+	writeDogfood(t, path, liveLimitsBlock, nil)
 	if res := reloadHost(t, host, "capability-snapshot-test"); res.Category != sdkreload.ResultInvalid {
-		t.Fatalf("rule candidate after caller map mutation = %+v, want ResultInvalid (usage-limits was never declared)", res)
+		t.Fatalf("live-limits candidate after caller map mutation = %+v, want ResultInvalid (live-limits was never declared)", res)
 	}
 
 	writeDogfood(t, path, pricingBlock, nil)

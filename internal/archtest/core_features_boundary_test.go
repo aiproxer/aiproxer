@@ -141,8 +141,8 @@ func TestForbiddenImports_CoreConcreteFeaturesRenamedOrNestedBypassRejected(t *t
 			wantForbid: true,
 		},
 		{
-			name:       "core billing deeply nested subpackage imports partsnoop",
-			relPath:    "internal/core/billing/nested/deep.go",
+			name:       "core billingport deeply nested subpackage imports partsnoop",
+			relPath:    "internal/core/billingport/nested/deep.go",
 			importPath: "github.com/aiproxer/aiproxer/internal/plugins/features/partsnoop",
 			wantForbid: true,
 		},

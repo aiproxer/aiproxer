@@ -171,10 +171,11 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (responses.
 }
 
 // legacyViewForCall derives the adapter-local legacy view for one wire
-// build. The call is normalized to item authority on a local copy, then
-// goes through checked projection with this adapter's model caps and
-// Responses reasoning replay dialect, so unrepresentable items are
-// rejected before any upstream I/O. The view is never retained.
+// build. An item-authority call goes through checked projection with
+// this adapter's model caps and Responses reasoning replay dialect, so
+// unrepresentable items are rejected before any upstream I/O; a call
+// without item authority returns its instructions only. The view is
+// never retained.
 func legacyViewForCall(call aipapi.Call, model string) (aipapi.LegacyProjectionResult, error) {
 	caps := maps.Clone(openaicaps.ForHostedModel(model))
 	delete(caps, aipapi.CapabilityOrderedItems)
@@ -185,20 +186,6 @@ func legacyViewForCall(call aipapi.Call, model string) (aipapi.LegacyProjectionR
 	target := aipapi.LegacyProjectionTargetFromCaps(caps, replay)
 	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
 	normalized := call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportedExtensions:      target.SupportedExtensions,
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openairesponses: project ordered call: %w", err)
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("openairesponses: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-	}
 	if !normalized.HasItemAuthority() {
 		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
 	}

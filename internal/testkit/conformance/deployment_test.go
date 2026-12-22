@@ -147,13 +147,13 @@ func TestHarness_DeployIsDeterministicAndClean(t *testing.T) {
 		t.Fatal("Deploy failed")
 	}
 
-	got := mustHarnessRoundTrip(t, first.Client, "ping")
+	got := mustHarnessRoundTrip(t, first.Client)
 	if !strings.Contains(got, harnessFakeText) {
 		t.Fatalf("round trip text %q missing %q", got, harnessFakeText)
 	}
 	want := got
 	for range 2 {
-		again := mustHarnessRoundTrip(t, second.Client, "ping")
+		again := mustHarnessRoundTrip(t, second.Client)
 		if again != want {
 			t.Fatalf("non-deterministic harness output: first=%q later=%q", want, again)
 		}
@@ -192,7 +192,7 @@ func TestHarness_RequestCountersBoundedRedactedArtifacts(t *testing.T) {
 		t.Fatal("no primary origin")
 	}
 	for range 5 {
-		mustHarnessRoundTrip(t, d.Client, "ping")
+		mustHarnessRoundTrip(t, d.Client)
 	}
 	if got := origin.Count(); got != 5 {
 		t.Fatalf("origin request count = %d, want 5", got)
@@ -263,7 +263,7 @@ func TestFailureInjection_MultipleCandidatesFailOver(t *testing.T) {
 	}
 	defer func() { _ = d.Close() }()
 
-	got := mustHarnessRoundTrip(t, d.Client, "ping")
+	got := mustHarnessRoundTrip(t, d.Client)
 	if !strings.Contains(got, harnessFakeText) {
 		t.Fatalf("failover text %q missing %q", got, harnessFakeText)
 	}
@@ -322,9 +322,9 @@ func TestHarness_VirtualClockDeterministicOriginTimestamps(t *testing.T) {
 	}
 }
 
-func mustHarnessRoundTrip(tb testing.TB, client ClientEntrypoint, prompt string) string {
+func mustHarnessRoundTrip(tb testing.TB, client ClientEntrypoint) string {
 	tb.Helper()
-	res, err := client.RoundTrip(context.Background(), prompt)
+	res, err := client.RoundTrip(context.Background(), "ping")
 	if err != nil {
 		tb.Fatalf("round trip: %v", err)
 	}

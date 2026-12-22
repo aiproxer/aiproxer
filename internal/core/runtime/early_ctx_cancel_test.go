@@ -13,11 +13,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 )
 
@@ -79,14 +76,7 @@ func TestRecv_earlyCtxCancel_nilExecutorWithInner_noPanic(t *testing.T) {
 func TestRecv_earlyCtxCancel_nilInner_cancelledOutcomeAndAuthorityOnce(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-swallowed",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-swallowed", 5),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -106,11 +96,7 @@ func TestRecv_earlyCtxCancel_nilInner_cancelledOutcomeAndAuthorityOnce(t *testin
 	if err != nil {
 		t.Fatalf("NextBLeg: %v", err)
 	}
-	initial := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
-	initial.admissionResult.ReservationID = "reservation-swallowed"
+	initial := testAuthorityStateWithReservation("reservation-swallowed", 5)
 	cand := routing.AttemptCandidate{Key: "initial", Primary: routing.Primary{Backend: "initial", Model: "initial"}}
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
@@ -147,7 +133,7 @@ func TestRecv_earlyCtxCancel_nilInner_cancelledOutcomeAndAuthorityOnce(t *testin
 		t.Fatalf("settle calls=%d want 1", auth.settleCalls.Load())
 	}
 	settle := auth.lastSettle()
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind=%q want swallowed", settle.Kind)
 	}
 	if !settle.BackendAttempted {

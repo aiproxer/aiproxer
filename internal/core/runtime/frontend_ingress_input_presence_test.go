@@ -116,13 +116,15 @@ func assertEgressFor(t *testing.T, inputTokens *int64, ev aipapi.Event, want map
 }
 
 // A known ingress input must reach the customer-visible egress fact even when
-// the provider usage event carried an explicit presence set without input. The
-// provider declared no total, so no total quantity may be invented.
+// the provider usage event carried an explicit presence set without input. In
+// explicit mode the derived total (injected input + reported output) is
+// declared present with it, so it reaches the fact as total_token.
 func TestApplyFrontendIngressInput_OutputOnlyPresenceKeepsInputInEgressFact(t *testing.T) {
 	t.Parallel()
 	assertEgressFor(t, new(int64(42)), outputOnlyProviderUsage(), map[string]int64{
 		metering.ComponentInputToken:  42,
 		metering.ComponentOutputToken: 7,
+		metering.ComponentTotalToken:  49,
 	})
 }
 
@@ -166,7 +168,123 @@ func TestApplyFrontendIngressInput_ExplicitPresenceKeepsKnownZeroInput(t *testin
 	assertEgressFor(t, new(int64(0)), outputOnlyProviderUsage(), map[string]int64{
 		metering.ComponentInputToken:  0,
 		metering.ComponentOutputToken: 7,
+		metering.ComponentTotalToken:  7,
 	})
+}
+
+// The event produced by ingress injection in explicit-presence mode must
+// satisfy the canonical envelope contract: the host recomputes the total
+// from the injected input plus the reported output, so the derived total
+// is declared present exactly when the event is in explicit-presence mode.
+// A non-zero total without total presence is rejected by
+// ValidateEventEnvelope even though the value is host-derived.
+func TestApplyFrontendIngressInput_ExplicitModePassesEnvelopeValidation(t *testing.T) {
+	t.Parallel()
+	ev := applyFrontendIngressInput(frontendIngressHolderForInput(t, new(int64(42))), outputOnlyProviderUsage())
+	if err := aipapi.ValidateEventEnvelope(&ev); err != nil {
+		t.Fatalf("ingress-injected event must pass envelope validation: %v (event=%+v scopes=%+v)", err, ev.UsagePresence, ev.UsageScopes)
+	}
+}
+
+// An explicit-presence event without a reported output counter must not gain
+// a derived total: the injected input is known, but total = input + output
+// would assert the absent output as zero. The total stays absent (and zero
+// for the envelope), so no total_token quantity reaches the egress fact.
+func TestApplyFrontendIngressInput_ExplicitOutputAbsentDoesNotInventTotal(t *testing.T) {
+	t.Parallel()
+	ev := aipapi.Event{
+		Kind:            aipapi.EventUsageDelta,
+		CacheReadTokens: 5,
+		UsagePresence:   aipapi.UsagePresence{CacheReadTokens: true},
+		UsageScopes: []aipapi.ScopedUsageDelta{{
+			CacheReadTokens: 5,
+			UsagePresence:   aipapi.UsagePresence{CacheReadTokens: true},
+			Accounting:      aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+		}},
+	}
+	holder := frontendIngressHolderForInput(t, new(int64(42)))
+	injected := applyFrontendIngressInput(holder, ev)
+	if err := aipapi.ValidateEventEnvelope(&injected); err != nil {
+		t.Fatalf("output-absent reconstruction must pass envelope validation: %v (event=%+v scopes=%+v)", err, injected.UsagePresence, injected.UsageScopes)
+	}
+	if injected.UsagePresence.TotalTokens || injected.TotalTokens != 0 {
+		t.Fatalf("event total must stay absent when output is absent: presence=%+v total=%d", injected.UsagePresence, injected.TotalTokens)
+	}
+	if len(injected.UsageScopes) != 1 {
+		t.Fatalf("scopes=%+v", injected.UsageScopes)
+	}
+	if injected.UsageScopes[0].UsagePresence.TotalTokens || injected.UsageScopes[0].TotalTokens != 0 {
+		t.Fatalf("scope total must stay absent when output is absent: %+v", injected.UsageScopes[0])
+	}
+	assertEgressQuantities(t, emitFrontendEgressFact(t, holder, injected), map[string]int64{
+		metering.ComponentInputToken:          42,
+		metering.ComponentCacheReadInputToken: 5,
+	})
+}
+
+// Mixed marked and unmarked client-visible scopes must reconstruct into an
+// envelope-valid event: promoting the unmarked owner scope to explicit mode
+// by declaring its injected input must not strand its other reported
+// counters (output here) without presence. The ingress count is still
+// reported exactly once across the scopes.
+func TestApplyFrontendIngressInput_MixedScopesPassEnvelopeValidation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		scopes []aipapi.ScopedUsageDelta
+	}{
+		{
+			name: "unmarked owner first",
+			scopes: []aipapi.ScopedUsageDelta{
+				{
+					InputTokens:  5,
+					OutputTokens: 3,
+					Accounting:   aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+				},
+				{
+					OutputTokens:  4,
+					UsagePresence: aipapi.UsagePresence{OutputTokens: true},
+					Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+				},
+			},
+		},
+		{
+			name: "marked owner first",
+			scopes: []aipapi.ScopedUsageDelta{
+				{
+					OutputTokens:  3,
+					UsagePresence: aipapi.UsagePresence{OutputTokens: true},
+					Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+				},
+				{
+					InputTokens:  5,
+					OutputTokens: 4,
+					Accounting:   aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+				},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ev := applyFrontendIngressInput(frontendIngressHolderForInput(t, new(int64(42))), aipapi.Event{
+				Kind:        aipapi.EventUsageDelta,
+				UsageScopes: tc.scopes,
+			})
+			if err := aipapi.ValidateEventEnvelope(&ev); err != nil {
+				t.Fatalf("mixed-scope reconstruction must pass envelope validation: %v (scopes=%+v)", err, ev.UsageScopes)
+			}
+			var in, out, total int
+			for _, scope := range ev.UsageScopes {
+				in += scope.InputTokens
+				out += scope.OutputTokens
+				total += scope.TotalTokens
+			}
+			if in != 42 || out != 7 || total != 49 {
+				t.Fatalf("scope sums in=%d out=%d total=%d, want 42/7/49 (scopes=%+v)", in, out, total, ev.UsageScopes)
+			}
+		})
+	}
 }
 
 // An absent ingress input stays absent: no value, no presence bit, and no
@@ -199,10 +317,13 @@ func TestApplyFrontendIngressInput_ClientVisibleScopesDeclareInputPresence(t *te
 	if ev.TotalTokens != 49 {
 		t.Fatalf("event total=%d want 49", ev.TotalTokens)
 	}
-	// The provider's own declaration about the total stays authoritative: the
-	// injection recomputes the value but never invents total presence.
-	if ev.UsagePresence.TotalTokens || scope.UsagePresence.TotalTokens {
-		t.Fatalf("total presence must stay the provider declaration; got event=%+v scope=%+v", ev.UsagePresence, scope.UsagePresence)
+	// In explicit-presence mode the host-derived total (injected input +
+	// reported output) is declared present, matching the adapter convention
+	// for summarized totals: the envelope contract rejects a non-zero total
+	// without total presence. Unmarked legacy events stay unmarked (tested
+	// separately below).
+	if !ev.UsagePresence.TotalTokens || !scope.UsagePresence.TotalTokens {
+		t.Fatalf("derived total presence must be declared in explicit mode; got event=%+v scope=%+v", ev.UsagePresence, scope.UsagePresence)
 	}
 }
 
@@ -256,6 +377,7 @@ func TestApplyFrontendIngressInput_ProviderBillableScopeUntouched(t *testing.T) 
 	assertEgressFor(t, new(int64(42)), ev, map[string]int64{
 		metering.ComponentInputToken:  42,
 		metering.ComponentOutputToken: 7,
+		metering.ComponentTotalToken:  49,
 	})
 }
 
@@ -271,6 +393,7 @@ func TestApplyFrontendIngressInput_ScopeLessEventKeepsInputInEgressFact(t *testi
 	assertEgressFor(t, new(int64(42)), scopeLess, map[string]int64{
 		metering.ComponentInputToken:  42,
 		metering.ComponentOutputToken: 7,
+		metering.ComponentTotalToken:  49,
 	})
 }
 
@@ -303,6 +426,7 @@ func TestApplyFrontendIngressInput_MultipleClientScopesNoDuplication(t *testing.
 	assertEgressFor(t, new(int64(42)), ev, map[string]int64{
 		metering.ComponentInputToken:  42,
 		metering.ComponentOutputToken: 7,
+		metering.ComponentTotalToken:  49,
 	})
 }
 
@@ -354,6 +478,7 @@ func TestApplyFrontendIngressInput_MixedMarkedAndUnmarkedClientScopes(t *testing
 			}, map[string]int64{
 				metering.ComponentInputToken:  42,
 				metering.ComponentOutputToken: 7,
+				metering.ComponentTotalToken:  49,
 			})
 		})
 	}
@@ -392,6 +517,7 @@ func TestApplyFrontendIngressInput_ProviderBillableScopeDoesNotOwnIngressInput(t
 	assertEgressQuantities(t, emitFrontendEgressFact(t, holder, injected), map[string]int64{
 		metering.ComponentInputToken:  42,
 		metering.ComponentOutputToken: 9,
+		metering.ComponentTotalToken:  51,
 	})
 }
 
@@ -425,6 +551,7 @@ func TestApplyFrontendIngressInput_RepeatedCustomerProjectionKeepsIngressOnce(t 
 	assertEgressQuantities(t, emitFrontendEgressFact(t, holder, second), map[string]int64{
 		metering.ComponentInputToken:  42,
 		metering.ComponentOutputToken: 7,
+		metering.ComponentTotalToken:  49,
 	})
 }
 
@@ -488,5 +615,6 @@ func TestApplyFrontendIngressInput_MultipleClientScopesKeepExplicitZeroInput(t *
 	assertEgressFor(t, new(int64(0)), ev, map[string]int64{
 		metering.ComponentInputToken:  0,
 		metering.ComponentOutputToken: 7,
+		metering.ComponentTotalToken:  7,
 	})
 }

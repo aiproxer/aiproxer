@@ -17,7 +17,6 @@ func TestUsageAuthorityProductionIsQuantityOnly(t *testing.T) {
 		// enterprise/internal/archtest. The usage-authority core tree moved
 		// with task 6.1 Slice B; its quantity-only guard moved with it too.
 		"internal/core/runtime/accounting_authority.go",
-		"internal/core/runtime/authority_coord_adapter.go",
 		"internal/core/runtime/authority_lifecycle.go",
 		"internal/core/runtime/authority_lifecycle_release.go",
 		"internal/core/runtime/authority_lifecycle_settle.go",

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -40,9 +39,6 @@ func classifyLimitDenial(err error) (Outcome, bool) {
 		return Outcome{Kind: KindPolicyMalformed, Status: http.StatusInternalServerError, Message: clientSafePolicyMessage(err, PolicyMalformedWireMessage), Err: err}, true
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, leglifecycle.ErrALegCanceled) {
-		return Outcome{Kind: KindInternalError, Status: http.StatusInternalServerError, Message: InternalWireMessage, Err: err}, true
-	}
-	if errors.Is(err, usagelimit.ErrReservationConflict) {
 		return Outcome{Kind: KindInternalError, Status: http.StatusInternalServerError, Message: InternalWireMessage, Err: err}, true
 	}
 	details := denial.Details()

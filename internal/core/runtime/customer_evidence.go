@@ -197,7 +197,9 @@ func (a *customerEvidenceAccumulator) unmarkSettled() {
 }
 
 // customerPlaneUsageEvent projects usage evidence safe for customer FE egress /
-// settlement: provider_billable scopes and all provider money are removed.
+// settlement: provider-billable scopes, provider-reported accounting regardless
+// of plane or authority, and all provider money are removed (see
+// plane.CustomerPlaneUsageEvent).
 func customerPlaneUsageEvent(ev aipapi.Event) aipapi.Event {
 	return plane.CustomerPlaneUsageEvent(ev)
 }

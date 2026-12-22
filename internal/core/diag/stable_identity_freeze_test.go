@@ -24,13 +24,13 @@ package diag_test
 //     lineage.
 //   - Billing namespace separation: stable IDs live in call_* / resp_* /
 //     chatcmpl_* / msg_* namespaces, never bc_*; billing ownership stays in
-//     internal/core/billing (reused, not duplicated here).
+//     the Enterprise charging domain (reused, not duplicated here).
 //
 // Reused, not duplicated here:
 //   - Metering checkpoint/fact/source IDs (checkpoint.FrontendIngressIdentity,
 //     BackendIngressIdentity, Fact SourceEventKey/IdempotencyKey) — frozen in
 //     internal/core/metering/checkpoint/identity_freeze_test.go.
-//   - Billing bc_ format/uniqueness/operation keys — internal/core/billing/call_id_test.go.
+//   - Billing bc_ format/uniqueness/operation keys — internal/core/runtime/billing_call_id_test.go.
 //   - Per-lane response writers/session carriers/keepalive — Task 1.6 freeze
 //     tests (openairesponses, openailegacy, openresponses, frontendpipe).
 //   - Header-selector-wins + RouteFromBodyModel guard — frontendpipe pipe_ordering_test.go.
@@ -526,6 +526,6 @@ func TestStableIdentityFreeze_BillingNamespaceSeparation(t *testing.T) {
 		}
 	}
 	// bc_ shape/ownership (random, validated, per-invocation unique,
-	// operation keys) is frozen by internal/core/billing/call_id_test.go and
+	// operation keys) is frozen by internal/core/runtime/billing_call_id_test.go and
 	// is intentionally not re-implemented here.
 }

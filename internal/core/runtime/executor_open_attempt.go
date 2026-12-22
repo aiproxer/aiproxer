@@ -28,7 +28,6 @@ import (
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
 	coretraffic "github.com/aiproxer/aiproxer/internal/core/traffic"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
@@ -160,17 +159,25 @@ type attemptTx struct {
 	financial *financialAttempt
 	// transport owns the canonical billed provider transport context. Nil keeps
 	// unbilled, wire and parallel behavior unchanged.
-	transport *attemptTransport
+	transport           *attemptTransport
+	continuationSurface routing.ContinuationSurface
 
 	// attempt-local resources
-	boundary              *coremetering.BoundaryAccumulator
-	accounting            attemptAccountingTracker
-	controlTool           *controlToolActivation
-	toolFinal             *toolCallAssembler
-	promptCacheSource     promptcache.ObservationSource
-	promptCacheController promptcache.Controller
-	finalStreamObs        *extensions.FinalStreamObservationSession
-	recordAttemptLoggedFn func(context.Context, recordAttemptParams, diag.AttrOpts)
+	boundary    *coremetering.BoundaryAccumulator
+	accounting  attemptAccountingTracker
+	controlTool *controlToolActivation
+	toolFinal   *toolCallAssembler
+	// effectiveToolCatalog is the final wire tool catalog this attempt was
+	// offered. Final-stream observers use the same catalog as the binding
+	// finalizer, including candidate adaptation, request hooks, and control
+	// projection. effectiveToolCatalogKnown distinguishes an offered empty
+	// catalog from an attempt that never captured one.
+	effectiveToolCatalog      []aipapi.ToolDef
+	effectiveToolCatalogKnown bool
+	promptCacheSource         promptcache.ObservationSource
+	promptCacheController     promptcache.Controller
+	finalStreamObs            *extensions.FinalStreamObservationSession
+	recordAttemptLoggedFn     func(context.Context, recordAttemptParams, diag.AttrOpts)
 }
 
 func rollbackCommandToIntent(cmd sdkterminal.Command) attemptTerminalIntent {
@@ -233,6 +240,20 @@ func (e *Executor) newAttemptSession(in attemptSessionInput) *attemptSession {
 	return sess
 }
 
+// deriveContinuationSurface computes the attempt's continuation surface
+// from the final wire call when the request tracks continuation evidence,
+// then carries any context continuation constraint into it so a pinned
+// lineage survives attempts that produce no new native evidence.
+func (tx *attemptTx) deriveContinuationSurface(ctx context.Context, wireCall aipapi.Call, c routing.AttemptCandidate, replay aipapi.ReasoningReplaySupport, dialect aipapi.DialectSupport) {
+	if !tx.reqFacts.trackContinuation && !continuationObserverPresent(ctx) {
+		return
+	}
+	tx.continuationSurface = continuationSurfaceForAttempt(wireCall, c, replay, dialect)
+	if constraint, ok := routing.ContinuationConstraintFromContext(ctx); ok {
+		tx.continuationSurface = continuationSurfaceWithConstraint(tx.continuationSurface, constraint, c)
+	}
+}
+
 func (tx *attemptTx) createSession() *attemptSession {
 	if tx == nil {
 		return nil
@@ -264,8 +285,11 @@ func (tx *attemptTx) createSession() *attemptSession {
 		finalStreamObs:        tx.finalStreamObs,
 		recordAttemptLoggedFn: tx.recordAttemptLoggedFn,
 	}, tx.reqFacts.billingStoreID))
+	tx.session.effectiveToolCatalog = tx.effectiveToolCatalog
+	tx.session.effectiveToolCatalogKnown = tx.effectiveToolCatalogKnown
 	tx.session.bindLaunchPermit(tx.launchPermit)
 	tx.session.switchIdentity = tx.switchIdentity
+	tx.session.setContinuationSurface(tx.continuationSurface)
 	// The prepared-send owner is attempt-local state, assigned after
 	// construction like the switch identity so the frozen session-input carrier
 	// stays unchanged for legacy attempts.
@@ -355,7 +379,7 @@ func (tx *attemptTx) rollback(ctx context.Context, cmd sdkterminal.Command, evid
 	return session.TerminalizeAttempt(ctx, intent, evidence)
 }
 
-func (tx *attemptTx) rollbackSimple(ctx context.Context, cmd sdkterminal.Command, rel usagelimit.ReleaseKind, outcome usageevidence.LegOutcome, err error, reason string) {
+func (tx *attemptTx) rollbackSimple(ctx context.Context, cmd sdkterminal.Command, disposition attemptAuthorityDisposition, outcome usageevidence.LegOutcome, err error, reason string) {
 	if tx == nil || tx.completed {
 		return
 	}
@@ -366,15 +390,15 @@ func (tx *attemptTx) rollbackSimple(ctx context.Context, cmd sdkterminal.Command
 		rErr = ctx.Err()
 	}
 	tx.rollback(ctx, cmd, attemptEvidence{
-		Command:      cmd,
-		ReleaseKind:  rel,
-		LegOutcome:   outcome,
-		Usage:        emptyOperatorUsageShell(),
-		Err:          rErr,
-		TraceID:      tx.reqFacts.traceID,
-		ALegID:       tx.reqFacts.aLegID,
-		StartedAt:    tx.openStartedAt,
-		RecordReason: reason,
+		Command:              cmd,
+		AuthorityDisposition: disposition,
+		LegOutcome:           outcome,
+		Usage:                emptyOperatorUsageShell(),
+		Err:                  rErr,
+		TraceID:              tx.reqFacts.traceID,
+		ALegID:               tx.reqFacts.aLegID,
+		StartedAt:            tx.openStartedAt,
+		RecordReason:         reason,
 	})
 }
 
@@ -693,7 +717,7 @@ func (e *Executor) evaluateCandidate(
 	preflightAttempt := attempt
 	admitOut.generationControls.applyToCall(&preflightAttempt)
 	var preflightDecision accountingpreflight.Decision
-	if e.UsageAuthority != nil || !e.deferThinkingPreflight(preflightAttempt.Options, facts.Facts) {
+	if !e.deferThinkingPreflight(preflightAttempt.Options, facts.Facts) {
 		var err error
 		preflightDecision, _, err = e.runPreflight(ctx, rf, preflightAttempt, plan.cand, facts.Facts, request.PreOpenMeta{AttemptMeta: atMeta})
 		if err != nil {
@@ -891,7 +915,7 @@ func (tx *attemptTx) terminalPreparedSendFailure(ctx context.Context, c routing.
 	openSpan.RecordError(err)
 	openSpan.SetStatus(codes.Error, "financial prepared-send failure")
 	tx.recordOpenFailure(ctx, bindFailed, aipapi.AttemptSurfacedFailure, attemptReasonDetail(err), err)
-	tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindLosing, usageevidence.LegOutcomeFailed, nil, "")
+	tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionLosing, usageevidence.LegOutcomeFailed, nil, "")
 	return fmt.Errorf("executor: backend open %q: %w", c.Primary.Backend, err)
 }
 
@@ -953,7 +977,7 @@ func (e *Executor) openAttemptTx(
 		return postErr
 	}
 	if postHook.excluded {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 		return nil
 	}
 	preflightDecision := evalOutcome.preflightDecision
@@ -967,7 +991,7 @@ func (e *Executor) openAttemptTx(
 	}
 	openCall, reassertProvenance, err := e.reassertConversationView(hookCtx, &tx.reqFacts, openCall)
 	if err != nil {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 		return fmt.Errorf("executor: conversation view reassert: %w", err)
 	}
 	// Two-Point Projection point 2: replay the already-approved projection after
@@ -978,7 +1002,7 @@ func (e *Executor) openAttemptTx(
 	if tx.controlTool.active() {
 		reassertedControl, cerr := controltool.Reassert(openCall, tx.controlTool.projection)
 		if cerr != nil {
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 			return fmt.Errorf("executor: control tool reassertion: %w", cerr)
 		}
 		openCall = reassertedControl
@@ -1047,7 +1071,7 @@ func (e *Executor) openAttemptTx(
 		callExposed = e.Preflight.Enabled()
 		beDecision, ok, err := e.runPreflight(ctx, tx.reqFacts, openCall, c, facts.Facts, e.candidateProjectionMeta(tx, c, be, evalOutcome.replaySupport, openCall))
 		if err != nil {
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, err, "")
 			return err
 		}
 		if ok {
@@ -1077,10 +1101,10 @@ func (e *Executor) openAttemptTx(
 	}
 	authState, err := e.admitAttemptAuthority(ctx, tx.reqFacts.traceID, tx.reqFacts.aLegID, tx.bleg, openCall, c, admitDecision, false)
 	if err != nil {
-		if authState.admissionResult.Reserved {
+		if authState.reserved {
 			cleanup := e.newAttemptAuthorityLifecycle(authState, c)
 			_ = terminalizeAttemptEphemeral(ctx, sdkterminal.CommandPreBackendDenial, false, func(cctx context.Context) error {
-				cleanup.Release(cctx, usagelimit.ReleaseKindAdmissionFailure)
+				cleanup.Release(cctx)
 				return nil
 			})
 		}
@@ -1094,7 +1118,7 @@ func (e *Executor) openAttemptTx(
 	if len(previewedClamps) > 0 || admitDecision.RequireMaxOutputEnforcement {
 		callExposed = true
 		if !backendCanEnforceAuthorityClamp(be, &openCall) {
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 			return nil
 		}
 	}
@@ -1118,7 +1142,7 @@ func (e *Executor) openAttemptTx(
 	projTarget := aipapi.LegacyProjectionTargetFromCaps(facts.EffectiveCaps, replay)
 	projTarget.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
 	if err := e.validateCandidateCall(hookCtx, openCall, e.candidateProjectionMeta(tx, c, be, replay, openCall), true); err != nil {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, err, "")
 		return err
 	}
 	// Candidate feasibility gate (retained with owners 2601-09-01/2601-10):
@@ -1131,7 +1155,7 @@ func (e *Executor) openAttemptTx(
 	// while every other field stays deep-cloned for projection safety.
 	adaptedCall, adaptErr := aipapi.AdaptCallForCandidate(cloneCallSharingToolParameters(openCall), projTarget)
 	if adaptErr != nil {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 		return adaptErr
 	}
 	// Verify the ordered call directly against full projection (never_backend
@@ -1150,7 +1174,7 @@ func (e *Executor) openAttemptTx(
 			if obs := e.conversationViewObserver(); obs != nil {
 				safeObserver{obs: obs}.OnProjectionFailure(conversationprojection.StageFinal)
 			}
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 			return fmt.Errorf("executor: conversation view projection integrity: %w", verr)
 		}
 		orderedInjectedPositions = positions
@@ -1218,12 +1242,12 @@ func (e *Executor) openAttemptTx(
 		var err error
 		workspaceInferred, err = applyContextWorkspace(&wireCall, &tx.reqFacts.ingressCall)
 		if err != nil {
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "workspace context unreadable")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, err, "workspace context unreadable")
 			return err
 		}
 	}
 	if err := e.validateCandidateCall(hookCtx, wireCall, e.candidateProjectionMeta(tx, c, be, replay, wireCall), false); err != nil {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, err, "")
 		return err
 	}
 	baseOpenCtx := ctx
@@ -1255,7 +1279,7 @@ func (e *Executor) openAttemptTx(
 		if perr != nil {
 			if errors.Is(perr, leglifecycle.ErrALegCanceled) {
 				tx.recordFailure(ctx, aipapi.AttemptCancelled, "a-leg canceled before launch", perr)
-				tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, perr, "a-leg canceled before launch")
+				tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, perr, "a-leg canceled before launch")
 				return nil
 			}
 			return perr
@@ -1301,7 +1325,7 @@ func (e *Executor) openAttemptTx(
 	// too. A guard-owning feature that needs whole-operation refusal keeps
 	// its governed calls on single-target routes.
 	if gerr := e.checkAttemptGuard(ctx, tx, c, openCall, be); gerr != nil {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, gerr, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, gerr, "")
 		return gerr
 	}
 
@@ -1339,6 +1363,7 @@ func (e *Executor) openAttemptTx(
 		openCtx = tx.transport.Context()
 	}
 	fieldLossReport := deriveCandidateFieldLossReport(wireCall, evalOutcome.fieldLoss, postHook.fieldLoss)
+	tx.deriveContinuationSurface(ctx, wireCall, c, replay, dialect)
 	openStart := e.now()
 	if aerr := e.assertSecureSessionActiveBeforeOpen(openCtx); aerr != nil {
 		tx.abortLaunchPermit()
@@ -1385,7 +1410,7 @@ func (e *Executor) openAttemptTx(
 	// handed-off stream without making the TTFT child an ancestor of either.
 	if control := e.attemptControl(); control != nil {
 		if verr := requirePreparedSendAccounting(be, c.Primary.Backend); verr != nil {
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, verr, "prepared-send accounting unsupported")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, verr, "prepared-send accounting unsupported")
 			return verr
 		}
 		transportCtx := openCtx
@@ -1407,7 +1432,7 @@ func (e *Executor) openAttemptTx(
 					openInvoked: false,
 				}, openSpan)
 			}
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, ferr, "prepared-send ownership unavailable")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, ferr, "prepared-send ownership unavailable")
 			return ferr
 		}
 		tx.financial = fa
@@ -1418,7 +1443,7 @@ func (e *Executor) openAttemptTx(
 	if e.AdminExclusions != nil && e.AdminExclusions().Excludes(c.Primary.Backend, c.Primary.Model) {
 		tx.adminSkipped = true
 		diag.LogDecision(ctx, e.Log, "admin_backend_disabled", diag.AttrOpts{CallID: tx.reqFacts.traceID}, slog.String("backend", c.Primary.Backend))
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 		return nil
 	}
 	if err := tx.launchPermit.Err(); errors.Is(err, leglifecycle.ErrBLegWithdrawn) {
@@ -1594,6 +1619,12 @@ func (e *Executor) openAttemptTx(
 	// Initialize attempt-local resources on the acquisition owner
 	tx.accounting = newAttemptAccountingTracker(e.now())
 	tx.toolFinal = newSelectedToolCallAssembler(hookCtx, evalOutcome.toolFinalizers, evalOutcome.toolMaxArgs, wireCall.Tools, evalOutcome.toolBinding)
+	tx.effectiveToolCatalogKnown = true
+	if tx.toolFinal != nil {
+		tx.effectiveToolCatalog = tx.toolFinal.catalog
+	} else {
+		tx.effectiveToolCatalog = slices.Clone(wireCall.Tools)
+	}
 	tx.promptCacheSource = promptCacheObservationSource(stream)
 	tx.promptCacheController = promptCacheControllerFor(e.Backends[c.Primary.Backend])
 	tx.finalStreamObs = &extensions.FinalStreamObservationSession{Log: e.Log, Metrics: e.ExtensionMetrics}
@@ -1682,7 +1713,7 @@ func (e *Executor) openNext(ctx context.Context, req openNextRequest) (openedAtt
 	p := req.progress
 	failures := p.getFailures()
 	p.interleaved = req.interleaved
-	stickyBackendID, stickyBinding, err := e.lookupAffinityBinding(ctx, req.reqFacts.traceID, req.routeFacts.sel, req.routeFacts.affinityKey, req.routeFacts.affinitySet)
+	stickyBackendID, stickyCandidateKey, stickyBinding, err := e.lookupAffinityBinding(ctx, req.reqFacts.traceID, req.routeFacts.sel, req.routeFacts.affinityKey, req.routeFacts.affinitySet)
 	if err != nil {
 		return openedAttempt{interleaved: req.interleaved}, err
 	}
@@ -1694,22 +1725,39 @@ func (e *Executor) openNext(ctx context.Context, req openNextRequest) (openedAtt
 		Session:                p.session,
 		PreferredCandidateKeys: slices.Clone(req.reqFacts.routePrefs),
 		StickyBackendID:        stickyBackendID,
+		StickyCandidateKey:     stickyCandidateKey,
 		Rand:                   req.routeFacts.rng,
 		IsRetryPath:            modeRetry,
 		ThinkerCycle:           p.interleaved.Cycle,
 		SuppressThinker:        req.reqFacts.suppressThinker,
+		DisableThinkerCycle:    !e.interleavedEnabled(),
 	}
 	if e.AdminExclusions != nil {
 		opts.AdminExclusions = e.AdminExclusions()
 	}
+	if constraint, ok := routing.ContinuationConstraintFromContext(ctx); ok {
+		if len(opts.AdminExclusions.Backends)+len(opts.AdminExclusions.BackendModels) > 0 &&
+			selectorMatchesSkippedCandidate(req.routeFacts.sel, func(p routing.Primary) bool {
+				return opts.AdminExclusions.Excludes(p.Backend, p.Model)
+			}, constraint) {
+			failures.ContinuationMatched = true
+		}
+		if len(opts.Unhealthy) > 0 &&
+			selectorMatchesSkippedCandidate(req.routeFacts.sel, func(p routing.Primary) bool {
+				_, unhealthy := opts.Unhealthy[p.String()]
+				return unhealthy
+			}, constraint) {
+			failures.ContinuationMatched = true
+		}
+	}
+	if opts.DisableThinkerCycle && selectorUsesThinker(req.routeFacts.sel) {
+		e.warnThinkerCycleDisabled(ctx, req.reqFacts.traceID)
+	}
 	groups, err := routing.ExpandFailoverGroups(req.routeFacts.sel, opts)
-	if stickyBinding && stickyBackendID != "" &&
-		(err != nil || len(groups) == 0 || len(groups[0].Candidates) == 0 || groups[0].Candidates[0].Primary.Backend != stickyBackendID) {
+	if stickyBinding && stickyBackendID != "" && (err != nil || len(groups) == 0 || len(groups[0].Candidates) == 0 || !groups[0].StickyHit) {
 		e.clearAffinityBinding(ctx, req.reqFacts.traceID, req.routeFacts.affinityKey, req.routeFacts.affinitySet, "ineligible")
 		stickyBackendID = ""
 		stickyBinding = false
-		opts.StickyBackendID = ""
-		groups, err = routing.ExpandFailoverGroups(req.routeFacts.sel, opts)
 	}
 	if err != nil {
 		if errors.Is(err, routing.ErrNoEligibleCandidate) {
@@ -1793,8 +1841,9 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 	if err != nil {
 		return openedAttempt{interleaved: req.interleaved}, err
 	}
+	failures := req.progress.getFailures()
+	failures.noteContinuationMatch(ctx, plan.cand)
 	if !evalOutcome.accepted {
-		failures := req.progress.getFailures()
 		e.applyRejection(failures, plan.cand, evalOutcome.rejection)
 		switch evalOutcome.rejection.kind {
 		case rejectAdmission:
@@ -1829,9 +1878,9 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 			return
 		}
 		if tx.openInvoked || tx.stream != nil {
-			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, "", usageevidence.LegOutcomeFailed, nil, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionUnset, usageevidence.LegOutcomeFailed, nil, "")
 		} else {
-			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 		}
 	}()
 	err = e.openAttemptTx(ctx, tx, evalOutcome, plan)
@@ -1860,7 +1909,7 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 	}()
 
 	if req.mode == openModeRetry {
-		ready.setDefaultEvidence(usagelimit.ReleaseKindSwallowed, sdkterminal.CommandSwallowedAttempt, usageevidence.LegOutcomeSwallowed)
+		ready.setDefaultEvidence(authorityDispositionSwallowed, sdkterminal.CommandSwallowedAttempt, usageevidence.LegOutcomeSwallowed)
 	}
 
 	if err := tx.commitLaunchOrRegister(ctx, ready, req.reqFacts.aScope, true); err != nil {
@@ -1896,20 +1945,21 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 	}, nil
 }
 
-func (e *Executor) lookupAffinityBinding(ctx context.Context, traceID string, sel *routing.Selector, key affinity.Key, keyOK bool) (string, bool, error) {
+func (e *Executor) lookupAffinityBinding(ctx context.Context, traceID string, sel *routing.Selector, key affinity.Key, keyOK bool) (backend, candidateKey string, bound bool, err error) {
 	if e == nil || e.AffinityStore == nil || sel == nil || sel.Affinity == routing.AffinityNone || !keyOK {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	b, ok, err := e.AffinityStore.Get(ctx, key)
 	if err != nil {
-		return "", false, fmt.Errorf("executor: affinity lookup: %w", err)
+		return "", "", false, fmt.Errorf("executor: affinity lookup: %w", err)
 	}
-	backend := strings.TrimSpace(b.BackendID)
+	backend = strings.TrimSpace(b.BackendID)
 	if !ok || backend == "" {
-		return "", false, nil
+		return "", "", false, nil
 	}
+	candidateKey = strings.TrimSpace(b.CandidateKey)
 	e.noteRouteDecision(ctx, traceID, "affinity_hit", backend)
-	return backend, true, nil
+	return backend, candidateKey, true, nil
 }
 
 func (e *Executor) clearAffinityBinding(ctx context.Context, traceID string, key affinity.Key, keyOK bool, reason string) {

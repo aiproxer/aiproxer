@@ -32,6 +32,28 @@ func TestTelemetry_RawBytes_Saturation_WrapRegression(t *testing.T) {
 	}
 }
 
+func TestTelemetry_RecordCount_CountsPlacementsAndSaturates(t *testing.T) {
+	t.Parallel()
+
+	tel := NewTelemetry()
+	tel.RecordCount(OutcomeTextBridged, 3)
+	tel.RecordCount(OutcomeTextBridged, 0)
+	tel.RecordCount(OutcomeTextBridged, -1)
+	tel.RecordCount(SafeOutcome("bogus_outcome"), 5)
+	if got := tel.Snapshot()[OutcomeTextBridged]; got != 3 {
+		t.Fatalf("RecordCount must add n and ignore non-positive n, got %d want 3", got)
+	}
+	if _, ok := tel.Snapshot()[SafeOutcome("bogus_outcome")]; ok {
+		t.Fatalf("RecordCount must ignore unknown outcomes")
+	}
+	b := tel.getBucket(OutcomeTextBridged)
+	b.count.Store(math.MaxInt64 - 1)
+	tel.RecordCount(OutcomeTextBridged, 5)
+	if got := tel.Snapshot()[OutcomeTextBridged]; got != math.MaxInt64 {
+		t.Fatalf("RecordCount must saturate, got %d want %d", got, int64(math.MaxInt64))
+	}
+}
+
 func TestTelemetry_Saturation_CountAndBytes(t *testing.T) {
 	t.Parallel()
 

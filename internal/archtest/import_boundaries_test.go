@@ -168,6 +168,13 @@ var transitiveImportBoundaries = []importBoundaryCase{
 		forbidden: tokenAccountingForbiddenDeps,
 	},
 	{
+		// The path-virtualization feature stays tokenizer-free; token-margin
+		// validation lives in the tiktoken corpus test instead.
+		name:      "TestPathVirtualizationFeatureDoesNotDependOnTokenizerLibraries",
+		patterns:  []string{"./internal/plugins/features/pathvirtualization/..."},
+		forbidden: tokenAccountingForbiddenDeps,
+	},
+	{
 		// Orchestration and core contracts stay free of official provider
 		// client modules (openai-go, anthropic-sdk-go, genai, bedrockruntime).
 		name:      "TestInternalCoreDoesNotDependOnVendorSDKs",

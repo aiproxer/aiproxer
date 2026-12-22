@@ -12,7 +12,8 @@ import (
 // transport commitment semantics.
 type observedEventStream struct {
 	aipapi.EventStream
-	observer aipcont.StreamObserver
+	observer     aipcont.StreamObserver
+	applySurface func(aipcont.StreamObserver)
 }
 
 // EventReady forwards the readiness peek without observing: the custody
@@ -28,6 +29,9 @@ func (s *observedEventStream) EventReady(ctx context.Context) bool {
 func (s *observedEventStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	event, err := s.EventStream.Recv(ctx)
 	if err == nil {
+		if s.applySurface != nil {
+			s.applySurface(s.observer)
+		}
 		safeObserveFrontend(ctx, s.observer, event)
 	}
 	return event, err

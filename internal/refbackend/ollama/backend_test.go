@@ -11,6 +11,28 @@ import (
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/ollama"
 )
 
+// Claim: malformed JSON to a POST endpoint is rejected 400, never silently
+// served as a zero-value request. Source: Slice D D1 (strict reference
+// backends). Mutant: dropping the JSON-object check in readBody serves 200.
+func TestHandler_MalformedJSONReturns400(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))
+	t.Cleanup(srv.Close)
+
+	for _, path := range []string{"/v1/chat/completions", "/api/show"} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(`{"model":`))
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := resp.StatusCode
+		_ = resp.Body.Close()
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s status: got %d, want %d", path, code, http.StatusBadRequest)
+		}
+	}
+}
+
 func TestHandler_version(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))

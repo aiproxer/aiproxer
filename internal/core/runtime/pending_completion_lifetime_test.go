@@ -781,6 +781,78 @@ func TestPendingReal_realCustomerUsageIsEmittedOnceAtItsDeliveredPosition(t *tes
 		"the customer projection must count the published result as ordinary assistant content")
 }
 
+// TestPendingReal_previewFailureDoesNotImportProviderUsageIntoCustomerEmission
+// pins the degraded branch of the requirement 11.3 seam: when the private
+// customer preview cannot reconstruct (the counter fails CountCall), the
+// fallback must stay on the customer plane finalize computed — the empty
+// shell — and must not import the authoritative provider counters threaded
+// through preparation as the protocol-facing usage. Provider evidence stays
+// on the authority snapshot exactly once.
+func TestPendingReal_previewFailureDoesNotImportProviderUsageIntoCustomerEmission(t *testing.T) {
+	t.Parallel()
+
+	probe := &pendingLifetimeUsageProbe{}
+	collector := &pendingRealCollector{callErr: errors.New("count unavailable")}
+	fixture := newPendingRealStream(t, pendingRealOptions{
+		collector:     collector,
+		usageObserver: probe,
+		events: []aipapi.Event{
+			{Kind: aipapi.EventResponseStarted},
+			{Kind: aipapi.EventMessageStarted},
+			omitPubProviderUsage(),
+			{Kind: aipapi.EventResponseFinished},
+		},
+	})
+	attempt := fixture.attempt
+
+	released, err := fixture.drain(t)
+	require.GreaterOrEqual(t, pendingRealIndexOf(released, aipapi.EventResponseFinished), 0,
+		"the accepted finish must be released before the stream ends; released=%v", pendingRealLabels(released))
+	require.True(t, errors.Is(err, io.EOF),
+		"a fully delivered private publication ends the stream at EOF; released=%v err=%v", pendingRealLabels(released), err)
+
+	// The provider delta the backend actually reported is preserved exactly
+	// once as authority evidence; nothing about the degraded customer
+	// preview may suppress or duplicate it.
+	authority := fixture.pipe.lastAuthorityUsageSnapshot()
+	assert.Equal(t, 100, authority.InputTokens, "authority must retain provider input")
+	assert.Equal(t, 50, authority.OutputTokens, "authority must retain provider output")
+
+	// No released client-visible scope may carry the provider counters: the
+	// synthesized customer entry degraded to the empty shell.
+	for _, ev := range released {
+		for _, scope := range ev.UsageScopes {
+			if scope.Accounting.Plane == aipapi.UsagePlaneClientVisible &&
+				(scope.InputTokens == 100 || scope.OutputTokens == 50) {
+				t.Fatalf("provider counters imported into released client-visible usage: %+v in %v", scope, pendingRealLabels(released))
+			}
+		}
+	}
+
+	// The usage observer sees the ordinary provider delta on the provider
+	// plane and the customer emission at the usage position separately. The
+	// provider emission is retained exactly once; the customer emission is
+	// the empty shell, exactly once, attributed to the real B-leg, with no
+	// imported counters.
+	var providerEmissions, customerEmissions int
+	for _, ev := range probe.seen() {
+		if ev.Plane == aipapi.UsagePlaneProviderBillable {
+			providerEmissions++
+			assert.Equal(t, 100, ev.InputTokens, "provider emission must retain input")
+			assert.Equal(t, 50, ev.OutputTokens, "provider emission must retain output")
+			continue
+		}
+		customerEmissions++
+		assert.Equal(t, attempt.bleg.BLegID, ev.BLegID,
+			"the customer usage must stay attributed to the real B-leg")
+		assert.Zero(t, ev.InputTokens, "customer emission must not import provider input")
+		assert.Zero(t, ev.OutputTokens, "customer emission must not import provider output")
+		assert.Zero(t, ev.TotalTokens, "customer emission must not import provider total")
+	}
+	assert.Equal(t, 1, providerEmissions, "provider usage must be emitted exactly once on its own plane")
+	assert.Equal(t, 1, customerEmissions, "customer usage must be emitted exactly once at its position")
+}
+
 // pendingLifetimeUsageProbe is the real customer-plane usage observer. It records
 // every event the runtime emits so a case can prove the emission count and the
 // exact quantity and attribution it carried.
@@ -1489,8 +1561,7 @@ func TestPendingReal_exactLostClaimWithdrawsTheExpectedPublication(t *testing.T)
 	// candidate before the claim is ever attempted.
 	require.NoError(t, fixture.stream.Close())
 
-	claimErr := fixture.term.stagePendingAcceptedNormal(ctx, hooks, fixture.attempt, fixture.pipe,
-		aipapi.Event{}, false)
+	claimErr := fixture.term.stagePendingAcceptedNormal(ctx, hooks, fixture.attempt, fixture.pipe, false)
 	require.ErrorIs(t, claimErr, errPendingPublicationWithdrawn,
 		"a candidate whose claim was withdrawn must report the withdrawal, never a successful publication")
 	assert.False(t, fixture.pipe.pendingPublicationAccepted(),
@@ -1530,16 +1601,15 @@ func TestPendingReal_closeAfterClaimBeforeReserveWithdrawsThePublication(t *test
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var wrappedOnce sync.Once
-	hooks.acceptedNormal = func(ownerCtx context.Context, usage aipapi.Event, usageOK bool) error {
+	hooks.acceptedNormal = func(ownerCtx context.Context, usageOK bool) error {
 		wrappedOnce.Do(func() { close(entered) })
 		<-release
-		return original(ownerCtx, usage, usageOK)
+		return original(ownerCtx, usageOK)
 	}
 
 	staged := make(chan error, 1)
 	go func() {
-		staged <- fixture.term.stagePendingAcceptedNormal(ctx, hooks, fixture.attempt, fixture.pipe,
-			aipapi.Event{}, false)
+		staged <- fixture.term.stagePendingAcceptedNormal(ctx, hooks, fixture.attempt, fixture.pipe, false)
 	}()
 	<-entered
 	require.True(t, fixture.pipe.pendingPublicationAccepted(),

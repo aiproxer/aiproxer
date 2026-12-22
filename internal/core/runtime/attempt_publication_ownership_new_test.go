@@ -12,10 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -264,14 +261,7 @@ func TestReplacementPriorIsTerminalBeforeOpenerAndTerminalEffectsRunOnce(t *test
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-repl",
-			ReservedAmount: authorityInputAmount(10),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-repl", 10),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -287,12 +277,7 @@ func TestReplacementPriorIsTerminalBeforeOpenerAndTerminalEffectsRunOnce(t *test
 		t.Fatalf("parse selector: %v", err)
 	}
 
-	initialAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
-	initialAuthority.admissionResult.ReservationID = "reservation-initial"
-	initialAuthority.admissionResult.ReservedAmount = authorityInputAmount(5)
+	initialAuthority := testAuthorityStateWithReservation("reservation-initial", 5)
 
 	initialCand := routing.AttemptCandidate{Key: "initial", Primary: routing.Primary{Backend: "initial", Model: "initial"}}
 

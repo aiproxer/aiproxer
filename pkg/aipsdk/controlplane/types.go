@@ -13,20 +13,19 @@ import (
 type Category string
 
 const (
-	CategoryAuth                Category = "auth"
-	CategorySession             Category = "session"
-	CategoryAttempt             Category = "attempt"
-	CategoryUsage               Category = "usage"
-	CategoryAccountingAuthority Category = "accounting_authority"
-	CategoryPolicy              Category = "policy"
-	CategoryAudit               Category = "audit"
-	CategoryLifecycle           Category = "lifecycle"
+	CategoryAuth      Category = "auth"
+	CategorySession   Category = "session"
+	CategoryAttempt   Category = "attempt"
+	CategoryUsage     Category = "usage"
+	CategoryPolicy    Category = "policy"
+	CategoryAudit     Category = "audit"
+	CategoryLifecycle Category = "lifecycle"
 )
 
 // IsKnown reports whether c is one of the documented category values.
 func (c Category) IsKnown() bool {
 	switch c {
-	case CategoryAuth, CategorySession, CategoryAttempt, CategoryUsage, CategoryAccountingAuthority, CategoryPolicy, CategoryAudit, CategoryLifecycle:
+	case CategoryAuth, CategorySession, CategoryAttempt, CategoryUsage, CategoryPolicy, CategoryAudit, CategoryLifecycle:
 		return true
 	}
 	return false
@@ -181,16 +180,6 @@ type Event struct {
 //
 // Event-timestamp contract (see validateTimestamps): OccurredAt and
 // RecordedAt are mandatory lifecycle anchors and zero values are rejected.
-//
-// WindowStart/End/ResetAt on AccountingAuthorityDetail (and on the
-// AccountingLimitStatusRow / AccountingDecisionRow query types) are
-// intentionally NOT validated. A projector that emits an
-// AccountingAuthorityDetail may not have access to the rule's window
-// metadata (the rule snapshot is the authoritative source for window
-// bounds). The zero time.Time value is the documented "no window" signal —
-// see AccountingAuthorityDetail's godoc for the SDK consumer contract.
-// Callers that need the actual window MUST query AccountingLimitStatus
-// instead.
 func (e Event) Validate() error {
 	if !e.Category.IsKnown() {
 		return errf("controlplane event: unknown category %q", e.Category)
@@ -219,20 +208,10 @@ func (e Event) Validate() error {
 	return nil
 }
 
-// validateTimestamps enforces the event-timestamp contract and makes the
-// asymmetry between required event timestamps and optional rule-window
-// metadata explicit at the contract boundary. OccurredAt and RecordedAt are
-// mandatory lifecycle anchors; both must be non-zero, and RecordedAt must
-// not precede OccurredAt. Each is checked independently so the failure
-// message identifies which timestamp is wrong.
-//
-// WindowStart/End/ResetAt on AccountingAuthorityDetail (and on the
-// AccountingLimitStatusRow / AccountingDecisionRow query types) are
-// intentionally NOT checked here. The zero time.Time is the documented
-// "no window" signal — see the AccountingAuthorityDetail godoc for the
-// SDK consumer contract. Projectors that don't have access to the rule's
-// window metadata MUST be able to emit a valid event with those fields
-// left as the zero value.
+// validateTimestamps enforces the event-timestamp contract. OccurredAt and
+// RecordedAt are mandatory lifecycle anchors; both must be non-zero, and
+// RecordedAt must not precede OccurredAt. Each is checked independently so
+// the failure message identifies which timestamp is wrong.
 func validateTimestamps(e Event) error {
 	if e.OccurredAt.IsZero() {
 		return errf("controlplane event: occurred_at is required")
@@ -268,8 +247,6 @@ func ensureDetailMatchesCategory(e Event) error {
 		want = "attempt"
 	case CategoryUsage:
 		want = "usage"
-	case CategoryAccountingAuthority:
-		want = "accounting_authority"
 	case CategoryPolicy:
 		want = "policy"
 	case CategoryAudit:

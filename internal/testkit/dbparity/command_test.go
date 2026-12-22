@@ -576,8 +576,8 @@ func TestRedactDSN(t *testing.T) {
 		},
 		{
 			name:     "non-sensitive error message",
-			input:    "dbparity: test failed for component \"billing\" package \"internal/infra/billingstore\"",
-			expected: "dbparity: test failed for component \"billing\" package \"internal/infra/billingstore\"",
+			input:    "dbparity: test failed for component \"charging-ledger\" package \"enterprise/internal/charging/ledger\"",
+			expected: "dbparity: test failed for component \"charging-ledger\" package \"enterprise/internal/charging/ledger\"",
 		},
 	}
 
@@ -625,10 +625,10 @@ func TestFormatList(t *testing.T) {
 
 func TestCommandPlan_Cmd(t *testing.T) {
 	plan := dbparity.CommandPlan{
-		ComponentID: "billing",
-		Package:     "internal/infra/billingstore",
+		ComponentID: "charging-ledger",
+		Package:     "enterprise/internal/charging/ledger",
 		Backend:     "postgres-direct",
-		Args:        []string{"go", "test", "-tags=integration", "./internal/infra/billingstore"},
+		Args:        []string{"go", "test", "-tags=integration", "./enterprise/internal/charging/ledger"},
 		Env:         []string{"AIP_REQUIRE_POSTGRES=1"},
 	}
 
@@ -648,10 +648,10 @@ func TestCommandPlan_Cmd(t *testing.T) {
 
 func TestCommandPlan_Cmd_NormalizesEnvironmentWithoutDuplicates(t *testing.T) {
 	plan := dbparity.CommandPlan{
-		ComponentID: "billing",
-		Package:     "internal/infra/billingstore",
+		ComponentID: "charging-ledger",
+		Package:     "enterprise/internal/charging/ledger",
 		Backend:     "postgres-direct",
-		Args:        []string{"go", "test", "-tags=integration", "./internal/infra/billingstore"},
+		Args:        []string{"go", "test", "-tags=integration", "./enterprise/internal/charging/ledger"},
 		Env: []string{
 			"AIP_REQUIRE_POSTGRES=1",
 			"AIP_TEST_POSTGRES_DSN=postgres://admin:secret@localhost:5432/admin_db",
@@ -695,10 +695,10 @@ func TestCommandPlan_Cmd_NormalizesEnvironmentWithoutDuplicates(t *testing.T) {
 func TestCommandPlan_Cmd_WindowsPseudoEnvVars(t *testing.T) {
 	t.Run("preserves distinct pseudo-vars with latest-wins and deterministic overrides", func(t *testing.T) {
 		plan := dbparity.CommandPlan{
-			ComponentID: "billing",
-			Package:     "internal/infra/billingstore",
+			ComponentID: "charging-ledger",
+			Package:     "enterprise/internal/charging/ledger",
 			Backend:     "postgres-direct",
-			Args:        []string{"go", "test", "-tags=integration", "./internal/infra/billingstore"},
+			Args:        []string{"go", "test", "-tags=integration", "./enterprise/internal/charging/ledger"},
 			Env: []string{
 				"OVERRIDE_VAR=overridden_value",
 				"INJECTED_VAR_A=injected_val_a",
@@ -847,8 +847,8 @@ func TestRunStepError_UnwrapAndRedaction(t *testing.T) {
 	}
 
 	stepErr := &dbparity.RunStepError{
-		Component: "billing",
-		Package:   "internal/infra/billingstore",
+		Component: "charging-ledger",
+		Package:   "enterprise/internal/charging/ledger",
 		Backend:   "postgres-direct",
 		Err:       inner,
 	}
@@ -895,8 +895,8 @@ func TestMapExitStatus(t *testing.T) {
 		{
 			name: "wrapped context.Canceled in RunStepError returns 130",
 			err: &dbparity.RunStepError{
-				Component: "billing",
-				Package:   "internal/infra/billingstore",
+				Component: "charging-ledger",
+				Package:   "enterprise/internal/charging/ledger",
 				Backend:   "sqlite",
 				Err:       context.Canceled,
 			},
@@ -910,8 +910,8 @@ func TestMapExitStatus(t *testing.T) {
 		{
 			name: "wrapped ExitCoder in RunStepError returns its code",
 			err: &dbparity.RunStepError{
-				Component: "billing",
-				Package:   "internal/infra/billingstore",
+				Component: "charging-ledger",
+				Package:   "enterprise/internal/charging/ledger",
 				Backend:   "sqlite",
 				Err:       &stubExitError{code: 77},
 			},
@@ -925,8 +925,8 @@ func TestMapExitStatus(t *testing.T) {
 		{
 			name: "wrapped generic error in RunStepError returns 1",
 			err: &dbparity.RunStepError{
-				Component: "billing",
-				Package:   "internal/infra/billingstore",
+				Component: "charging-ledger",
+				Package:   "enterprise/internal/charging/ledger",
 				Backend:   "sqlite",
 				Err:       errors.New("generic execution failure"),
 			},

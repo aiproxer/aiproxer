@@ -93,6 +93,20 @@ func TestProviderAnswerClassDurableFact(t *testing.T) {
 		}
 	})
 
+	t.Run("fact_requires_an_uncharged_leg", func(t *testing.T) {
+		rec := providerAnswerRecord(ProviderAnswerServerError, LegOutcomeFailed, SurfacedNo)
+		charge := true
+		rec.CustomerChargeApplies = &charge
+		if _, err := rec.Seal(); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("Seal with CustomerChargeApplies=true = %v, want ErrInvalidRecord", err)
+		}
+		charge = false
+		rec.CustomerChargeApplies = &charge
+		if _, err := rec.Seal(); err != nil {
+			t.Fatalf("Seal with CustomerChargeApplies=false: %v", err)
+		}
+	})
+
 	t.Run("status_class_mapping", func(t *testing.T) {
 		cases := map[int]ProviderAnswerClass{
 			200: ProviderAnswerNone, 302: ProviderAnswerNone,

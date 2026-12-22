@@ -26,7 +26,8 @@ plugins:
 
 Config surface: `backend_prefix`, `profile`, `base_url`,
 `api_key_env_var_root`, `models`, `capabilities`, `dialects`,
-`request_limits`, `response_limits`. Provider-connector-owned controls
+`request_limits`, `response_limits`, `allow_idless_reasoning_bridge`.
+Provider-connector-owned controls
 (OpenRouter attribution, routing, billing, provider-specific request controls)
 are rejected at load time.
 
@@ -51,7 +52,20 @@ an explicit declaration to claim:
 - `video_input` — inline video references (`input_video`) are representable on
   the pinned profile, but only forward when the operator declares them.
 - `reasoning_replay` — replaying historical reasoning parts is a hard capability
-  declared when a call carries reasoning output.
+  declared when a call carries reasoning output. Declaring it alone does **not**
+  opt in to ID-less plaintext bridging: bridging additionally requires the
+  separate per-instance `allow_idless_reasoning_bridge: true` config bool
+  (default false), so pre-existing `reasoning_replay` declarants never silently
+  gain bridged claims. With both set, historical chat or Anthropic thinking
+  plaintext is replayed as an ID-less OpenResponses reasoning item carrying
+  only a synthesized summary (the OpenResponses input schema requires only
+  `type`+`summary`), and only when every such part in the call is bridgeable
+  (tool-result or instructions reasoning is never bridged and withholds the
+  claim). Anthropic signatures are dropped, never forwarded. Bridged
+  calls are logged as `openresponses_plaintext_reasoning_bridged` with part
+  counts only (bridged, capsule-dropped, cleared IDs — never reasoning
+  content). The shape is spec-legal, but strict servers may still reject
+  ID-less items — enable it only for endpoints probed to accept them.
 - `structured_outputs` — the pinned profile represents JSON output
   (`text.format: {"type":"json_object"}`), but it is not part of the default
   surface; declare it to serve callers that require a JSON response type (for

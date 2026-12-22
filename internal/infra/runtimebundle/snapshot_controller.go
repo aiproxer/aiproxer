@@ -191,21 +191,9 @@ func (c *SnapshotController) baseGeneration(now time.Time) snapshotgen.RuntimeGe
 	if cfg == nil {
 		return gen
 	}
-	usageVer := "static"
-	if v := cfg.Accounting.Authority.SnapshotVersion; v != "" {
-		usageVer = v
-	}
-	if cfg.Accounting.Authority.Enabled {
-		gen.Usage = economics.Snapshot[economics.PolicyRulesView]{
-			ID: "usage_authority", Version: usageVer, EffectiveAt: now, FetchedAt: now,
-			State: economics.SnapshotReady,
-			Value: economics.PolicyRulesView{Kind: economics.PolicyKindUsageAuthority},
-		}
-	} else {
-		gen.Usage = economics.Snapshot[economics.PolicyRulesView]{
-			ID: "usage_authority", Version: usageVer, State: economics.SnapshotDisabled,
-			Value: economics.PolicyRulesView{Kind: economics.PolicyKindUsageAuthority},
-		}
+	gen.Usage = economics.Snapshot[economics.PolicyRulesView]{
+		ID: "usage_authority", Version: "static", State: economics.SnapshotDisabled,
+		Value: economics.PolicyRulesView{Kind: economics.PolicyKindUsageAuthority},
 	}
 	concVer := "static"
 	if v := cfg.Accounting.Concurrency.SnapshotVersion; v != "" {

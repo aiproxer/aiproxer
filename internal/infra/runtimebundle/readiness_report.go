@@ -11,7 +11,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -20,7 +19,6 @@ import (
 type readinessReportBuildInput struct {
 	Cfg                *config.Config
 	ControlPlaneStatus *corecp.Status
-	UsageAuthority     usagelimit.Authority
 	Concurrency        *concurrencyapp.Service
 	Metering           *meteringRuntime
 	SnapshotGeneration *snapshotgen.Publisher
@@ -89,12 +87,6 @@ func buildReadinessReportService(in readinessReportBuildInput) *corecp.Readiness
 			_ = ctx
 			return status.Snapshot(), nil
 		}
-	}
-	// The readiness component appears only when the injected port exposes the
-	// status surface; absent surface means no authority readiness component
-	// (nothing is invented).
-	if reader, ok := in.UsageAuthority.(controlplane.AccountingStatusReader); ok {
-		src.UsageAuthority = reader.Status
 	}
 	if in.Concurrency != nil {
 		svc := in.Concurrency
@@ -205,9 +197,19 @@ func billingSpoolHealth(sink billingport.TerminalUsageSink) func(context.Context
 	}
 	return func(_ context.Context) (controlplane.ReadinessComponentStatus, error) {
 		state, reason := probe.BillingSpoolReadiness()
+		scope := controlplane.EnforcementScopeAdvisorySingleProcess
+		backing := "injected"
+		if state == controlplane.CapabilityDisabled {
+			// A probe that declares no spool must report the canonical
+			// disabled row (compare a nil probe in the report
+			// aggregator), not an advisory component backed by an
+			// injected store that does not exist.
+			scope = controlplane.EnforcementScopeDisabled
+			backing = ""
+		}
 		return controlplane.ReadinessComponentStatus{
 			Component: controlplane.ReadinessComponentBillingSpool, State: state, Reason: reason,
-			EnforcementScope: controlplane.EnforcementScopeAdvisorySingleProcess, StoreBacking: "injected",
+			EnforcementScope: scope, StoreBacking: backing,
 		}, nil
 	}
 }
@@ -244,12 +246,6 @@ func readinessStoreBackings(cfg *config.Config, prod ProductionOptions) corecp.R
 	}
 	if prod.MeteringRecorder != nil {
 		out.Metering = "injected"
-	}
-	if cfg.Accounting.Authority.Enabled {
-		out.Usage = strings.ToLower(strings.TrimSpace(cfg.Accounting.Authority.Store))
-		if out.Usage == "" {
-			out.Usage = "memory"
-		}
 	}
 	if cfg.Accounting.Concurrency.Enabled {
 		out.Concurrency = strings.ToLower(strings.TrimSpace(cfg.Accounting.Concurrency.Store))

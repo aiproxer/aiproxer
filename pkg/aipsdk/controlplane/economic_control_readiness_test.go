@@ -19,7 +19,6 @@ func TestEconomicControlReadyWhenRequiredComponentsReady(t *testing.T) {
 			{Component: controlplane.ReadinessComponentRequestCoordinator, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 			{Component: controlplane.ReadinessComponentAttemptCoordinator, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 			{Component: controlplane.ReadinessComponentConcurrencyAuthority, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
-			{Component: controlplane.ReadinessComponentUsageAuthority, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 			{Component: controlplane.ReadinessComponentMeteringJournal, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 			{Component: controlplane.ReadinessComponentTerminalRecovery, State: controlplane.CapabilityReady},
 		},
@@ -30,22 +29,22 @@ func TestEconomicControlReadyWhenRequiredComponentsReady(t *testing.T) {
 	}
 }
 
-func TestEconomicControlReadyFalseWhenUsageAuthorityDown(t *testing.T) {
+func TestEconomicControlReadyFalseWhenStrictAuthorityDown(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1700000731, 0).UTC()
 	report := controlplane.ReadinessReport{
 		ExecutableGeneration: controlplane.ExecutableGenerationStatus{State: controlplane.CapabilityReady},
 		Components: []controlplane.ReadinessComponentStatus{
-			{Component: controlplane.ReadinessComponentUsageAuthority, State: controlplane.CapabilityUnavailable, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
+			{Component: controlplane.ReadinessComponentConcurrencyAuthority, State: controlplane.CapabilityUnavailable, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 			{Component: controlplane.ReadinessComponentMeteringJournal, State: controlplane.CapabilityReady},
 		},
 		Posture: controlplane.AggregateProtectedTrafficPosture([]controlplane.ReadinessComponentStatus{
-			{Component: controlplane.ReadinessComponentUsageAuthority, State: controlplane.CapabilityUnavailable, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
+			{Component: controlplane.ReadinessComponentConcurrencyAuthority, State: controlplane.CapabilityUnavailable, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 		}, now),
 	}
 	ok, reason := controlplane.EvaluateEconomicControlReady(report)
 	if ok {
-		t.Fatal("usage authority unavailable must block EconomicControlReady")
+		t.Fatal("concurrency authority unavailable must block EconomicControlReady")
 	}
 	if reason == "" {
 		t.Fatal("expected blocking reason")
@@ -56,7 +55,6 @@ func TestEconomicControlReadyAllowsPendingTerminalDegraded(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1700000732, 0).UTC()
 	components := []controlplane.ReadinessComponentStatus{
-		{Component: controlplane.ReadinessComponentUsageAuthority, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 		{Component: controlplane.ReadinessComponentConcurrencyAuthority, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeDistributedStrict},
 		{Component: controlplane.ReadinessComponentRequestCoordinator, State: controlplane.CapabilityReady},
 		{Component: controlplane.ReadinessComponentAttemptCoordinator, State: controlplane.CapabilityReady},

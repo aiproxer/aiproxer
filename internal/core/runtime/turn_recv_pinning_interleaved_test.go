@@ -16,10 +16,9 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/internal/core/streamrecovery"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 )
 
@@ -187,11 +186,8 @@ func TestTurnRecvPinningInterleavedContinuationRetainsAllBoundFacts(t *testing.T
 	}
 }
 
-func authorityAdmissionResultForTurnRecvPinning() usagelimit.AdmissionResult {
-	return usagelimit.AdmissionResult{
-		Allowed: true, Reserved: true, ReservationID: "turn-recv-pinning-reservation",
-		ReservedAmount: authorityInputAmount(9), PolicyRecord: policydecision.Record{ReasonCode: "reserved"},
-	}
+func authorityAdmissionResultForTurnRecvPinning() authority.Decision {
+	return testReserveInputDecision("turn-recv-pinning-reservation", 9)
 }
 
 type turnRecvPinningInventory struct {

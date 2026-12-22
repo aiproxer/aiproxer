@@ -17,9 +17,6 @@ func TestReadinessReportServiceReportsIndependentComponents(t *testing.T) {
 		ControlPlane: func(context.Context) (cp.CapabilityStatus, error) {
 			return cp.CapabilityStatus{State: cp.CapabilityReady, RecordingPolicy: cp.RecordingBestEffort}, nil
 		},
-		UsageAuthority: func(context.Context) (cp.AccountingAuthorityStatus, error) {
-			return cp.AccountingAuthorityStatus{State: cp.AccountingAuthorityReady}, nil
-		},
 		ConcurrencyAuthority: func(context.Context) (cp.ConcurrencyAuthorityStatus, error) {
 			return cp.ConcurrencyAuthorityStatus{State: cp.ConcurrencyAuthorityReady}, nil
 		},
@@ -39,8 +36,7 @@ func TestReadinessReportServiceReportsIndependentComponents(t *testing.T) {
 		StoreBackings: corecp.ReadinessStoreBackings{
 			ControlPlane: "memory",
 			Metering:     "memory",
-			Usage:        "postgres",
-			Concurrency:  "memory",
+			Concurrency:  "postgres",
 		},
 	})
 	report, err := svc.Report(context.Background())
@@ -56,14 +52,13 @@ func TestReadinessReportServiceReportsIndependentComponents(t *testing.T) {
 		if c.Component == cp.ReadinessComponentMeteringJournal && c.EnforcementScope != cp.EnforcementScopeAdvisorySingleProcess {
 			t.Fatalf("memory journal scope=%q", c.EnforcementScope)
 		}
-		if c.Component == cp.ReadinessComponentUsageAuthority && c.EnforcementScope != cp.EnforcementScopeDistributedStrict {
-			t.Fatalf("postgres usage scope=%q", c.EnforcementScope)
+		if c.Component == cp.ReadinessComponentConcurrencyAuthority && c.EnforcementScope != cp.EnforcementScopeDistributedStrict {
+			t.Fatalf("postgres concurrency scope=%q", c.EnforcementScope)
 		}
 	}
 	for _, id := range []cp.ReadinessComponentID{
 		cp.ReadinessComponentMeteringJournal,
 		cp.ReadinessComponentControlPlane,
-		cp.ReadinessComponentUsageAuthority,
 		cp.ReadinessComponentConcurrencyAuthority,
 		cp.ReadinessComponentRequestCoordinator,
 		cp.ReadinessComponentAttemptCoordinator,

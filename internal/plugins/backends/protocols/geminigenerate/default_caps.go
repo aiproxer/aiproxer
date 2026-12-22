@@ -9,5 +9,6 @@ func defaultBackendCaps() aipapi.BackendCaps {
 		aipapi.CapabilityVision,
 		aipapi.CapabilityDocuments,
 		aipapi.CapabilityParallelToolCalls,
+		aipapi.CapabilityReasoningReplay,
 	)
 }

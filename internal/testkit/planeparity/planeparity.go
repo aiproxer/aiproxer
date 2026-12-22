@@ -66,7 +66,7 @@ func AssertGeneratedMergeInvariants(tb testing.TB, bundles ...aipfeature.Feature
 			assert.Equal(tb, featurebundle.GeneratedMergeSurface{}, gen, "generated merge must return zero GeneratedMergeSurface on replay failure")
 			assert.Nil(tb, gen.Lifecycles, "generated merge lifecycles must be nil on replay failure")
 
-			assertReplayErrorParity(tb, genErr, replayErr, pluginID, bundles[:i+1])
+			assertReplayErrorParity(tb, genErr, replayErr, bundles[:i+1])
 			return
 		}
 
@@ -127,7 +127,7 @@ func assertValidationErrorParity(tb testing.TB, genErr, valErr error, pluginID s
 	}
 }
 
-func assertReplayErrorParity(tb testing.TB, genErr, replayErr error, pluginID string, processedBundles []aipfeature.FeatureBundle) {
+func assertReplayErrorParity(tb testing.TB, genErr, replayErr error, processedBundles []aipfeature.FeatureBundle) {
 	tb.Helper()
 
 	sentinels := []error{

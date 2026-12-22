@@ -10,6 +10,8 @@ import (
 	"sync"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 )
 
 const maxBodyBytes = 10 << 20
@@ -146,15 +148,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var payload map[string]any
-	if len(body) > 0 {
-		if err := json.Unmarshal(body, &payload); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
+	if !refbackend.IsJSONRequestObject(body) {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
 	}
-	if payload == nil {
-		payload = map[string]any{}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
 	}
 
 	s.mu.Lock()

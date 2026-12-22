@@ -19,21 +19,6 @@ import (
 // trajectory to split.
 func SplitOpenAILeadingInstructions(call *aipapi.Call) ([]aipapi.Message, []string, error) {
 	normalized := *call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		proj := normalized
-		proj.Instructions = nil
-		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return nil, nil, &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"}
-		}
-	}
 	if normalized.HasItemAuthority() {
 		return splitOrderedLeadingInstructions(&normalized)
 	}
@@ -80,19 +65,6 @@ func legacyViewForOrderedCall(call aipapi.Call) (aipapi.LegacyProjectionResult, 
 		aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement())
 	proj := aipapi.CloneCall(call)
 	proj.Instructions = nil
-	if !proj.HasItemAuthority() && proj.Decision == nil && len(aipapi.NormalizedItems(proj)) > 0 {
-		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("protocols: project ordered call: %w", err)
-		}
-		proj = adapted
-		if !proj.HasItemAuthority() {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("protocols: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-	}
 	if len(proj.SemanticExtensions) > 0 {
 		if err := aipapi.CheckProjectionFeasibility(proj, target); err != nil {
 			return aipapi.LegacyProjectionResult{}, fmt.Errorf("protocols: project ordered call: %w", err)

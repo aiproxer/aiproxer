@@ -34,7 +34,6 @@ import (
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
@@ -320,8 +319,6 @@ type AccountingRuntime struct {
 	StreamUsage                  *accountingstream.Reconstructor
 	TokenAccountingObservability *accountingobs.Stats
 	AdminCountService            *accountingapp.Service
-	UsageAuthority               UsageAuthorityService
-	UsageAuthorityCleanupTimeout time.Duration
 	// ConcurrencyProvider is the optional Phase 8 logical-request lease authority.
 	ConcurrencyProvider authority.ConcurrencyProvider
 	// ConcurrencyLeaseTTL / ConcurrencyRenewBefore are defaults used by heartbeat
@@ -354,15 +351,6 @@ type AccountingRuntime struct {
 
 	// IndividualLeaseRecovery is shared by the process's executor generations.
 	IndividualLeaseRecovery *IndividualLeaseRecovery
-}
-
-// UsageAuthorityService is the runtime-owned boundary for accounting authority
-// admission, settlement, release, advisory usage application, and bounded query access.
-type UsageAuthorityService interface {
-	Admit(ctx context.Context, in usagelimit.AdmissionInput) (usagelimit.AdmissionResult, error)
-	Settle(ctx context.Context, in usagelimit.SettleInput) (usagelimit.SettleResult, error)
-	Release(ctx context.Context, in usagelimit.ReleaseInput) (usagelimit.ReleaseResult, error)
-	ApplyUsage(ctx context.Context, cmd usagelimit.ApplyUsageCommand) (usagelimit.ApplyUsageResult, error)
 }
 
 // ObservabilityRuntime carries structured logging, metrics, and diagnostics toggles.

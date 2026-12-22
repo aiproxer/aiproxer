@@ -151,8 +151,6 @@ func Solve(schemas []metering.ComponentSchema, ev Evidence) ([]ScopeResult, erro
 // Rat helpers.
 // ---------------------------------------------------------------------------
 
-func ratInt(i int64) *big.Rat { return new(big.Rat).SetInt64(i) }
-
 func cloneRat(r *big.Rat) *big.Rat {
 	if r == nil {
 		return nil
@@ -162,7 +160,7 @@ func cloneRat(r *big.Rat) *big.Rat {
 
 func clamp0(r *big.Rat) *big.Rat {
 	if r.Sign() < 0 {
-		return ratInt(0)
+		return new(big.Rat)
 	}
 	return new(big.Rat).Set(r)
 }
@@ -308,7 +306,7 @@ func solveScope(scope string, ev Evidence, g *graph) (ScopeResult, error) {
 				state = s
 			}
 		}
-		n := &nodeState{key: k, state: state, lower: ratInt(0)}
+		n := &nodeState{key: k, state: state, lower: new(big.Rat)}
 		if state == ObsExact {
 			var v *big.Rat
 			if m := ev.Values[scope]; m != nil {
@@ -428,7 +426,7 @@ func lowerUpper(n *nodeState, cand *big.Rat) bool {
 // bounds (Absent required and Unavailable both remain [0, +inf)).
 func edgeLocalBounds(e containmentEdge, n *nodeState) (low, up *big.Rat, upFinite bool) {
 	if n.state == ObsAbsent && e.optional {
-		return ratInt(0), ratInt(0), true
+		return new(big.Rat), new(big.Rat), true
 	}
 	return n.lower, n.upper, n.upper != nil
 }
@@ -468,8 +466,8 @@ func iterateBounds(nodes map[string]*nodeState, g *graph, represented map[string
 			lows := make([]*big.Rat, len(children))
 			ups := make([]*big.Rat, len(children))
 			upFinite := make([]bool, len(children))
-			sumLow := ratInt(0)
-			sumUp := ratInt(0)
+			sumLow := new(big.Rat)
+			sumUp := new(big.Rat)
 			allUpFinite := true
 			for i, e := range children {
 				l, u, f := edgeLocalBounds(e, nodes[e.child])
@@ -495,7 +493,7 @@ func iterateBounds(nodes map[string]*nodeState, g *graph, represented map[string
 					continue
 				}
 				if parentUpper := nodes[parent].upper; parentUpper != nil {
-					otherLow := ratInt(0)
+					otherLow := new(big.Rat)
 					for j := range children {
 						if j != i {
 							otherLow.Add(otherLow, lows[j])
@@ -507,7 +505,7 @@ func iterateBounds(nodes map[string]*nodeState, g *graph, represented map[string
 					}
 				}
 				allOthersFinite := true
-				otherUp := ratInt(0)
+				otherUp := new(big.Rat)
 				for j := range children {
 					if j == i {
 						continue
@@ -569,7 +567,7 @@ func deriveRepresented(nodes map[string]*nodeState, g *graph) map[string]*big.Ra
 			if len(children) == 0 {
 				continue
 			}
-			sum := ratInt(0)
+			sum := new(big.Rat)
 			ok := true
 			any := false
 			for _, e := range children {

@@ -29,7 +29,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
 	"github.com/aiproxer/aiproxer/internal/core/streamrecovery"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	infraaux "github.com/aiproxer/aiproxer/internal/infra/auxiliary"
 	"github.com/aiproxer/aiproxer/internal/infra/billingbinding"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
@@ -81,7 +80,6 @@ type executorBuildInput struct {
 	Security            *securityRuntime
 	Observability       *observabilityRuntime
 	ControlPlane        *controlPlaneRuntime
-	UsageAuthority      usagelimit.Authority
 	Concurrency         *concurrencyAuthorityRuntime
 	SnapshotGeneration  *snapshotgen.Publisher
 	TerminalWork        *terminalWorkRuntime
@@ -218,19 +216,11 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 		accountingRT.MeteringRecorder = meteringRT.Recorder
 		accountingRT.MeteringObservationSink = meteringRT.ObservationSink
 	}
-	if in.UsageAuthority != nil {
-		accountingRT.UsageAuthority = in.UsageAuthority
-		cleanupTimeout, err := cfg.Accounting.Authority.CleanupTimeoutDuration()
-		if err != nil {
-			return nil, err
-		}
-		accountingRT.UsageAuthorityCleanupTimeout = cleanupTimeout
-	}
 	attachConcurrencyToAccounting(&accountingRT, in.Concurrency)
 	if err := attachCompatibleAdmission(&prod, cfg); err != nil {
 		return nil, err
 	}
-	if accountingRT.UsageAuthority != nil || accountingRT.ConcurrencyProvider != nil || prod.HasAuthorityOverrides() {
+	if accountingRT.ConcurrencyProvider != nil || prod.HasAuthorityOverrides() {
 		if err := attachAuthorityCoordinators(&accountingRT, prod); err != nil {
 			return nil, err
 		}
@@ -413,7 +403,6 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 	readiness := buildReadinessReportService(readinessReportBuildInput{
 		Cfg:                cfg,
 		ControlPlaneStatus: in.ControlPlane.statusHandle(),
-		UsageAuthority:     in.UsageAuthority,
 		Concurrency:        concurrencySvc,
 		Metering:           meteringRT,
 		SnapshotGeneration: in.SnapshotGeneration,

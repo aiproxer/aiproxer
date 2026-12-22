@@ -160,7 +160,7 @@ func controlConsumed(a *attemptSession) *attemptSession {
 	if a == nil {
 		return nil
 	}
-	a.releaseKind = ""
+	a.authorityDisposition = authorityDispositionUnset
 	a.defaultCommand = sdkterminal.CommandCancel
 	a.defaultLegOutcome = usageevidence.LegOutcomeCanceled
 	return a

@@ -63,6 +63,12 @@ type Decoded struct {
 	registryModelRoute routing.ResolvedRoute
 	// Extra holds per-request protocol state (continuation, response IDs).
 	Extra any
+	// Continuation pins the stored parent lineage this request must replay
+	// against. Nil keeps the request portable.
+	Continuation *routing.ContinuationConstraint
+	// ContinuationObserver receives runtime evidence about the surfaced attempt
+	// for this request. Nil disables surface observation.
+	ContinuationObserver routing.ContinuationSurfaceObserver
 }
 
 // HookErrorWriter optionally writes AfterDecode/WrapStream errors with protocol envelopes.
@@ -692,7 +698,7 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		// headers, so classified execution failures from Recv can still use
 		// their HTTP error shape. Unclassified encode failures retain the static 500.
 		switch out := classifyExecute(spec, err); out.Kind {
-		case execerr.KindClientReject, execerr.KindBackendUnavailable, execerr.KindBackendRateLimited, execerr.KindOperatorTerminated, execerr.KindLimitDenied, execerr.KindPolicyDenied:
+		case execerr.KindClientReject, execerr.KindPreviousResponseNotFound, execerr.KindBackendUnavailable, execerr.KindBackendRateLimited, execerr.KindOperatorTerminated, execerr.KindLimitDenied, execerr.KindPolicyDenied:
 			spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteExecuteError(w, out))
 		default:
 			diag.LogError(ctx, spec.Logger(), "non-stream encode failed", diag.AttrOpts{CallID: call.ID}, err)

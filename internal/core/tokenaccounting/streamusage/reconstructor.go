@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
-	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/domain"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -16,15 +15,8 @@ type Counter interface {
 	CountOutput(context.Context, app.CountOutputInput) (app.CountResult, error)
 }
 
-type Config struct {
-	Policy        domain.BillingPolicy
-	ProxyBillable bool
-}
-
 type Reconstructor struct {
 	counter Counter
-	policy  domain.BillingPolicy
-	proxy   bool
 }
 
 type Input struct {
@@ -58,18 +50,13 @@ type Warning struct {
 }
 
 type Result struct {
-	Events     []aipapi.Event
-	Reconciled domain.Result
-	Warnings   []Warning
-	Err        error
+	Events   []aipapi.Event
+	Warnings []Warning
+	Err      error
 }
 
-func New(counter Counter, cfg Config) *Reconstructor {
-	policy := cfg.Policy
-	if policy == "" {
-		policy = domain.PolicyProviderThenClient
-	}
-	return &Reconstructor{counter: counter, policy: policy, proxy: cfg.ProxyBillable}
+func New(counter Counter) *Reconstructor {
+	return &Reconstructor{counter: counter}
 }
 
 func (r *Reconstructor) Reconstruct(ctx context.Context, input Input) (Result, error) {
@@ -79,7 +66,6 @@ func (r *Reconstructor) Reconstruct(ctx context.Context, input Input) (Result, e
 
 	if err := ctx.Err(); err != nil {
 		result.Warnings = append(result.Warnings, Warning{Code: WarningContextCanceled, Message: "stream usage reconstruction canceled", Err: err})
-		result.Reconciled = domain.ReconcileEvents(r.policy, result.Events...)
 		result.Err = err
 		return result, err
 	}
@@ -88,15 +74,8 @@ func (r *Reconstructor) Reconstruct(ctx context.Context, input Input) (Result, e
 	result.Warnings = append(result.Warnings, warnings...)
 	if local != nil {
 		result.Events = append(result.Events, usageEvent(*local))
-		if r.proxy {
-			proxy := *local
-			proxy.Accounting.Plane = aipapi.UsagePlaneProxyBillable
-			proxy.Accounting.Source = aipapi.UsageSourceProxyAdjusted
-			result.Events = append(result.Events, usageEvent(proxy))
-		}
 	}
 
-	result.Reconciled = domain.ReconcileEvents(r.policy, result.Events...)
 	result.Err = err
 	return result, err
 }

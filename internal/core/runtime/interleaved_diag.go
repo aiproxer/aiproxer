@@ -197,6 +197,39 @@ func (e *Executor) logInterleavedMemoPersistFailed(ctx context.Context, traceID 
 	diag.LogError(ctx, e.Log, "interleaved_memo_persist_failed", diag.AttrOpts{CallID: traceID}, err)
 }
 
+// selectorUsesThinker reports whether sel contains a [thinker] weighted branch.
+func selectorUsesThinker(sel *routing.Selector) bool {
+	if sel == nil {
+		return false
+	}
+	for _, alt := range sel.Alternatives {
+		if alt.Weighted == nil {
+			continue
+		}
+		for _, b := range alt.Weighted.Branches {
+			if b.IsThinker {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// warnThinkerCycleDisabled emits a bounded one-time warning when a [thinker]
+// selector is planned while interleaved thinking is disabled, because the
+// branch is routed as an ordinary weighted branch.
+func (e *Executor) warnThinkerCycleDisabled(ctx context.Context, traceID string) {
+	if e == nil || e.Log == nil {
+		return
+	}
+	e.thinkerDisabledWarnOnce.Do(func() {
+		e.Log.WarnContext(ctx, "thinker_cycle_disabled",
+			"reason", "interleaved_thinking_disabled",
+			"trace_id", traceID,
+		)
+	})
+}
+
 func interleavedPhaseForRole(role interleavedstate.Role) string {
 	switch role {
 	case interleavedstate.RoleThinker:

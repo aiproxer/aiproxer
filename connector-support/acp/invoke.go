@@ -7,6 +7,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/legacyview"
 )
 
 func sessionIDFromExtensions(call *aipapi.Call) string {
@@ -35,44 +36,15 @@ func validateACPCall(call *aipapi.Call) error {
 }
 
 // legacyViewForCall derives the adapter-local legacy view for one prompt
-// The call is normalized to item authority on a local copy, then goes
-// through checked projection, so unrepresentable items are rejected
-// before any upstream I/O. The view is never retained.
+// An item-authority call goes through checked projection on a local
+// copy, so unrepresentable items are rejected before any upstream I/O;
+// a call without item authority returns its instructions only. The
+// view is never retained.
 func legacyViewForCall(call *aipapi.Call) (aipapi.LegacyProjectionResult, error) {
 	if call == nil {
 		return aipapi.LegacyProjectionResult{}, nil
 	}
-	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
-	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
-	normalized := *call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportedExtensions:      target.SupportedExtensions,
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("acp: project ordered call: %w", err)
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("acp: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-	}
-	if !normalized.HasItemAuthority() {
-		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
-	}
-	if len(normalized.SemanticExtensions) > 0 {
-		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("acp: project ordered call: %w", err)
-		}
-		normalized.SemanticExtensions = nil
-	}
-	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
-	if err != nil {
-		return aipapi.LegacyProjectionResult{}, fmt.Errorf("acp: project ordered call: %w", err)
-	}
-	return view, nil
+	return legacyview.ForCall("acp", *call, legacyview.Target(aipapi.ReasoningReplaySupport{}))
 }
 
 // promptBlocksForCall maps the canonical call to ACP prompt content blocks (prompt-turn subset).

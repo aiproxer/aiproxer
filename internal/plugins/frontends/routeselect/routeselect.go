@@ -44,6 +44,13 @@ func (p PrefixSet) Prefixes() []string {
 	return out
 }
 
+// AllowsSelector reports whether selector's explicitly prefixed leaves all
+// name configured route prefixes and at least one leaf is explicitly prefixed.
+// Embedded model-only leaves remain the default backend's responsibility.
+func (p PrefixSet) AllowsSelector(selector string) bool {
+	return routing.PrefixSet(p).AllowsSelector(selector)
+}
+
 // FromModelOrDefault parses body for a model field and returns it when it carries a known inline route prefix.
 // If decoding fails or the model has no known prefix, it returns defaultRoute with surrounding whitespace removed.
 func (p PrefixSet) FromModelOrDefault(body []byte, defaultRoute string) string {

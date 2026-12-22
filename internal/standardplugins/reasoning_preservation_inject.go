@@ -31,6 +31,11 @@ const (
 
 // EnsureReasoningOutputPreservationInConfig discovers eligible direct Codex
 // instances, then delegates feature-schema mutation to the feature owner.
+// With no existing feature row and no Codex companion backends it injects
+// the generalized catalog-only defaults instead, so standard deployments
+// get capture/restore without a Codex backend. An enabled existing row is
+// preserved (companion rules appended for Codex backends only); a disabled
+// row is an explicit opt-out and suppresses all injection.
 func EnsureReasoningOutputPreservationInConfig(cfg *config.Config, opts ReasoningOutputPreservationInjectOpts) error {
 	if cfg == nil || !opts.StandardDistribution {
 		return nil
@@ -52,6 +57,18 @@ func EnsureReasoningOutputPreservationInConfig(cfg *config.Config, opts Reasonin
 		return err
 	}
 	if len(backends) == 0 {
+		if featureIndex >= 0 {
+			return nil
+		}
+		node, err := reasoningpreservation.NewCatalogOnlyConfig()
+		if err != nil {
+			return err
+		}
+		cfg.Plugins.Features = append(cfg.Plugins.Features, config.PluginConfig{
+			ID:      ReasoningOutputPreservationFeatureID,
+			Enabled: true,
+			Config:  node,
+		})
 		return nil
 	}
 

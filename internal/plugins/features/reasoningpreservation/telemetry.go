@@ -153,6 +153,18 @@ func (t *Telemetry) Record(outcome SafeOutcome, counts map[string]int) {
 	}
 }
 
+// RecordCount records n occurrences of outcome in one call, for outcomes
+// whose unit is a placement count rather than a single event
+// (OutcomeTextBridged). Non-positive counts and unknown outcomes are
+// ignored; the counter saturates.
+func (t *Telemetry) RecordCount(outcome SafeOutcome, n int) {
+	if t == nil || !isKnownOutcome(outcome) || n <= 0 {
+		return
+	}
+	b := t.getBucket(outcome)
+	addSaturating(&b.count, int64(n))
+}
+
 // RecordCompression records a compression-safe outcome with content-free byte count.
 // It records raw bytes once in the dedicated rawBytes bucket (single count, bounded to HardRawOutputCeiling).
 // BytesSnapshot is an alias to RawBytesSnapshot for backward compat.

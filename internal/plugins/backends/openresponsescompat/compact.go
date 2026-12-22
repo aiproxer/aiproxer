@@ -36,18 +36,14 @@ func openCompact(ctx context.Context, id string, spec BackendSpec, call aipapi.C
 	if err := call.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", id, err)
 	}
-	projected, err := normalizeLegacyAuthority(id, spec, call)
-	if err != nil {
+	if err := requireItemAuthority(id, call); err != nil {
 		return nil, err
 	}
-	if err := projected.Validate(); err != nil {
-		return nil, fmt.Errorf("%s: %w", id, err)
-	}
-	if err := checkRequirements(id, projected, spec.Caps, spec.DialectSupport); err != nil {
+	if err := checkRequirements(id, call, spec); err != nil {
 		return nil, err
 	}
 
-	body, err := buildCreateRequestBody(id, spec, projected, cand, false)
+	body, err := buildCreateRequestBody(ctx, id, spec, call, cand, false)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -191,7 +192,11 @@ func generateInputsForCall(call aipapi.Call, model string) (generateInputs, erro
 	if err != nil {
 		return generateInputs{}, fmt.Errorf("gemini: build contents: %w", err)
 	}
-	return generateInputs{Contents: contents, SystemInstruction: buildSystemInstruction(inline.Instructions, leadingInstructions)}, nil
+	systemInstruction, err := buildSystemInstruction(inline.Instructions, leadingInstructions)
+	if err != nil {
+		return generateInputs{}, err
+	}
+	return generateInputs{Contents: contents, SystemInstruction: systemInstruction}, nil
 }
 
 func checkExternalMediaForModel(model string, messages []aipapi.Message) error {
@@ -254,10 +259,22 @@ func hoistLeadingDeveloperMessages(messages []aipapi.Message, leadingInstruction
 	return nil, nil, &aipapi.RejectError{Reason: "conversation requires at least one non-system message"}
 }
 
-func buildSystemInstruction(instructions []aipapi.Message, leadingInstructions []string) *genai.Content {
+// buildSystemInstruction joins instruction text parts. Reasoning parts in
+// instructions have no wire representation here: refuse them explicitly
+// (admission strips/rejects upstream; direct callers bypassing admission
+// fail closed) instead of silently dropping thought/signature content via
+// JoinInstructionText's text-only join.
+func buildSystemInstruction(instructions []aipapi.Message, leadingInstructions []string) (*genai.Content, error) {
+	for _, m := range instructions {
+		for _, p := range m.Parts {
+			if p.Kind == aipapi.PartReasoning {
+				return nil, &aipapi.RejectError{Reason: "gemini: reasoning in system instructions is not representable"}
+			}
+		}
+	}
 	text := aipapi.JoinInstructionText(instructions)
 	if text == "" && len(leadingInstructions) == 0 {
-		return nil
+		return nil, nil
 	}
 	b := contentBuilder{
 		parts:    make([]genai.Part, len(leadingInstructions)+1),
@@ -269,7 +286,7 @@ func buildSystemInstruction(instructions []aipapi.Message, leadingInstructions [
 	for _, line := range leadingInstructions {
 		b.nextPart().Text = line
 	}
-	return &genai.Content{Parts: b.partPtrs[:b.nParts:b.nParts]}
+	return &genai.Content{Parts: b.partPtrs[:b.nParts:b.nParts]}, nil
 }
 
 // contentBuilder arena-allocates every Part and Content of one request.
@@ -329,7 +346,28 @@ func buildContents(messages []aipapi.Message) ([]*genai.Content, error) {
 	}
 	for i := range b.nContents {
 		c := &b.contents[i]
-		c.Parts = c.Parts[:len(c.Parts):len(c.Parts)]
+		c.Parts = attachStandaloneThoughtSignatures(c.Parts)
+		// Defense in depth: user-turn thought emission is only legitimate
+		// via attachment above (FE decode captures attachable user-turn
+		// signature forms and rejects user thought text; canonical calls
+		// from other frontends can still carry user reasoning, and
+		// admission does not placement-check native-dialect reasoning).
+		// Any thought part that survives attachment in a user content —
+		// thought text, or a signature with no unsigned
+		// functionResponse/functionCall/text/media part to attach to —
+		// fails closed with a client error instead of emitting a
+		// user-role thought part on the wire.
+		if c.Role == string(genai.RoleUser) {
+			for _, p := range c.Parts {
+				if p != nil && p.Thought {
+					return nil, &aipapi.RejectError{Reason: "gemini: thought part in user content (thought parts are model-role; only a signature attached to a following functionResponse, text, or media part may ride a user turn)"}
+				}
+			}
+		}
+	}
+	for i := range b.nContents {
+		c := &b.contents[i]
+		c.Parts = slices.Clip(c.Parts)
 	}
 	return b.contentPtrs[:b.nContents:b.nContents], nil
 }
@@ -419,6 +457,10 @@ func (b *contentBuilder) fillUserParts(parts []aipapi.Part) error {
 			if err := b.fillToolResponsePart(p); err != nil {
 				return err
 			}
+		case aipapi.PartReasoning:
+			if err := b.fillReasoningPart(p); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("gemini: unsupported part kind %q in user message", p.Kind)
 		}
@@ -441,6 +483,117 @@ func assistantPartsToGenaiParts(parts []aipapi.Part, toolNames map[string]string
 	return b.partPtrs[:b.nParts:b.nParts], nil
 }
 
+// fillReasoningPart emits one gemini.thought.v1 reasoning part as a Gemini
+// thought part. Foreign dialects fail closed: admission strips or rejects
+// them upstream, so reaching the encoder with one is a defense error.
+// Signature-only parts become standalone thought parts here and are
+// attached to a following tool part by attachStandaloneThoughtSignatures.
+func (b *contentBuilder) fillReasoningPart(p aipapi.Part) error {
+	rp := p.Reasoning
+	if rp == nil || aipapi.NormalizeReasoningDialect(rp.Dialect) != aipapi.ReasoningDialectGeminiThoughtV1 {
+		return fmt.Errorf("gemini: reasoning replay unsupported (capability reasoning_replay)")
+	}
+	sig, err := geminiThoughtSignatureBytes(rp)
+	if err != nil {
+		return err
+	}
+	part := b.nextPart()
+	part.Text = rp.Text
+	part.Thought = true
+	part.ThoughtSignature = sig
+	return nil
+}
+
+// geminiThoughtSignatureBytes decodes the canonical Opaque carrier (a JSON
+// string holding the wire base64 thoughtSignature), falling back to the
+// Signature carrier. Malformed carriers fail closed with a static error.
+//
+// Dual-carrier rule (fail-closed): a present-but-malformed Opaque
+// hard-errors even when Signature carries a valid base64 fallback. The
+// encoder never silently falls back past a malformed Opaque: Opaque is
+// the authoritative carrier, and a malformed one signals corruption
+// rather than an absent signature. Admission narrowing
+// (GeminiThoughtReplaySupportForCall) applies the same predicate, so such
+// parts degrade explicitly at admission instead of failing mid-attempt;
+// this error remains the defense for calls that bypass admission.
+func geminiThoughtSignatureBytes(rp *aipapi.ReasoningPart) ([]byte, error) {
+	carrier := ""
+	if len(rp.Opaque) > 0 {
+		if err := jsoncodec.Unmarshal(rp.Opaque, &carrier); err != nil {
+			return nil, fmt.Errorf("gemini: reasoning replay unsupported (capability reasoning_replay)")
+		}
+	}
+	if carrier == "" {
+		carrier = rp.Signature
+	}
+	if carrier == "" {
+		return nil, nil
+	}
+	b, err := base64.StdEncoding.DecodeString(carrier)
+	if err != nil {
+		return nil, fmt.Errorf("gemini: reasoning replay unsupported (capability reasoning_replay)")
+	}
+	return b, nil
+}
+
+// geminiThoughtSignatureCarrierValid is the single carrier-validation
+// predicate shared by the encoder (via geminiThoughtSignatureBytes) and
+// per-call admission narrowing: a part is valid exactly when the encoder
+// would accept its carrier (non-JSON-string Opaque, non-base64 carrier,
+// and the dual-carrier rule above all fail).
+func geminiThoughtSignatureCarrierValid(rp *aipapi.ReasoningPart) bool {
+	_, err := geminiThoughtSignatureBytes(rp)
+	return err == nil
+}
+
+func isSignatureOnlyThoughtPart(p *genai.Part) bool {
+	return p != nil && p.Thought && p.Text == "" && len(p.ThoughtSignature) > 0 &&
+		p.FunctionCall == nil && p.FunctionResponse == nil && p.InlineData == nil && p.FileData == nil
+}
+
+// thoughtSignatureAttachTarget reports whether a signature-only part's
+// signature may ride the immediately following part: a functionCall,
+// functionResponse, or media part, or a visible text part (the vendor
+// same-part {text|inlineData|fileData, thoughtSignature} shapes decode
+// split apart). Thought-text parts and parts already carrying a signature
+// are never targets.
+func thoughtSignatureAttachTarget(next *genai.Part) bool {
+	if next == nil || len(next.ThoughtSignature) > 0 {
+		return false
+	}
+	if next.FunctionCall != nil || next.FunctionResponse != nil || next.InlineData != nil || next.FileData != nil {
+		return true
+	}
+	return next.Text != "" && !next.Thought
+}
+
+// attachStandaloneThoughtSignatures moves a signature-only thought part's
+// signature onto an immediately following attachable part (see
+// thoughtSignatureAttachTarget) and drops the empty thought part.
+// Signatures are never merged: a part that already carries one, or a
+// thought part with text, is left untouched.
+func attachStandaloneThoughtSignatures(parts []*genai.Part) []*genai.Part {
+	needs := false
+	for i, p := range parts {
+		if isSignatureOnlyThoughtPart(p) && i+1 < len(parts) && thoughtSignatureAttachTarget(parts[i+1]) {
+			needs = true
+			break
+		}
+	}
+	if !needs {
+		return parts
+	}
+	out := make([]*genai.Part, 0, len(parts))
+	for i, p := range parts {
+		if isSignatureOnlyThoughtPart(p) && i+1 < len(parts) && thoughtSignatureAttachTarget(parts[i+1]) {
+			parts[i+1].ThoughtSignature = p.ThoughtSignature
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func (b *contentBuilder) fillAssistantParts(parts []aipapi.Part) error {
 	start := b.nParts
 	for _, p := range parts {
@@ -454,7 +607,9 @@ func (b *contentBuilder) fillAssistantParts(parts []aipapi.Part) error {
 				return err
 			}
 		case aipapi.PartReasoning:
-			return fmt.Errorf("gemini: reasoning replay unsupported (capability reasoning_replay)")
+			if err := b.fillReasoningPart(p); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("gemini: unsupported part kind %q in assistant message", p.Kind)
 		}

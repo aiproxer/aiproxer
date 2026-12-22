@@ -135,7 +135,7 @@ func TestExecutorRetainsSpillSessionWithConfiguredUsageUntilClose(t *testing.T) 
 	_ = prompt
 	counter := &payloadLifetimeCounter{blob: blob}
 	ex.Bus = hooks.New(hooks.Config{SubmitHooks: []sdkhooks.SubmitHook{inlinePayloadSubmitHook{}}})
-	ex.StreamUsage = accountingstream.New(counter, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(counter)
 	call := &aipapi.Call{
 		ID:         "spill-usage-retention",
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},

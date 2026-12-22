@@ -30,14 +30,11 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/streamrecovery"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/completion"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 	sdktraffic "github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
@@ -101,10 +98,14 @@ type pendingRealCollector struct {
 	calls     int
 	lastText  string
 	callCount accountingapp.CountResult
+	callErr   error
 	outCount  accountingapp.CountResult
 }
 
 func (c *pendingRealCollector) CountCall(context.Context, accountingapp.CountCallInput) (accountingapp.CountResult, error) {
+	if c.callErr != nil {
+		return accountingapp.CountResult{}, c.callErr
+	}
 	return c.callCount, nil
 }
 
@@ -126,14 +127,7 @@ func (c *pendingRealCollector) outputText() (string, int) {
 // runs its genuine attempt and request settlement.
 func pendingRealAuthority() *recordingAuthorityService {
 	return &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-pending-real",
-			ReservedAmount: authorityInputAmount(11),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-pending-real", 11),
 	}
 }
 
@@ -232,9 +226,9 @@ func newPendingRealStream(t *testing.T, opts pendingRealOptions) *pendingRealStr
 	}
 	switch {
 	case opts.counter != nil:
-		ex.StreamUsage = accountingstream.New(opts.counter, accountingstream.Config{})
+		ex.StreamUsage = accountingstream.New(opts.counter)
 	case opts.collector != nil:
-		ex.StreamUsage = accountingstream.New(opts.collector, accountingstream.Config{})
+		ex.StreamUsage = accountingstream.New(opts.collector)
 	}
 	bus := hooks.New(hooks.Config{})
 	if len(opts.gates) > 0 || opts.usageObserver != nil || opts.trafficObserver != nil {
@@ -254,10 +248,7 @@ func newPendingRealStream(t *testing.T, opts pendingRealOptions) *pendingRealStr
 		attempt: testAttemptSlot(
 			b2bua.BLegRecord{ALegID: aLegID, BLegID: "bleg-pending-real", Seq: 1},
 			authorityCandidate(),
-			testAuthorityLifecycle(ex, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(11),
-				admissionResult: auth.admitResult,
-			}, authorityCandidate()),
+			testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()),
 		),
 		responsePipeline: newResponsePipeline(),
 	}

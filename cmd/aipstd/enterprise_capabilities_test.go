@@ -42,31 +42,17 @@ accounting:
 	}
 }
 
-// TestCheckConfig_RejectsUsageLimitRulesUnderStockCapabilities proves the stock
-// command no longer composes the built-in usage-limit rule path: a rules block
-// fails validation naming the Enterprise capability instead of being silently
-// ignored or served by a built-in authority (task 5.3).
-func TestCheckConfig_RejectsUsageLimitRulesUnderStockCapabilities(t *testing.T) {
+// TestCheckConfig_RejectsRetiredAuthorityUnderStockCapabilities proves the
+// stock command rejects the enabled retired accounting.authority tombstone with
+// the ADR 0012 retirement diagnostic instead of silently ignoring it.
+func TestCheckConfig_RejectsRetiredAuthorityUnderStockCapabilities(t *testing.T) {
 	t.Parallel()
 	body := readDogfoodConfig(t)
-	path := filepath.Join(t.TempDir(), "enterprise-usage-limits.yaml")
+	path := filepath.Join(t.TempDir(), "enterprise-retired-authority.yaml")
 	const block = `
 accounting:
   authority:
     enabled: true
-    mode: strict
-    store: memory
-    startup_posture: fail_closed
-    rules:
-      - id: customer.requests
-        kind: quota
-        unit: requests
-        limit: 10
-        perspective: customer
-        lifecycle_scope: logical_request
-        basis: frontend_ingress
-        namespace: usage-authority/v2
-        version: "1"
 `
 	if err := os.WriteFile(path, []byte(body+block), 0o600); err != nil {
 		t.Fatal(err)
@@ -79,9 +65,9 @@ accounting:
 		ErrorOut:   &errb,
 	})
 	if code == 0 {
-		t.Fatalf("check-config exit 0 for usage-limit rules under stock capabilities; stdout=%s", out.String())
+		t.Fatalf("check-config exit 0 for retired authority under stock capabilities; stdout=%s", out.String())
 	}
-	if want := `accounting.authority.rules requires AIProxer Enterprise (capability "usage-limits")`; !strings.Contains(errb.String(), want) {
+	if want := `accounting.authority.enabled: retired: the legacy usage authority is no longer composed`; !strings.Contains(errb.String(), want) {
 		t.Fatalf("stderr = %q, want %q", errb.String(), want)
 	}
 }

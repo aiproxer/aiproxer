@@ -16,7 +16,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
@@ -429,10 +428,10 @@ func TestAuthorityAdmitFailureAfterNextBLegDoesNotFreezeGhostBLeg(t *testing.T) 
 	ex.Rand = routing.NewSeededRng(1)
 	wireAbortBilling(ex, capture)
 	auth := &estimateThenFailAuthority{
-		estimateResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "res-est"},
-		realErr:        usagelimit.ErrReservationConflict,
+		estimateResult: testReserveRequestDecision("res-est"),
+		realErr:        errors.New("reservation conflict"),
 	}
-	ex.UsageAuthority = auth
+	installTestAttemptAuthority(ex, auth)
 	ex.Backends = map[string]execbackend.Backend{
 		"ok": {
 			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),

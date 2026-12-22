@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/chatreasoning"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
@@ -87,6 +88,29 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 	if model == "" {
 		return openai.ChatCompletionNewParams{}, fmt.Errorf("openailegacy: model is required (route candidate or %s extension)", extModelJSONKey)
 	}
+
+	// Bridge plaintext-bearing foreign reasoning dialects into the
+	// chat dialect before any projection encodes parts, mirroring the
+	// Responses backend's pre-projection bridge. This is the one
+	// conversion point shared by the builtin backend and the compat
+	// Chat path (both funnel through ParamsForCall): admission
+	// (openaicaps.ChatReplaySupportForCall) uses the same predicate,
+	// so a dialect is claimed exactly when this conversion accepts
+	// the call. The bridge clones lazily and never mutates the
+	// caller's call.
+	bridged, err := chatreasoning.BridgeReasoningCallToChat(*call)
+	if err != nil {
+		// An invalid native call must keep its canonical
+		// validation diagnostic; the bridge runs before
+		// projection validation and would otherwise mask it
+		// as a bridge failure. A call that validates but
+		// cannot bridge keeps the bridge error.
+		if vErr := call.Validate(); vErr != nil {
+			return openai.ChatCompletionNewParams{}, vErr
+		}
+		return openai.ChatCompletionNewParams{}, fmt.Errorf("openailegacy: bridge reasoning for chat: %w", err)
+	}
+	call = &bridged
 
 	msgs, err := buildChatMessages(call)
 	if err != nil {
@@ -285,12 +309,11 @@ func assistantChatMessageWithCalls(m aipapi.Message, toolCalls []openai.ChatComp
 			if d != aipapi.ReasoningDialectOpenAIChatTextV1 {
 				return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: reasoning dialect %q not supported for chat replay (want %s)", d, aipapi.ReasoningDialectOpenAIChatTextV1)
 			}
-			if t := strings.TrimSpace(p.Reasoning.Text); t != "" {
+			if strings.TrimSpace(p.Reasoning.Text) != "" {
 				if reasoningText != "" {
-					reasoningText += t
-				} else {
-					reasoningText = t
+					reasoningText += "\n\n"
 				}
+				reasoningText += p.Reasoning.Text
 			}
 		case aipapi.PartJSON:
 			if isLegacyFunctionCallPart(p) {

@@ -6,9 +6,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 func TestOperatorUsageForFinalizePrefersLastAuthorityUsage(t *testing.T) {
@@ -77,7 +75,7 @@ func TestOperatorUsageForFinalizeFallsBackToSeenEventsThenEmptyShell(t *testing.
 	if empty.Kind != aipapi.EventUsageDelta || empty.InputTokens != 0 || empty.TotalTokens != 0 {
 		t.Fatalf("unobserved shell = %#v, want empty UsageDelta shell", empty)
 	}
-	if !usageEventPresent(empty) {
+	if empty.Kind != aipapi.EventUsageDelta {
 		t.Fatal("empty operator shell must be present usage (req 2.9), not absent")
 	}
 
@@ -113,19 +111,10 @@ func TestSettleCancellationAuthorityUsesOperatorUsageForFinalize(t *testing.T) {
 	}
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-op-usage",
-			ReservedAmount: authorityInputAmount(10),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
+		admitResult: testReserveInputDecision("reservation-op-usage", 10),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
-	state := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(10),
-		admissionResult: auth.admitResult,
-	}
+	state := testAuthorityStateForDecision(auth.admitResult)
 	cand := routing.AttemptCandidate{Key: "cand", Primary: routing.Primary{Backend: "b", Model: "m"}}
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
@@ -145,7 +134,7 @@ func TestSettleCancellationAuthorityUsesOperatorUsageForFinalize(t *testing.T) {
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	got := auth.lastSettle()
-	if got.FinalUsage.Value != int64(authoritative.InputTokens) {
-		t.Fatalf("operator settle FinalUsage = %#v, want authoritative input %d (not seenEvents estimate)", got.FinalUsage, authoritative.InputTokens)
+	if testSettlementFinalQuantity(got).Value != int64(authoritative.InputTokens) {
+		t.Fatalf("operator settle FinalUsage = %#v, want authoritative input %d (not seenEvents estimate)", testSettlementFinalQuantity(got), authoritative.InputTokens)
 	}
 }

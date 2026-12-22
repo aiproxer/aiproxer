@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/runtimegen"
@@ -38,7 +38,7 @@ func (s genBindConc) QueryLeases(context.Context, authority.LeaseQuery) (authori
 	return authority.LeasePage{}, nil
 }
 
-func TestApplyGenerationBoundVersion_PrefersPublishedGeneration(t *testing.T) {
+func TestMergeGenerationBoundVersions_PrefersPublishedGeneration(t *testing.T) {
 	t.Parallel()
 	pub := snapshotgen.NewPublisher()
 	gen, err := snapshotgen.CompileExecutable(runtimegen.GenerationContribution{
@@ -58,19 +58,17 @@ func TestApplyGenerationBoundVersion_PrefersPublishedGeneration(t *testing.T) {
 	ex := &Executor{
 		AccountingRuntime: AccountingRuntime{SnapshotGeneration: pub},
 	}
-	res := usagelimit.AdmissionResult{
-		BoundVersion: economics.PolicySnapshotRef{
-			VersionRef: economics.VersionRef{ID: "usage_authority", Version: "rules-old"},
-			PolicyID:   "usage_authority",
-		},
-	}
-	ex.applyGenerationBoundVersionFrom(nil, &res)
-	if res.BoundVersion.Version != "gen-v9" {
-		t.Fatalf("bound=%+v, want gen-v9 from SnapshotGeneration", res.BoundVersion)
+	d := &authoritycoord.CompositeDecision{BoundVersions: []economics.PolicySnapshotRef{{
+		VersionRef: economics.VersionRef{ID: "usage_authority", Version: "rules-old"},
+		PolicyID:   "usage_authority",
+	}}}
+	ex.mergeGenerationBoundVersionsFrom(nil, d)
+	if len(d.BoundVersions) == 0 || d.BoundVersions[0].Version != "gen-v9" {
+		t.Fatalf("bound=%+v, want gen-v9 from SnapshotGeneration", d.BoundVersions)
 	}
 }
 
-func TestApplyGenerationBoundVersion_DeprecatedPublishCompatibility(t *testing.T) {
+func TestMergeGenerationBoundVersions_DeprecatedPublishCompatibility(t *testing.T) {
 	t.Parallel()
 	pub := snapshotgen.NewPublisher()
 	//nolint:staticcheck // SA1019: metadata Publish remains the compatibility path under test
@@ -85,19 +83,17 @@ func TestApplyGenerationBoundVersion_DeprecatedPublishCompatibility(t *testing.T
 	ex := &Executor{
 		AccountingRuntime: AccountingRuntime{SnapshotGeneration: pub},
 	}
-	res := usagelimit.AdmissionResult{
-		BoundVersion: economics.PolicySnapshotRef{
-			VersionRef: economics.VersionRef{ID: "usage_authority", Version: "rules-old"},
-			PolicyID:   "usage_authority",
-		},
-	}
-	ex.applyGenerationBoundVersionFrom(nil, &res)
-	if res.BoundVersion.Version != "gen-v9" {
-		t.Fatalf("bound=%+v, want gen-v9 from SnapshotGeneration", res.BoundVersion)
+	d := &authoritycoord.CompositeDecision{BoundVersions: []economics.PolicySnapshotRef{{
+		VersionRef: economics.VersionRef{ID: "usage_authority", Version: "rules-old"},
+		PolicyID:   "usage_authority",
+	}}}
+	ex.mergeGenerationBoundVersionsFrom(nil, d)
+	if len(d.BoundVersions) == 0 || d.BoundVersions[0].Version != "gen-v9" {
+		t.Fatalf("bound=%+v, want gen-v9 from SnapshotGeneration", d.BoundVersions)
 	}
 }
 
-func TestApplyGenerationBoundVersion_MetadataOnlyPublishMetadataFallback(t *testing.T) {
+func TestMergeGenerationBoundVersions_MetadataOnlyPublishMetadataFallback(t *testing.T) {
 	t.Parallel()
 	pub := snapshotgen.NewPublisher()
 	pub.PublishMetadata(snapshotgen.RuntimeGeneration{
@@ -114,17 +110,12 @@ func TestApplyGenerationBoundVersion_MetadataOnlyPublishMetadataFallback(t *test
 		t.Fatal("metadata publish must not create an executable generation")
 	}
 	ex := &Executor{AccountingRuntime: AccountingRuntime{SnapshotGeneration: pub}}
-	res := usagelimit.AdmissionResult{
-		BoundVersion: economics.PolicySnapshotRef{
-			VersionRef: economics.VersionRef{ID: "usage_authority", Version: "rules-old"},
-			PolicyID:   "usage_authority",
-		},
-	}
-	ex.applyGenerationBoundVersionFrom(nil, &res)
-	if res.BoundVersion.Version != "meta-v3" {
-		t.Fatalf("bound=%+v, want meta-v3 from PublishMetadata Current()", res.BoundVersion)
-	}
-	if res.BoundRatingVersion.Version != "" {
-		t.Fatalf("bound rating=%+v, want empty after monetary rater retirement", res.BoundRatingVersion)
+	d := &authoritycoord.CompositeDecision{BoundVersions: []economics.PolicySnapshotRef{{
+		VersionRef: economics.VersionRef{ID: "usage_authority", Version: "rules-old"},
+		PolicyID:   "usage_authority",
+	}}}
+	ex.mergeGenerationBoundVersionsFrom(nil, d)
+	if len(d.BoundVersions) == 0 || d.BoundVersions[0].Version != "meta-v3" {
+		t.Fatalf("bound=%+v, want meta-v3 from PublishMetadata Current()", d.BoundVersions)
 	}
 }

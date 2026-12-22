@@ -118,10 +118,12 @@ func sysoneLedgerRecord(t *testing.T, events []capturedBillingEvidence) usageevi
 
 // TestSystemOneRotationSuccessBillingLedgerReceivesFailedAttempt executes the
 // real SystemOne backend through the production attempt-evidence pipeline:
-// the first key fails billable, the second succeeds, and the failed attempt
-// must survive admission, deduplication, and terminal mapping into the final
-// economic record. Before the rotation-evidence repair the success stream
-// carried no sideband, so the final record held zero observations.
+// the first key fails billable, the second succeeds, and both the failed
+// attempt and the successful provider-reported usage survive admission,
+// deduplication, and terminal mapping into the final economic record. Before
+// the rotation-evidence repair the success stream carried no sideband, so the
+// final record dropped the failed attempt; the successful attempt now also
+// carries its own provider-billable accounting identity.
 func TestSystemOneRotationSuccessBillingLedgerReceivesFailedAttempt(t *testing.T) {
 	// No t.Parallel: the test binds process-environment credential slots.
 	root := "SYS1_LEDGER_SUCCESS_API_KEY"
@@ -150,24 +152,60 @@ func TestSystemOneRotationSuccessBillingLedgerReceivesFailedAttempt(t *testing.T
 	attempt := &attemptSession{}
 	events := admitSysoneStreamThroughAttemptPipeline(t, attempt, stream)
 	record := sysoneLedgerRecord(t, events)
-	if len(record.Observations) != 1 {
-		t.Fatalf("final economic observations = %d, want exactly the failed billable attempt", len(record.Observations))
+	if len(record.Observations) != 2 {
+		t.Fatalf("final economic observations = %d, want failed and successful billable attempts", len(record.Observations))
 	}
-	observation := record.Observations[0]
-	if !strings.HasPrefix(observation.SourceEventKey, "systemone:failed-attempt-usage:") {
-		t.Fatalf("observation source = %q, want the failed-attempt source identity", observation.SourceEventKey)
+	var failed, succeeded *sdkmetering.Observation
+	for i := range record.Observations {
+		observation := &record.Observations[i]
+		switch {
+		case strings.HasPrefix(observation.SourceEventKey, "systemone:failed-attempt-usage:"):
+			if failed != nil {
+				t.Fatalf("duplicate failed-attempt observation: %+v", record.Observations)
+			}
+			failed = observation
+		case observation.SourceEventKey == "systemone.usage:stream":
+			if succeeded != nil {
+				t.Fatalf("duplicate successful observation: %+v", record.Observations)
+			}
+			succeeded = observation
+		}
 	}
-	if strings.Contains(observation.SourceEventKey, "sysone-ledger-k1") {
-		t.Fatalf("observation source leaks secret material: %q", observation.SourceEventKey)
+	if failed == nil {
+		t.Fatalf("failed-attempt observation missing from %+v", record.Observations)
+	}
+	if succeeded == nil {
+		t.Fatalf("successful provider-reported observation missing from %+v", record.Observations)
+	}
+	if strings.Contains(failed.SourceEventKey, "sysone-ledger-k1") {
+		t.Fatalf("observation source leaks secret material: %q", failed.SourceEventKey)
 	}
 	found := false
-	for _, measure := range observation.Measures {
+	for _, measure := range failed.Measures {
 		if measure.Key.Component == sdkmetering.ComponentInputToken && measure.Value != nil && measure.Value.CanonicalString() == "3/0" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("failed-attempt input quantity missing in %+v", observation.Measures)
+		t.Fatalf("failed-attempt input quantity missing in %+v", failed.Measures)
+	}
+	found = false
+	for _, measure := range succeeded.Measures {
+		if measure.Key.Component == sdkmetering.ComponentInputToken && measure.Value != nil && measure.Value.CanonicalString() == "11/0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("successful input quantity missing in %+v", succeeded.Measures)
+	}
+	found = false
+	for _, measure := range succeeded.Measures {
+		if measure.Key.Component == sdkmetering.ComponentOutputToken && measure.Value != nil && measure.Value.CanonicalString() == "5/0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("successful output quantity missing in %+v", succeeded.Measures)
 	}
 }
 

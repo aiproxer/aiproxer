@@ -5,23 +5,13 @@ import (
 	"sync"
 	"testing"
 
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
 func TestExecutor_PrepareRequest_LeakOnBillingIDFailure(t *testing.T) {
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-leak-test",
-			ReservedAmount: authorityInputAmount(10),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-leak-test", 10),
 	}
 
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
@@ -59,14 +49,7 @@ func TestExecutor_PrepareRequest_LeakOnBillingIDFailure(t *testing.T) {
 func TestPreStreamGuard_ConcurrentHandoffVsClose(t *testing.T) {
 	for i := range 200 {
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "reservation-concurrent",
-				ReservedAmount: authorityInputAmount(10),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("reservation-concurrent", 10),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		attachPhase6Coordinators(ex)

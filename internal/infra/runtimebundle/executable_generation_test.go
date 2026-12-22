@@ -72,7 +72,7 @@ func TestCompileStaticContributionAndPublishExecutable(t *testing.T) {
 
 func TestBuildPublishesExecutableWhenRegistrationsPresent(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production.RequestRegistrations = []authority.RequestRegistration{{
 		Descriptor: phase53Req{id: "quota"}.Describe(),

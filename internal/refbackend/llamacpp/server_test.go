@@ -10,6 +10,26 @@ import (
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/llamacpp"
 )
 
+// Claim: malformed JSON to POST /v1/chat/completions is rejected 400, never
+// silently served as a zero-value request. Source: Slice D D1 (strict
+// reference backends). Mutant: dropping the JSON-object check serves 200.
+func TestHandler_MalformedJSONReturns400(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))
+	t.Cleanup(srv.Close)
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":`))
+	req.Header.Set("Authorization", "Bearer llamacpp-test")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status: got %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+}
+
 func TestHandler_health(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))

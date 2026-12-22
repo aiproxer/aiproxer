@@ -14,14 +14,10 @@ import (
 // EncryptedContent) when negotiation did not reach minor 3 with the feature
 // enabled. Plain calls without those semantics remain backward-compatible.
 func RequireExactOpenResponsesABISupport(neg Negotiation, call aipapi.Call) error {
-	if !callRequiresExactOpenResponses(call) || promptCacheAliasUsesSemanticCarrier(neg, call) {
+	if !callRequiresExactOpenResponses(neg, call) {
 		return nil
 	}
 	return requireExactOpenResponsesNegotiation(neg)
-}
-
-func promptCacheAliasUsesSemanticCarrier(neg Negotiation, call aipapi.Call) bool {
-	return strings.TrimSpace(call.PromptCacheKey) != "" && len(call.SemanticExtensions) == 0 && ProxyOwnedSemanticExtensionsSupported(neg)
 }
 
 // RequireSemanticExtensionsABISupport rejects a required residual carrier when
@@ -73,37 +69,16 @@ func ProxyOwnedSessionIDSupported(neg Negotiation) bool {
 	return slices.Contains(neg.EnabledFeatures, FeatureProxyOwnedSessionID)
 }
 
-func callRequiresExactOpenResponses(call aipapi.Call) bool {
-	// PromptCacheKey is bridged to semantic_extensions_v1 when that explicit
-	// carrier is present; otherwise retain the v1.3 compatibility gate.
-	if strings.TrimSpace(call.PromptCacheKey) != "" && len(call.SemanticExtensions) == 0 {
+func callRequiresExactOpenResponses(neg Negotiation, call aipapi.Call) bool {
+	// PromptCacheKey is bridged to semantic_extensions_v1 when the carrier
+	// is negotiated; otherwise retain the v1.3 compatibility gate. The
+	// exemption applies only to the PromptCacheKey check itself, never to
+	// exact items or instruction parts in the same call.
+	if strings.TrimSpace(call.PromptCacheKey) != "" && len(call.SemanticExtensions) == 0 && !ProxyOwnedSemanticExtensionsSupported(neg) {
 		return true
 	}
 	for i := range call.Instructions {
 		if slices.ContainsFunc(call.Instructions[i].Parts, partRequiresExactOpenResponses) {
-			return true
-		}
-	}
-	if !call.HasItemAuthority() && call.Decision == nil {
-		normalized := call
-		if len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-			proj := normalized
-			proj.Instructions = nil
-			adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-				Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-				SupportsOpaqueExtensions: true,
-			})
-			if err != nil || !adapted.HasItemAuthority() {
-				// Unnormalizable legacy shapes (ordinary JSON, envelope tool
-				// calls) still need exact-field detection: fall back to the
-				// tolerant normalized text view, which carries reasoning
-				// parts without validation.
-				normalized.Instructions = nil
-				return slices.ContainsFunc(aipapi.NormalizedItems(normalized), itemRequiresExactOpenResponses)
-			}
-			normalized = adapted
-		}
-		if slices.ContainsFunc(normalized.Items, itemRequiresExactOpenResponses) {
 			return true
 		}
 	}

@@ -25,8 +25,11 @@ import (
 )
 
 const (
-	rpE2EModel     = "moonshot-v1-8k"
-	rpE2EAnthModel = "claude-3-5-haiku-20241022"
+	rpE2EModel = "moonshot-v1-8k"
+	// Thinking-capable model: pre-thinking Claude 3.5 ids declare no
+	// reasoning replay (anthropicmessages.ModelCapabilities), so a
+	// preservation restore to them would be stripped at admission.
+	rpE2EAnthModel = "claude-3-7-sonnet-20250219"
 	rpE2EFakeKey   = "sk-test-reasoning-e2e"
 	rpE2EAnthKey   = "sk-ant-test-reasoning-e2e"
 	// rpHarnessMaxTurnsPerSession is the reasoning store FIFO bound used by the

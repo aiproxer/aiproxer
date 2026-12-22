@@ -196,10 +196,13 @@ func fixtureFor(family Family, scenario Scenario) Fixture {
 		switch family {
 		case FamilyAnthropic:
 			// Anthropic reports input at message_start and output at
-			// message_delta; the canonical stream projects both, so input
-			// stays visible alongside the delta output/total.
+			// message_delta. The start frame (input 1, explicit output 0)
+			// synthesizes total 1; the output-only delta increment carries
+			// the merged-snapshot total, so the collected total is the
+			// inclusive input plus output (1+2=3), never the stale start
+			// snapshot.
 			base.WantInputTokens = 1
-			base.WantTotalTokens = 2
+			base.WantTotalTokens = 3
 		case FamilyOpenAIResponses:
 			base.WantInputTokens = 1
 		default:
@@ -232,10 +235,10 @@ func fixtureFor(family Family, scenario Scenario) Fixture {
 		base.WantTotalTokens = 3
 		switch family {
 		case FamilyAnthropic:
-			// Same split-usage projection as the usage scenario: start-only
-			// input stays visible alongside the delta output/total.
+			// Same split-usage projection as the usage scenario: the
+			// collected total is the inclusive input plus output.
 			base.WantInputTokens = 1
-			base.WantTotalTokens = 2
+			base.WantTotalTokens = 3
 		case FamilyOpenAIResponses:
 			base.WantInputTokens = 1
 		default:

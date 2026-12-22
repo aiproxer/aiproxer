@@ -13,7 +13,7 @@ import (
 
 func TestBuild_PublishesSnapshotGeneration(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Accounting.Pricing.CatalogVersion = "prices-v3"
 	cfg.Accounting.Pricing.Currency = "USD"
 	_, built := mustProcessAndCandidate(t, cfg, baseAuthorityOptions(t))
@@ -103,7 +103,7 @@ func (m *mutableUsageSource) set(ver string, err error) {
 func TestSnapshotController_RefreshPublishesNewerSourceVersions(t *testing.T) {
 	t.Parallel()
 	src := &mutableUsageSource{ver: "ent-v1"}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{UsageSnapshotSource: src}
 	_, built := mustProcessAndCandidate(t, cfg, opts)
@@ -142,7 +142,7 @@ func TestSnapshotController_ConcurrentRefreshesPublishInInvocationOrder(t *testi
 		},
 	}
 	close(src.release["ent-v1"])
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{UsageSnapshotSource: src}
 	_, built := mustProcessAndCandidate(t, cfg, opts)
@@ -183,9 +183,7 @@ func TestSnapshotController_ConcurrentRefreshesPublishInInvocationOrder(t *testi
 func TestSnapshotController_StartupSourceErrorExposesUnavailablePosture(t *testing.T) {
 	t.Parallel()
 	src := &mutableUsageSource{err: errors.New("management service unavailable")}
-	cfg := baseAuthorityConfig(false, "fail_closed")
-	// Static YAML would otherwise publish ready with SnapshotVersion.
-	cfg.Accounting.Authority.SnapshotVersion = "yaml-static-v1"
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{UsageSnapshotSource: src}
 	_, built := mustProcessAndCandidate(t, cfg, opts)
@@ -199,8 +197,8 @@ func TestSnapshotController_StartupSourceErrorExposesUnavailablePosture(t *testi
 	if cur.Usage.State != economics.SnapshotUnavailable && cur.State != economics.SnapshotDegraded && cur.State != economics.SnapshotUnavailable {
 		t.Fatalf("want unavailable/degraded posture, got usage.state=%s gen.state=%s", cur.Usage.State, cur.State)
 	}
-	if cur.Usage.Version == "yaml-static-v1" && cur.Usage.State == economics.SnapshotReady {
-		t.Fatal("must not silently keep static ready version as success")
+	if cur.Usage.State == economics.SnapshotReady {
+		t.Fatal("must not silently keep a ready usage plane after source error")
 	}
 }
 
@@ -208,7 +206,7 @@ func TestSnapshotController_StartupSourceErrorExposesUnavailablePosture(t *testi
 func TestSnapshotController_RefreshFailurePreservesPriorVersion(t *testing.T) {
 	t.Parallel()
 	src := &mutableUsageSource{ver: "ent-ok"}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{UsageSnapshotSource: src}
 	_, built, _ := processAndCandidateErr(t, cfg, opts)

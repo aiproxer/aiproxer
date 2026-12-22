@@ -74,9 +74,6 @@ func protectedDiagnosticsSurfaces(cfg *Config) []string {
 	if cfg.Routing.OverrideAdmin.Enabled {
 		out = append(out, "routing_override_admin")
 	}
-	if AuthorityQueryEffectivelyExposed(cfg) {
-		out = append(out, "accounting_authority_query")
-	}
 	if ControlPlaneQueryEffectivelyExposed(cfg) {
 		out = append(out, "control_plane_query")
 	}

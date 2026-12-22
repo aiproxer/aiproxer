@@ -21,10 +21,7 @@ import "time"
 // (idle reaping disabled), matching the [RuntimePoolConfig] contract that
 // only defines zero as disabled.
 func BoundedPoolConfig(cfg ConnectorConfig) RuntimePoolConfig {
-	idleTimeout := cfg.IdleTimeout
-	if idleTimeout < 0 {
-		idleTimeout = 0
-	}
+	idleTimeout := max(cfg.IdleTimeout, 0)
 	staleKillDelay := cfg.StaleKillDelay
 	if cfg.StaleKillDisabled {
 		staleKillDelay = 0

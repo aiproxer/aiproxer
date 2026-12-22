@@ -162,8 +162,15 @@ func TestBindTokenAccountingRuntime_compatibleInstancesUseDistinctLocalCounts(t 
 	if err != nil {
 		t.Fatalf("stream reconstruction: %v", err)
 	}
-	if stream.Reconciled.BillableUsage.InputTokens <= 0 {
-		t.Fatalf("stream reconstruction produced no input tokens: %+v", stream.Reconciled.BillableUsage)
+	hasInputTokens := false
+	for _, ev := range stream.Events {
+		if ev.Kind == aipapi.EventUsageDelta && ev.InputTokens > 0 {
+			hasInputTokens = true
+			break
+		}
+	}
+	if !hasInputTokens {
+		t.Fatalf("stream reconstruction produced no input tokens: %+v", stream.Events)
 	}
 }
 

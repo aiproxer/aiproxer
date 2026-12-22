@@ -66,9 +66,8 @@ type Inventory = Catalog
 // DefaultCatalog returns the canonical catalog of production persistence families
 // and shared database infrastructure, audited against current repository state.
 //
-// The usage-authority family moved to the Enterprise tree with task 6.1 Slice
-// A and the billing family with task 6.3; the Enterprise catalog composes this
-// catalog with the Enterprise billing components.
+// The Enterprise catalog composes this catalog with the Enterprise-owned
+// persistence components (charging ledger and native batch).
 func DefaultCatalog() Catalog {
 	return Catalog{
 		Components: []Component{

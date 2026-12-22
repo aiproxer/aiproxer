@@ -54,12 +54,7 @@ func validWindow(id string, in WindowDefinition) bool {
 			return false
 		}
 	}
-	for _, id := range in.Backends {
-		if id == "" {
-			return false
-		}
-	}
-	return true
+	return !slices.Contains(in.Backends, "")
 }
 
 func sameWindow(a, b WindowDefinition) bool {

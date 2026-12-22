@@ -17,13 +17,41 @@ import (
 
 const streamBody = `{"model":"gpt-5.3-codex-spark","stream":true,"input":[{"type":"message","role":"user","content":"hi"}]}`
 
-func setCodexHeaders(req *http.Request, token string) {
-	req.Header.Set("Authorization", "Bearer "+token)
+func setCodexHeaders(req *http.Request) {
+	req.Header.Set("Authorization", "Bearer sk-codex")
 	req.Header.Set("OpenAI-Beta", "responses=experimental")
 	req.Header.Set("originator", "aip-test")
 	req.Header.Set("Codex-Task-Type", "code")
 	req.Header.Set("conversation_id", "conv-1")
 	req.Header.Set("session_id", "sess-1")
+}
+
+// Claim: an empty or malformed JSON body to POST /responses is rejected
+// 400, never silently served as a zero-value request. Source: Slice D D1
+// (strict reference backends). Mutant: skipping Unmarshal on empty bodies
+// serves the success stream with an empty payload.
+func TestServer_MalformedJSONReturns400(t *testing.T) {
+	t.Parallel()
+	srv := refbackend.New(refbackend.Config{Token: "sk-codex", OutputText: "codex-ok"})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	for name, body := range map[string]string{"empty": "", "malformed": `{"model":`, "null": `null`, "array": `[]`, "scalar": `123`} {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/backend-api/codex/responses", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		setCodexHeaders(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := resp.StatusCode
+		_ = resp.Body.Close()
+		if code != http.StatusBadRequest {
+			t.Fatalf("%s body status: got %d, want %d", name, code, http.StatusBadRequest)
+		}
+	}
 }
 
 func TestServer_happyPath_streamsSSEAndCapturesRequest(t *testing.T) {
@@ -41,7 +69,7 @@ func TestServer_happyPath_streamsSSEAndCapturesRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setCodexHeaders(req, "sk-codex")
+	setCodexHeaders(req)
 	req.Header.Set("chatgpt-account-id", "acct-9")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -108,7 +136,7 @@ func TestServer_responsesPathAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setCodexHeaders(req, "sk-codex")
+	setCodexHeaders(req)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -133,7 +161,7 @@ func TestServer_missingAuthorization_401WhenTokenRequired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setCodexHeaders(req, "sk-codex")
+	setCodexHeaders(req)
 	req.Header.Del("Authorization")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -193,7 +221,7 @@ func TestServer_forced429_includesRetryAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setCodexHeaders(req, "sk-codex")
+	setCodexHeaders(req)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -215,7 +243,7 @@ func TestServer_forced429_includesRetryAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setCodexHeaders(req2, "sk-codex")
+	setCodexHeaders(req2)
 	resp2, err := http.DefaultClient.Do(req2)
 	if err != nil {
 		t.Fatal(err)

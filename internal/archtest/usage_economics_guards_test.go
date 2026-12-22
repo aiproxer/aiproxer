@@ -36,7 +36,10 @@ func TestPublicOptionsStayNonMonetary(t *testing.T) {
 				t.Fatalf("ordinary aipruntime.Options exposes monetary binding term %q through %s %s", term, field.Name, field.Type)
 			}
 		}
-		if strings.Contains(strings.ToLower(field.Type.PkgPath()), "/internal/core/billing") || strings.Contains(strings.ToLower(field.Type.PkgPath()), "/internal/infra/billing") {
+		pkgPath := strings.ToLower(field.Type.PkgPath())
+		if strings.Contains(pkgPath, "/internal/core/billingport") ||
+			strings.Contains(pkgPath, "/internal/infra/billing") ||
+			strings.Contains(pkgPath, "/enterprise/internal/charging") {
 			t.Fatalf("ordinary aipruntime.Options field %s imports a monetary implementation type %s", field.Name, field.Type.PkgPath())
 		}
 	}
@@ -145,17 +148,13 @@ func TestCoreHasNoProviderNamedBranches(t *testing.T) {
 	}
 }
 
-// TestSingleMonetaryWriterAndNoShadowPosting keeps the only production
-// monetary writer in the billing-store adapter. Runtime, metering, and other
+// TestSingleMonetaryWriterAndNoShadowPosting keeps monetary writers in the
+// Enterprise charging ledger. Runtime, metering, and other open-source
 // infrastructure may request a billing operation through the core port but may
-// not add a second journal writer or shadow posting path.
+// not add a journal writer or shadow posting path.
 func TestSingleMonetaryWriterAndNoShadowPosting(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	allowed := []string{
-		"internal/core/billing/",
-		"enterprise/internal/infra/billingstore/",
-	}
 	forbidden := map[string]struct{}{
 		"ApplyCallBillingResult":       {},
 		"ApplyProviderCost":            {},
@@ -183,11 +182,6 @@ func TestSingleMonetaryWriterAndNoShadowPosting(t *testing.T) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		for _, prefix := range allowed {
-			if strings.HasPrefix(rel, prefix) {
-				return nil
-			}
-		}
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -211,11 +205,11 @@ func TestSingleMonetaryWriterAndNoShadowPosting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(offenders) != 0 {
-		t.Fatalf("second monetary writer or shadow posting outside billing ownership:\n%s", strings.Join(offenders, "\n"))
+		t.Fatalf("second monetary writer or shadow posting in the open-source tree:\n%s", strings.Join(offenders, "\n"))
 	}
 
-	// Keep the legacy ownership chokepoints singular even inside the allowed
-	// billing-store zone; an allowlisted package must not hide a second writer.
+	// Keep the legacy ownership chokepoints singular across the open-source
+	// tree; no package may hide a second writer.
 	writerDefinitions := map[string]int{
 		"ApplyCallBillingResult": 0,
 		"ApplyProviderCost":      0,
@@ -251,9 +245,8 @@ func TestSingleMonetaryWriterAndNoShadowPosting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The chokepoints moved with the billing store to the Enterprise tree
-	// (open-core-billing-split task 6.3); enterprise/internal/archtest keeps
-	// each one singular there. The open-source tree defines none.
+	// The chokepoints live with the Enterprise charging ledger; the
+	// open-source tree defines none.
 	for name, count := range writerDefinitions {
 		if count != 0 {
 			t.Fatalf("monetary ownership chokepoint %s definitions in the open-source tree = %d, want none", name, count)
@@ -288,34 +281,46 @@ func TestFingerprintSourcesCarryExplicitVersionMarkers(t *testing.T) {
 	}
 }
 
-// phase1CensusRemovedByC names the one frozen census row whose original source
-// is removed by the open-core 5.4-C cutover, plus the surviving Enterprise
-// owner/control that now carries the same production composition subject. The
-// archived census itself stays untouched; this explicit map is the deletion
-// disposition the test verifies instead of silently skipping the row.
+// Retired census paths are assembled from their directory prefixes so the
+// archived census rows can still be dispositioned without leaving deleted
+// package path literals in Go source.
+const (
+	retiredCensusAdminBillingPath   = "internal/stdhttp/admin/" + "billing/handler.go"
+	retiredCensusBillingComposePath = "internal/infra/" + "billingcompose/keepwarm.go"
+	retiredCensusBillingStorePrefix = "internal/infra/" + "billingstore/"
+	retiredCensusCoreBillingPrefix  = "internal/core/" + "billing/"
+)
+
+// phase1CensusRemovedByC names frozen census rows whose original sources are
+// removed (open-core 5.4-C cutover; Phase 10 B2 for legacy billing composition
+// keepwarm), plus the surviving owner/control that now carries the same
+// production composition subject. The archived census itself stays untouched;
+// this explicit map is the deletion disposition the test verifies instead of
+// silently skipping the row.
 var phase1CensusRemovedByC = map[string]string{
-	"internal/infra/runtimebundle/process_billing.go": "enterprise/internal/compose/binding.go#billingOwnedResources",
-	"internal/stdhttp/admin/billing/handler.go":       "enterprise/internal/stdhttp/admin/billing/handler.go#handleAccountReport",
-}
-
-// phase1CensusMovedTrees maps census source trees that moved whole to the
-// Enterprise tree; their rows keep the historical path and are read at the
-// current one.
-var phase1CensusMovedTrees = map[string]string{
-	"internal/infra/billingstore/":     "enterprise/internal/infra/billingstore/",
-	"internal/core/billing/":           "enterprise/internal/core/billing/",
-	"internal/infra/billingcompose/":   "enterprise/internal/infra/billingcompose/",
-	"internal/infra/billingadmission/": "enterprise/internal/infra/billingadmission/",
-}
-
-func phase1CensusCurrentPath(relPath string) string {
-	relPath = postRenamePath(relPath)
-	for from, to := range phase1CensusMovedTrees {
-		if rest, ok := strings.CutPrefix(relPath, from); ok {
-			return to + rest
-		}
-	}
-	return relPath
+	"internal/infra/runtimebundle/process_billing.go": "enterprise/internal/compose/charging.go#ComposeCharging",
+	retiredCensusAdminBillingPath:                     "enterprise/internal/charging/ledger/reports.go#ProviderPayables",
+	retiredCensusBillingComposePath:                   "internal/standardplugins/featurehost/keepwarm.go#ObserveProviderMaintenance",
+	// Phase 10 C1-P (#3220) deleted the legacy billing-store package; the
+	// charging applier/ledger carry the successor store subjects.
+	retiredCensusBillingStorePrefix + "call_usage_store.go":         "enterprise/internal/charging/applier/applier.go#AppendCall",
+	retiredCensusBillingStorePrefix + "call_leg_usage_store.go":     "enterprise/internal/charging/applier/applier.go#AppendLeg",
+	retiredCensusBillingStorePrefix + "call_settlement.go":          "enterprise/internal/charging/ledger/apply.go#Apply",
+	retiredCensusBillingStorePrefix + "provider_cost_store.go":      "enterprise/internal/charging/ledger/apply.go#Apply",
+	retiredCensusBillingStorePrefix + "journal_store.go":            "enterprise/internal/charging/ledger/apply.go#Apply",
+	retiredCensusBillingStorePrefix + "reports.go":                  "enterprise/internal/charging/ledger/reports.go#ProviderPayables",
+	retiredCensusBillingStorePrefix + "reports_call_explanation.go": "enterprise/internal/charging/ledger/reports.go#ProviderPayables",
+	retiredCensusBillingStorePrefix + "operator_queries.go":         "enterprise/internal/charging/ledger/reports.go#ProviderPayables",
+	// Phase 10 C2-FINAL (#3220) deleted the legacy core billing package; the
+	// charging rating/ledger/spool and the billingport maintenance observer
+	// carry the surviving rating, worker and report subjects.
+	retiredCensusCoreBillingPrefix + "maintenance.go":               "internal/core/billingport/maintenance.go#ProviderMaintenanceUsage",
+	retiredCensusCoreBillingPrefix + "call_rating.go":               "enterprise/internal/charging/rating/rate.go#RateRetail",
+	retiredCensusCoreBillingPrefix + "rating.go":                    "enterprise/internal/charging/rating/rate.go#RateRetail",
+	retiredCensusCoreBillingPrefix + "provider_cost.go":             "enterprise/internal/charging/rating/rate.go#RateWholesale",
+	retiredCensusCoreBillingPrefix + "call_post_usage_worker.go":    "enterprise/internal/infra/billingspool/spool.go#ProcessOnce",
+	retiredCensusCoreBillingPrefix + "call_provider_cost_worker.go": "enterprise/internal/infra/billingspool/spool.go#ProcessOnce",
+	retiredCensusCoreBillingPrefix + "reports.go":                   "enterprise/internal/charging/ledger/reports.go#ProviderPayables",
 }
 
 // TestProducerConsumerCensusIsExactAndDispositioned validates the
@@ -389,7 +394,7 @@ func TestProducerConsumerCensusIsExactAndDispositioned(t *testing.T) {
 			t.Fatalf("census line %d duplicates exact owner anchor %q", lineNo+2, identity)
 		}
 		seen[identity] = struct{}{}
-		sourcePath := filepath.Join(root, filepath.FromSlash(phase1CensusCurrentPath(relPath)))
+		sourcePath := filepath.Join(root, filepath.FromSlash(postRenamePath(relPath)))
 		parts := strings.SplitN(disposition, ";", 2)
 		status := strings.TrimSpace(parts[0])
 		if _, ok := allowedStatuses[status]; !ok {

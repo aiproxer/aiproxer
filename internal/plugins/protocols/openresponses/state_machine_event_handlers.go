@@ -95,14 +95,33 @@ func (sm *StateMachine) trajectoryHasItemID(id string) bool {
 
 func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) error {
 	// EventReasoningPart carries one complete historical reasoning part, so
-	// it always opens its own item: a second part must never overwrite the
-	// previous part's payload or inherit its identity. A progressive
-	// reasoning event after a complete part likewise opens a new item
-	// (activeReasoningPartComplete): appending delta text to the completed
-	// part would merge two distinct segments under the part's identity.
-	// Delta-origin items keep accumulating: their signature/opaque deltas
-	// belong to the same streamed block.
-	if sm.activeItem == nil || sm.activeItem.Kind != aipapi.ItemKindReasoning || ev.Kind == aipapi.EventReasoningPart || sm.activeReasoningPartComplete {
+	// it always opens its own item. A progressive reasoning event after a
+	// complete part likewise opens a new item (activeReasoningPartComplete).
+	// Delta-origin items accumulate within one streamed block: a signature
+	// terminates a thinking block, and a complete redacted_thinking
+	// envelope is a standalone block. Non-envelope opaque deltas keep
+	// appending (compat completed-part translation, fragmented streams).
+	opensNewBlock := ev.Kind == aipapi.EventReasoningPart || sm.activeReasoningPartComplete
+	// Cache the envelope verdict: the split and terminate checks must
+	// agree, and each payload is classified only once.
+	redactedEnvelope, redactedEnvelopeChecked := false, false
+	if !opensNewBlock && sm.activeItem != nil && sm.activeItem.Kind == aipapi.ItemKindReasoning && sm.activeItem.Reasoning != nil && sm.activeItem.Reasoning.Reasoning != nil {
+		part := sm.activeItem.Reasoning.Reasoning
+		switch ev.Kind {
+		case aipapi.EventReasoningDelta:
+			opensNewBlock = part.Signature != "" || (sm.signatureBuilders[sm.activeItemIdx] != nil && len(sm.signatureBuilders[sm.activeItemIdx].data) > 0)
+		case aipapi.EventReasoningOpaqueDelta:
+			// An envelope splits only when the active item carries payload.
+			textPending := part.Text != "" || (sm.reasoningBuilders[sm.activeItemIdx] != nil && len(sm.reasoningBuilders[sm.activeItemIdx].data) > 0)
+			sigPending := part.Signature != "" || (sm.signatureBuilders[sm.activeItemIdx] != nil && len(sm.signatureBuilders[sm.activeItemIdx].data) > 0)
+			if textPending || sigPending || len(part.Opaque) > 0 {
+				redactedEnvelope = isRedactedThinkingEnvelope(ev.Opaque)
+				redactedEnvelopeChecked = true
+				opensNewBlock = redactedEnvelope
+			}
+		}
+	}
+	if sm.activeItem == nil || sm.activeItem.Kind != aipapi.ItemKindReasoning || opensNewBlock {
 		if err := sm.closeActiveContentPart(events); err != nil {
 			return err
 		}
@@ -171,15 +190,47 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 	if sm.activeItem.Reasoning == nil || sm.activeItem.Reasoning.Reasoning == nil {
 		return &SequenceError{Code: "reasoning_item_missing", Event: string(ev.Kind), Sequence: sm.sequenceNum, Message: "reasoning item payload is unavailable", Err: ErrInvalidLifecycleState}
 	}
-	sm.touchItem(sm.activeItemIdx)
-	// Rebind after touchItem: the snapshot stores a deep copy for rollback,
-	// while the active pointer remains the live trajectory item.
+	// Rebind to the live trajectory item: the item-open block above may
+	// have appended (and reallocated) the trajectory. Per-case journaling
+	// below stays narrow: text/signature deltas journal only their
+	// builders, a complete part always opens a fresh item that rollback
+	// truncates, and only the opaque delta mutates the retained part in
+	// place, so only it journals an item copy (touchItem in its case).
 	sm.activeItem = &sm.trajectory[sm.activeItemIdx]
 	part := sm.activeItem.Reasoning.Reasoning
 	switch ev.Kind {
 	case aipapi.EventReasoningPart:
 		if ev.Reasoning == nil {
 			return &SequenceError{Code: "reasoning_part_missing", Event: string(ev.Kind), Sequence: sm.sequenceNum, Message: "reasoning part payload is unavailable", Err: ErrInvalidLifecycleState}
+		}
+		// Responses-dialect parts dual-carry canonical exact fields next
+		// to the opaque envelope; the envelope must not ride onto the
+		// OpenResponses wire (delta events or nested opaque fields).
+		// Share the drop rule with the request encoder. Computed before
+		// mutation so the payload reserve below charges only retained
+		// carriers: reserveItemBytes at item open charged only the empty
+		// skeleton, so without this the complete payload bypassed the
+		// resource budget entirely (progressive deltas are charged).
+		skipOpaque := dropsDualCarriedResponsesOpaque(ev.Reasoning)
+		if err := sm.reserveEncodedDelta(ev.Reasoning.Text); err != nil {
+			return err
+		}
+		if err := sm.reserveEncodedDelta(ev.Reasoning.Signature); err != nil {
+			return err
+		}
+		if err := sm.reserveBytes(len(ev.Reasoning.Summary)); err != nil {
+			return err
+		}
+		if err := sm.reserveBytes(len(ev.Reasoning.Content)); err != nil {
+			return err
+		}
+		if err := sm.reserveBytes(len(ev.Reasoning.EncryptedContent)); err != nil {
+			return err
+		}
+		if !skipOpaque {
+			if err := sm.reserveBytes(len(ev.Reasoning.Opaque)); err != nil {
+				return err
+			}
 		}
 		part.Dialect = ev.Reasoning.Dialect
 		if ev.Reasoning.Status != "" {
@@ -192,11 +243,6 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 		part.ID = sm.activeItem.ID
 		part.Text = ev.Reasoning.Text
 		part.Signature = ev.Reasoning.Signature
-		// Responses-dialect parts dual-carry canonical exact fields next
-		// to the opaque envelope; the envelope must not ride onto the
-		// OpenResponses wire (delta events or nested opaque fields).
-		// Share the drop rule with the request encoder.
-		skipOpaque := dropsDualCarriedResponsesOpaque(ev.Reasoning)
 		if skipOpaque {
 			part.Opaque = part.Opaque[:0]
 			// The trajectory part now carries exact fields without the
@@ -245,7 +291,38 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 			Delta: ev.Delta,
 		})
 	case aipapi.EventReasoningSignatureDelta:
-		part.Signature += ev.Signature
+		// Charge the signature to the resource budget and accumulate it
+		// in a builder like reasoning text: += on part.Signature copies
+		// the whole prefix per delta and never charged the budget. The
+		// accumulated length is also bounded by the canonical per-part
+		// signature cap, which the 16 MiB resource budget alone does not
+		// imply: materializing an over-cap part would produce a
+		// ReasoningPart that aipapi validation rejects on replay.
+		accumulated := len(part.Signature)
+		if builder := sm.signatureBuilders[sm.activeItemIdx]; builder != nil {
+			accumulated = len(builder.data)
+		}
+		if len(ev.Signature) > aipapi.MaxReasoningSignatureBytes-accumulated {
+			return &LimitExceededError{
+				Param:   "reasoning_signature_size",
+				Limit:   aipapi.MaxReasoningSignatureBytes,
+				Actual:  accumulated + len(ev.Signature),
+				Message: "accumulated reasoning signature exceeds canonical limit",
+				Err:     ErrLimitExceeded,
+			}
+		}
+		if err := sm.reserveEncodedDelta(ev.Signature); err != nil {
+			return err
+		}
+		builder := sm.signatureBuilders[sm.activeItemIdx]
+		builderPresent := builder != nil
+		if builder == nil {
+			builder = &deltaBuffer{}
+			builder.WriteString(part.Signature)
+			sm.signatureBuilders[sm.activeItemIdx] = builder
+		}
+		sm.journalSignatureBuffer(sm.activeItemIdx, builder, builderPresent)
+		builder.WriteString(ev.Signature)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.signature.delta",
 			SequenceNumber: sm.nextSeq(),
@@ -255,6 +332,15 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 			Signature: ev.Signature,
 		})
 	case aipapi.EventReasoningOpaqueDelta:
+		// Charge opaque bytes to the resource budget like every other
+		// reasoning carrier before retaining them.
+		if err := sm.reserveBytes(len(ev.Opaque)); err != nil {
+			return err
+		}
+		// The append below mutates the retained trajectory part in place
+		// (unlike the builder-journaled text/signature deltas), so the
+		// item copy must be journaled for rollback.
+		sm.touchItem(sm.activeItemIdx)
 		part.Opaque = append(part.Opaque, ev.Opaque...)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.opaque.delta",
@@ -264,6 +350,10 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 			ContentIndex: 0, ContentIndexSet: true,
 			Opaque: append([]byte(nil), ev.Opaque...),
 		})
+		if redactedEnvelope || (!redactedEnvelopeChecked && isRedactedThinkingEnvelope(ev.Opaque)) {
+			// A complete redacted envelope terminates its item.
+			sm.activeReasoningPartComplete = true
+		}
 	}
 
 	return nil

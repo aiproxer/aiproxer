@@ -21,7 +21,11 @@ func (s *Service) Describe(context.Context) (backendplugin.PluginDescriptor, err
 		PluginID:      "com.aiproxer.backend.localstub",
 		Version:       "0.1.0",
 		BuildID:       "localdev",
-		Features:      []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureRawToolResult}},
+		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureOrderedItems},
+			{Name: backendplugin.FeatureRawToolResult},
+			{Name: backendplugin.FeatureAccountingEvidence},
+		},
 		Factories: []backendplugin.FactoryDescriptor{{
 			Kind:                     FactoryKind,
 			DisplayName:              "Local Stub",
@@ -52,12 +56,13 @@ func (s *Service) Configure(_ context.Context, req backendplugin.ConfigureReques
 	if err != nil {
 		return nil, err
 	}
-	return &instance{cfg: cfg, id: req.InstanceID}, nil
+	return &instance{cfg: cfg, id: req.InstanceID, accountingEvidence: backendplugin.AccountingEvidenceNegotiated(req.Negotiation)}, nil
 }
 
 type instance struct {
-	cfg Config
-	id  string
+	cfg                Config
+	id                 string
+	accountingEvidence bool
 }
 
 func (i *instance) Resolve(context.Context, *string) (backendplugin.ResolvedProfile, error) {
@@ -128,6 +133,23 @@ func (i *instance) Execute(stream backendplugin.ExecuteStream) error {
 	}
 	seq := uint64(1)
 	for _, ev := range canonicalEvents(i.cfg) {
+		if i.accountingEvidence && ev.Kind == backendplugin.EventUsageDelta {
+			in := int64(i.cfg.InputTokens)
+			out := int64(i.cfg.OutputTokens)
+			total := in + out
+			evidence := backendplugin.AccountingEvidence{
+				InputTokens: &in, OutputTokens: &out, TotalTokens: &total,
+				Presence:  backendplugin.UsagePresence{InputTokens: true, OutputTokens: true, TotalTokens: true},
+				Source:    backendplugin.AccountingSourceProviderReported,
+				Authority: backendplugin.AccountingAuthorityAuthoritative,
+				Plane:     backendplugin.AccountingPlaneProviderBillable,
+				DedupeKey: "localstub.usage:stream",
+			}
+			if err := stream.Send(backendplugin.ServerFrame{Kind: backendplugin.ServerFrameAccountingEvidence, Sequence: seq, Accounting: &evidence}); err != nil {
+				return err
+			}
+			seq++
+		}
 		if err := stream.Send(backendplugin.ServerFrame{
 			Kind: backendplugin.ServerFrameEvent, Sequence: seq, Event: ev,
 		}); err != nil {

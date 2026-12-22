@@ -12,21 +12,18 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/streamrecovery"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/completion"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // TestCentralizedResponseFinishedAuthority is the centralized regression gate for the
 // usage-authority leak class on response_finished completion paths. After the refactor
 // every response_finished completion path finalizes authority through the single
-// finalizeResponseFinishedAuthority chokepoint (settle, with a ReleaseKindLosing fallback
+// finalizeResponseFinishedAuthority chokepoint (settle, with a losing disposition fallback
 // when settle fails), instead of each site hand-rolling its own inline settle+release.
 //
 // Each subtest stages a reserved authority whose Settle fails and asserts the reservation
-// is RELEASED with ReleaseKindLosing (not leaked until the accounting window resets). The
+// is RELEASED with losing disposition (not leaked until the accounting window resets). The
 // settle-success variants assert a single Final settle with no release. The popGateDrainHead
 // cases cover the site that leaked before centralization (it had no finalization at all).
 // The idle-recovery cases assert the new deferred routing: handleRecvError leaves the finish
@@ -41,28 +38,14 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 
 	makeFailingSettleAuth := func() *recordingAuthorityService {
 		return &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  reservationID,
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			settleErr: errors.New("settle boom"),
-			status:    controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision(reservationID, 7),
+			settleErr:   errors.New("settle boom"),
 		}
 	}
 
 	makeSuccessSettleAuth := func() *recordingAuthorityService {
 		return &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  reservationID,
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision(reservationID, 7),
 		}
 	}
 
@@ -81,7 +64,7 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 				traceID:  "trace-centralized",
 				aLegID:   aLegID,
 			}),
-			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-centralized", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-centralized", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 			responsePipeline: newResponsePipeline(),
 		}
 		bindTestRuntimeOwners(rs, ex)
@@ -92,7 +75,7 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 		return accountingstream.New(&stubStreamCounter{
 			call:   accountingapp.CountResult{InputTokens: 7, TotalTokens: 7},
 			output: accountingapp.CountResult{OutputTokens: 3, TotalTokens: 10},
-		}, accountingstream.Config{})
+		})
 	}
 
 	// attachPassthroughGate wires a runtime snapshot with the package-local passthrough gate so a
@@ -116,18 +99,15 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 		if auth.settleCalls.Load() != 1 {
 			t.Fatalf("settle calls = %d, want 1 (single failed final settle)", auth.settleCalls.Load())
 		}
-		if got := auth.lastSettle(); got.Kind != usagelimit.SettlementKindFinal {
+		if got := auth.lastSettle(); got.Kind != "final" {
 			t.Fatalf("settle kind = %q, want final", got.Kind)
 		}
 		if auth.releaseCalls.Load() != 1 {
 			t.Fatalf("release calls = %d, want 1 (reservation must be released when final settle failed, not leaked)", auth.releaseCalls.Load())
 		}
 		rel := auth.lastRelease()
-		if rel.Kind != usagelimit.ReleaseKindLosing {
-			t.Fatalf("release kind = %q, want %q", rel.Kind, usagelimit.ReleaseKindLosing)
-		}
-		if rel.ReservationID != reservationID {
-			t.Fatalf("release reservation ID = %q, want %q", rel.ReservationID, reservationID)
+		if testReleaseReservationID(rel) != reservationID {
+			t.Fatalf("release reservation ID = %q, want %q", testReleaseReservationID(rel), reservationID)
 		}
 		if !testAttemptSession(rs).authority.Settled() {
 			t.Fatal("expected authoritySettled=true after fallback release so later handlers cannot double-release")
@@ -139,7 +119,7 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 		if auth.settleCalls.Load() != 1 {
 			t.Fatalf("settle calls = %d, want 1 (single final settle)", auth.settleCalls.Load())
 		}
-		if got := auth.lastSettle(); got.Kind != usagelimit.SettlementKindFinal {
+		if got := auth.lastSettle(); got.Kind != "final" {
 			t.Fatalf("settle kind = %q, want final", got.Kind)
 		}
 		if auth.releaseCalls.Load() != 0 {
@@ -354,7 +334,7 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 				traceID:  "trace-centralized-idle",
 				aLegID:   aLegID,
 			}),
-			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-centralized-idle", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(start)),
+			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-centralized-idle", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(start)),
 			responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: "hello"}}},
 			recovery: &recoveryController{recoverPolicy: streamrecovery.NewPolicy(streamrecovery.Config{
 				Enabled:     true,

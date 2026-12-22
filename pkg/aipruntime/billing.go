@@ -109,6 +109,7 @@ func buildCommon(ctx context.Context, opts Options, implyBilling bool, apply fun
 		LogWriter:              logOut,
 		Production:             prod,
 		HandlerComposer:        composer,
+		HTTPClient:             opts.HTTPClient,
 		HostAdmission:          opts.HostAdmission,
 		EnterpriseCapabilities: norm.EnterpriseCapabilities,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
@@ -167,7 +168,6 @@ func stockProduction(opts Options, norm normalizedProduction) runtimebundle.Prod
 		PolicyObservers:                    opts.PolicyObservers,
 		OnGenerationPublished:              opts.OnGenerationPublished,
 		FeatureHostRegistrations:           norm.FeatureHostRegistrations,
-		UsageLimits:                        opts.UsageLimits,
 		IngressAdmission:                   ingress,
 		AdminMounts:                        norm.AdminMounts,
 		RegisterStartupMetrics:             opts.RegisterStartupMetrics,

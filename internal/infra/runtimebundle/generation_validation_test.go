@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -349,7 +351,7 @@ plugins:
 			return b, nil
 		})
 	}
-	path := writeUsageLimitHostConfig(t, fmt.Sprintf(base, "startup-invalid", true))
+	path := writeHostConfig(t, fmt.Sprintf(base, "startup-invalid", true))
 	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{ConfigPath: path, LogWriter: io.Discard, HandlerComposer: stdhttp.ComposeStandardHTTP, RegistrySetup: setup})
 	if host != nil {
 		hostServeCleanup(t, host)
@@ -361,7 +363,7 @@ plugins:
 	if len(lives) != 1 || lives[0].stops.Load() != 1 {
 		t.Fatalf("startup rollback leaked: lives=%d", len(lives))
 	}
-	path = writeUsageLimitHostConfig(t, fmt.Sprintf(base, "old-generation", false))
+	path = writeHostConfig(t, fmt.Sprintf(base, "old-generation", false))
 	host, err = runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{ConfigPath: path, LogWriter: io.Discard, HandlerComposer: stdhttp.ComposeStandardHTTP, RegistrySetup: setup})
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +375,7 @@ plugins:
 	}
 	defer old.Release()
 	before := proofs[1].Participants()
-	result := publishUsageLimitReload(t, host, path, fmt.Sprintf(base, "bad-generation", true))
+	result := publishHostReload(t, host, path, fmt.Sprintf(base, "bad-generation", true))
 	if result.Category == sdkreload.ResultPublished {
 		t.Fatalf("invalid reload published: %+v", result)
 	}
@@ -383,7 +385,7 @@ plugins:
 	if len(lives) != 3 || lives[2].stops.Load() != 1 || lives[1].stops.Load() != 0 {
 		t.Fatal("failed candidate cleanup touched serving resources")
 	}
-	result = publishUsageLimitReload(t, host, path, fmt.Sprintf(base, "new-generation", false))
+	result = publishHostReload(t, host, path, fmt.Sprintf(base, "new-generation", false))
 	if result.Category != sdkreload.ResultPublished {
 		t.Fatalf("valid reload: %+v", result)
 	}
@@ -542,4 +544,25 @@ func TestCompileGeneration_ProofUsesExecutionOrderAndInstalledReleaseRoles(t *te
 			}
 		})
 	}
+}
+
+func writeHostConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "host.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func publishHostReload(t *testing.T, host *runtimebundle.Host, path, body string) sdkreload.Result {
+	t.Helper()
+	candidate := filepath.Join(t.TempDir(), "candidate.yaml")
+	if err := os.WriteFile(candidate, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTestFile(candidate, path); err != nil {
+		t.Fatal(err)
+	}
+	return host.Reload(t.Context(), sdkreload.Trigger{Kind: sdkreload.TriggerAPI, AcceptedAt: time.Now().UTC(), SafeActor: "generation-validation-test"})
 }

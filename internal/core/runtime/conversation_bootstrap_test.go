@@ -334,8 +334,8 @@ func TestConversationBootstrap_FailureBeforeSnapshot(t *testing.T) {
 		t.Run(map[bool]string{false: "detached", true: "secure"}[secure], func(t *testing.T) {
 			reader := &countingReader{}
 			ex, _ := newSecureExecutorForCV(t, reader, extensions.SnapshotOptions{})
-			authority := &sequencingAuthorityRecorder{}
-			ex.UsageAuthority = authority
+			authority := &recordingAuthorityService{admitResult: testReserveRequestDecision("req-bootstrap")}
+			installTestAttemptAuthority(ex, authority)
 			attachPhase6Coordinators(ex)
 			ex.ConversationBootstrap = func(context.Context, string, *aipapi.Call, func() (InitialModelIntent, error)) (string, error) {
 				return "", errors.New("storage refused")

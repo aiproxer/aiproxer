@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	sharedjson "github.com/aiproxer/aiproxer/internal/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
@@ -156,6 +157,8 @@ type DecodedCreate struct {
 	continuation       *continuationTurn
 	degradations       []diag.ProtocolDegradation
 	statelessCodex     bool
+	// continuationConstraint pins the stored parent lineage this turn replays.
+	continuationConstraint *routing.ContinuationConstraint
 }
 
 func responsesStoreFalseKey(strictStore bool) string {

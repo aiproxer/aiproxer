@@ -2,9 +2,12 @@ package bedrock
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -53,6 +56,12 @@ type converseStream struct {
 	closed      bool
 	afterFinish bool
 
+	// anthropicFamily is true when the candidate model is an
+	// Anthropic-family Bedrock model. Only then are signature and
+	// redacted reasoning deltas labeled as Anthropic dialect artifacts;
+	// other families' members are not captured as Anthropic history.
+	anthropicFamily bool
+
 	activeToolID string
 	// stopReason holds the messageStop stopReason until the channel closes and
 	// the terminal is emitted.
@@ -78,7 +87,7 @@ func (s *converseStream) terminalEvent() aipapi.Event {
 	return ev
 }
 
-func newConverseStream(sdk *bedrockruntime.ConverseStreamEventStream, maxPending int) aipapi.ManagedEventStream {
+func newConverseStream(sdk *bedrockruntime.ConverseStreamEventStream, maxPending int, anthropicFamily bool) aipapi.ManagedEventStream {
 	if sdk == nil {
 		return aipapi.NewFixedEventStream(nil)
 	}
@@ -86,6 +95,7 @@ func newConverseStream(sdk *bedrockruntime.ConverseStreamEventStream, maxPending
 		sdk:                    sdk,
 		ch:                     sdk.Events(),
 		pending:                stream.NewPendingEventQueue(maxPending),
+		anthropicFamily:        anthropicFamily,
 		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
 	}
 }
@@ -186,17 +196,8 @@ func (s *converseStream) handleOutput(out types.ConverseStreamOutput) error {
 	switch v := out.(type) {
 	case *types.ConverseStreamOutputMemberMessageStart:
 		if v.Value.Role == types.ConversationRoleAssistant {
-			if !s.sawResponse {
-				s.sawResponse = true
-				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
-					return err
-				}
-			}
-			if !s.sawMessage {
-				s.sawMessage = true
-				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
-					return err
-				}
+			if err := s.ensureStreamStarted(); err != nil {
+				return err
 			}
 		}
 	case *types.ConverseStreamOutputMemberContentBlockStart:
@@ -272,17 +273,8 @@ func (s *converseStream) handleBlockStart(ev types.ContentBlockStartEvent) error
 			return nil
 		}
 		s.activeToolID = id
-		if !s.sawResponse {
-			s.sawResponse = true
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
-				return err
-			}
-		}
-		if !s.sawMessage {
-			s.sawMessage = true
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
-				return err
-			}
+		if err := s.ensureStreamStarted(); err != nil {
+			return err
 		}
 		return s.pending.Push(aipapi.Event{
 			Kind:       aipapi.EventToolCallStarted,
@@ -300,17 +292,8 @@ func (s *converseStream) handleBlockDelta(ev types.ContentBlockDeltaEvent) error
 		if d.Value == "" {
 			return nil
 		}
-		if !s.sawResponse {
-			s.sawResponse = true
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
-				return err
-			}
-		}
-		if !s.sawMessage {
-			s.sawMessage = true
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
-				return err
-			}
+		if err := s.ensureStreamStarted(); err != nil {
+			return err
 		}
 		return s.pending.Push(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: d.Value})
 	case *types.ContentBlockDeltaMemberToolUse:
@@ -320,17 +303,8 @@ func (s *converseStream) handleBlockDelta(ev types.ContentBlockDeltaEvent) error
 		if s.activeToolID == "" {
 			return nil
 		}
-		if !s.sawResponse {
-			s.sawResponse = true
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
-				return err
-			}
-		}
-		if !s.sawMessage {
-			s.sawMessage = true
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
-				return err
-			}
+		if err := s.ensureStreamStarted(); err != nil {
+			return err
 		}
 		return s.pending.Push(aipapi.Event{
 			Kind:       aipapi.EventToolCallArgsDelta,
@@ -338,34 +312,77 @@ func (s *converseStream) handleBlockDelta(ev types.ContentBlockDeltaEvent) error
 			Delta:      *d.Value.Input,
 		})
 	case *types.ContentBlockDeltaMemberReasoningContent:
-		if txt := reasoningDeltaTextFromUnion(d.Value); txt != "" {
-			if !s.sawResponse {
-				s.sawResponse = true
-				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
-					return err
-				}
-			}
-			if !s.sawMessage {
-				s.sawMessage = true
-				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
-					return err
-				}
-			}
-			return s.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: txt})
-		}
-		return nil
+		return s.handleReasoningContentDelta(d.Value)
 	default:
 		return nil
 	}
 }
 
-func reasoningDeltaTextFromUnion(delta types.ReasoningContentBlockDelta) string {
+// handleReasoningContentDelta captures Converse reasoning deltas into
+// canonical events. The caller holds s.mu. Signature and redacted members
+// are Anthropic-dialect artifacts, so they are captured only for
+// Anthropic-family candidates (s.anthropicFamily): preservation then sees
+// signed/opaque history instead of signature-less text mislabeled as a
+// chat dialect, and a foreign family's members are never stored as
+// Anthropic history a later Claude attempt would replay.
+func (s *converseStream) handleReasoningContentDelta(delta types.ReasoningContentBlockDelta) error {
 	switch x := delta.(type) {
 	case *types.ReasoningContentBlockDeltaMemberText:
-		return x.Value
+		if x.Value == "" {
+			return nil
+		}
+		if err := s.ensureStreamStarted(); err != nil {
+			return err
+		}
+		return s.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: x.Value})
+	case *types.ReasoningContentBlockDeltaMemberSignature:
+		if !s.anthropicFamily || x.Value == "" {
+			return nil
+		}
+		if err := s.ensureStreamStarted(); err != nil {
+			return err
+		}
+		return s.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningSignatureDelta, Signature: x.Value})
+	case *types.ReasoningContentBlockDeltaMemberRedactedContent:
+		if !s.anthropicFamily {
+			return nil
+		}
+		if !utf8.Valid(x.Value) {
+			// The canonical envelope is string-typed: marshaling invalid
+			// bytes would silently substitute replacement characters and
+			// store corrupted ciphertext as valid redacted history. Drop
+			// the artifact (explicitly logged, content-free) and keep the
+			// visible stream alive.
+			slog.Default().Warn("bedrock: dropping redacted_thinking delta whose blob is not valid UTF-8")
+			return nil
+		}
+		opaque, err := canonicalRedactedOpaque(string(x.Value))
+		if err != nil {
+			return fmt.Errorf("bedrock: redacted_thinking opaque: %w", err)
+		}
+		if err := s.ensureStreamStarted(); err != nil {
+			return err
+		}
+		return s.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningOpaqueDelta, Opaque: opaque})
 	default:
-		return ""
+		return nil
 	}
+}
+
+func (s *converseStream) ensureStreamStarted() error {
+	if !s.sawResponse {
+		s.sawResponse = true
+		if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
+			return err
+		}
+	}
+	if !s.sawMessage {
+		s.sawMessage = true
+		if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *converseStream) handleBlockStop(ev types.ContentBlockStopEvent) error {

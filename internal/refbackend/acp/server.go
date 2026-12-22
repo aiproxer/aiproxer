@@ -58,10 +58,9 @@ type handler struct {
 }
 
 type emuSession struct {
-	mu         sync.Mutex
-	cancelled  bool // set by session/cancel; cleared at start of each session/prompt
-	cancelCh   chan struct{}
-	cancelOnce sync.Once
+	mu        sync.Mutex
+	cancelled bool // set by session/cancel; cleared at start of each session/prompt
+	cancelCh  chan struct{}
 }
 
 func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +80,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 
 	var req rpcRequest
 	if err := json.Unmarshal(body, &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
-		writeRPCError(w, req.ID, -32700, "parse error")
+		writeRPCErrorStatus(w, req.ID, http.StatusBadRequest, -32700, "parse error")
 		return
 	}
 
@@ -91,7 +90,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	if isNotification {
 		switch req.Method {
 		case "session/cancel":
-			if err := h.handleCancel(w, req.Params); err != nil {
+			if err := h.handleCancel(req.Params); err != nil {
 				slog.Default().LogAttrs(r.Context(), slog.LevelError, "acp session/cancel failed",
 					slog.Any("error", err))
 				http.Error(w, "bad request", http.StatusBadRequest)
@@ -359,7 +358,7 @@ func (h *handler) writePromptCancelled(w http.ResponseWriter, fl http.Flusher, i
 	}
 }
 
-func (h *handler) handleCancel(w http.ResponseWriter, params json.RawMessage) error {
+func (h *handler) handleCancel(params json.RawMessage) error {
 	var p struct {
 		SessionID string `json:"sessionId"`
 	}
@@ -390,20 +389,26 @@ func (s *emuSession) resetForPrompt() {
 	s.mu.Lock()
 	s.cancelled = false
 	s.cancelCh = make(chan struct{})
-	s.cancelOnce = sync.Once{}
 	s.mu.Unlock()
 }
 
 func (s *emuSession) setCancelled() {
 	s.mu.Lock()
 	s.cancelled = true
-	ch := s.cancelCh
-	s.mu.Unlock()
-	if ch != nil {
-		s.cancelOnce.Do(func() {
-			close(ch)
-		})
+	if s.cancelCh != nil {
+		select {
+		case <-s.cancelCh:
+		default:
+			close(s.cancelCh)
+		}
 	}
+	s.mu.Unlock()
+}
+
+func (s *emuSession) cancelChan() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cancelCh
 }
 
 func (s *emuSession) isCancelled() bool {
@@ -455,7 +460,7 @@ func sleepOrDone(ctx context.Context, d time.Duration, sess *emuSession) bool {
 	select {
 	case <-ctx.Done():
 		return false
-	case <-sess.cancelCh:
+	case <-sess.cancelChan():
 		return false
 	case <-timer.C:
 		return ctx.Err() == nil && !sess.isCancelled()
@@ -481,14 +486,22 @@ func writeNDJSONLine(w io.Writer, fl http.Flusher, v any) bool {
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
+	writeJSONStatus(w, http.StatusOK, v)
+}
+
+func writeJSONStatus(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		slog.Default().Debug("refbackend/acp: encode json response", "error", err)
 	}
 }
 
 func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+	writeRPCErrorStatus(w, id, http.StatusOK, code, message)
+}
+
+func writeRPCErrorStatus(w http.ResponseWriter, id json.RawMessage, status int, code int, message string) {
 	if len(bytes.TrimSpace(id)) == 0 {
 		id = []byte("null")
 	}
@@ -500,5 +513,5 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message 
 			"message": message,
 		},
 	}
-	writeJSON(w, res)
+	writeJSONStatus(w, status, res)
 }

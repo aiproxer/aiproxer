@@ -12,7 +12,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
@@ -71,9 +70,9 @@ func TestTDD_ContextAuthorityPinning(t *testing.T) {
 
 	ex := TestExecutor()
 	ex.Store = st
-	ex.UsageAuthority = &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "tdd-res"},
-	}
+	installTestAttemptAuthority(ex, &recordingAuthorityService{
+		admitResult: testReserveRequestDecision("tdd-res"),
+	})
 	ex.Now = func() time.Time { return time.Unix(100, 0).UTC() }
 
 	// Register dummy backends
@@ -251,9 +250,9 @@ func TestTDD_ContextAuthorityPinningReplacement(t *testing.T) {
 
 	ex := TestExecutor()
 	ex.Store = st
-	ex.UsageAuthority = &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "tdd-res"},
-	}
+	installTestAttemptAuthority(ex, &recordingAuthorityService{
+		admitResult: testReserveRequestDecision("tdd-res"),
+	})
 	ex.Now = func() time.Time { return time.Unix(100, 0).UTC() }
 
 	// Register dummy backends
@@ -374,7 +373,7 @@ func TestTDD_ContextAuthorityPinningReplacement(t *testing.T) {
 	hookMetering = nil
 
 	// Retire the first attempt
-	out.ready.session.authority.finalizeIncurredOrRelease(context.Background(), usagelimit.ReleaseKindSwallowed, emptyOperatorUsageShell())
+	out.ready.session.authority.finalizeAuthority(context.Background(), authorityDispositionSwallowed, emptyOperatorUsageShell())
 
 	// Call openReplacement (or tryReplacementIteration) with the poisoned context
 	res, err := progress.tryReplacementIteration(poisonedCtx, prep.terminalFacts(), out.ready.session, false)

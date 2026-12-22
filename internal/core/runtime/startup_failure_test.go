@@ -17,10 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 )
 
@@ -71,10 +68,7 @@ func TestAcquisitionFailurePoints(t *testing.T) {
 	t.Run("budget_acquisition_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:  true,
-				Reserved: true,
-			},
+			admitResult: testAllowDecision(),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -91,30 +85,15 @@ func TestAcquisitionFailurePoints(t *testing.T) {
 			t.Errorf("expected ErrMaxRouteAttempts, got: %v", err)
 		}
 
-		// Verify no real (non-estimate) admit was called, but estimate check was run
-		realAdmits := 0
-		auth.admitMu.Lock()
-		for _, in := range auth.admitInputsV {
-			if !in.EstimateOnly {
-				realAdmits++
-			}
-		}
-		auth.admitMu.Unlock()
-		if realAdmits != 0 {
-			t.Errorf("real admit called: %d times", realAdmits)
-		}
-		if auth.admitCalls.Load() != 1 {
-			t.Errorf("expected exactly 1 admit call (precheck estimate), got: %d", auth.admitCalls.Load())
+		if auth.admitCalls.Load() != 0 {
+			t.Errorf("expected 0 admit calls before attempt open, got: %d", auth.admitCalls.Load())
 		}
 	})
 
 	t.Run("bleg_allocation_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:  true,
-				Reserved: true,
-			},
+			admitResult: testAllowDecision(),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -136,20 +115,8 @@ func TestAcquisitionFailurePoints(t *testing.T) {
 			t.Errorf("expected b-leg allocation error message, got: %v", err)
 		}
 
-		// Verify no real (non-estimate) admit was called, but estimate check was run
-		realAdmits := 0
-		auth.admitMu.Lock()
-		for _, in := range auth.admitInputsV {
-			if !in.EstimateOnly {
-				realAdmits++
-			}
-		}
-		auth.admitMu.Unlock()
-		if realAdmits != 0 {
-			t.Errorf("real admit called: %d times", realAdmits)
-		}
-		if auth.admitCalls.Load() != 1 {
-			t.Errorf("expected exactly 1 admit call (precheck estimate), got: %d", auth.admitCalls.Load())
+		if auth.admitCalls.Load() != 0 {
+			t.Errorf("expected 0 admit calls before attempt open, got: %d", auth.admitCalls.Load())
 		}
 	})
 
@@ -176,12 +143,7 @@ func TestAcquisitionFailurePoints(t *testing.T) {
 	t.Run("bleg_registration_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-reg-fail",
-				ReservedAmount: authorityInputAmount(7),
-			},
+			admitResult: testReserveInputDecision("res-reg-fail", 7),
 		}
 		ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
@@ -219,12 +181,7 @@ func TestAcquisitionFailurePoints(t *testing.T) {
 	t.Run("backend_open_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-open-fail",
-				ReservedAmount: authorityInputAmount(7),
-			},
+			admitResult: testReserveInputDecision("res-open-fail", 7),
 		}
 		ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -313,13 +270,7 @@ func TestObserverStartupFailure_Replacement(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "replacement-reservation",
-			ReservedAmount: authorityInputAmount(8),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
+		admitResult: testReserveInputDecision("replacement-reservation", 8),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	ex.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(ex.Bus, extensions.SnapshotOptions{
@@ -343,12 +294,7 @@ func TestObserverStartupFailure_Replacement(t *testing.T) {
 		return replacementStream, nil
 	}
 
-	oldAdmission := auth.admitResult
-	oldAdmission.ReservationID = "old-reservation"
-	oldAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(8),
-		admissionResult: oldAdmission,
-	}
+	oldAuthority := testAuthorityStateForDecision(testDecisionWithHandle(auth.admitResult, "old-reservation"))
 	terminal := newTurnTerminal()
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
@@ -416,14 +362,7 @@ func TestFreezeReplacementCloseAndRaces(t *testing.T) {
 	t.Run("replacement_vs_close_linearization", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "replacement-reservation",
-				ReservedAmount: authorityInputAmount(8),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
+			admitResult: testReserveInputDecision("replacement-reservation", 8),
 		}
 		ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		wireDummyBilling(ex)
@@ -447,12 +386,7 @@ func TestFreezeReplacementCloseAndRaces(t *testing.T) {
 			return replacementStream, nil
 		}
 
-		oldAdmission := auth.admitResult
-		oldAdmission.ReservationID = "old-reservation"
-		oldAuthority := attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(8),
-			admissionResult: oldAdmission,
-		}
+		oldAuthority := testAuthorityStateForDecision(testDecisionWithHandle(auth.admitResult, "old-reservation"))
 		terminal := newTurnTerminal()
 		rs := &retryRecvStream{
 			facts: testRecvTurnFacts(recvTurnFacts{

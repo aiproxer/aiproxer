@@ -558,6 +558,7 @@ func TestDeriveLegUsage_PartialTTLWithoutGenericKeepsBucketWithDisposition(t *te
 	}
 	wantQ(t, "complete CacheWrite5m", complete.CacheWrite5m, 60, true)
 	wantQ(t, "complete CacheWrite1h", complete.CacheWrite1h, 40, true)
+	wantQ(t, "complete TotalTokens", complete.TotalTokens, 1600, true)
 }
 
 func TestDeriveLegUsage_GeminiAbsentReasoningUngroundedResidualFailsClosed(t *testing.T) {

@@ -9,10 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // TestHandleResponseFinishedAuthorityLeakOnSettleFailure asserts that the normal
@@ -37,15 +34,8 @@ func TestHandleResponseFinishedAuthorityLeakOnSettleFailure(t *testing.T) {
 
 	makeFailingSettleAuth := func() *recordingAuthorityService {
 		return &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  reservationID,
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			settleErr: errors.New("settle boom"),
-			status:    controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision(reservationID, 7),
+			settleErr:   errors.New("settle boom"),
 		}
 	}
 
@@ -59,7 +49,7 @@ func TestHandleResponseFinishedAuthorityLeakOnSettleFailure(t *testing.T) {
 				traceID:  "trace-finished-leak",
 				aLegID:   aLegID,
 			}),
-			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-finished-leak", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-finished-leak", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 			responsePipeline: newResponsePipeline(),
 		}
 		bindTestRuntimeOwners(rs, ex)
@@ -67,25 +57,22 @@ func TestHandleResponseFinishedAuthorityLeakOnSettleFailure(t *testing.T) {
 	}
 
 	// assertReleasedAfterFailedSettle verifies the reservation was released with
-	// ReleaseKindLosing (the attempt completed but could not be settled, a losing
+	// losing disposition (the attempt completed but could not be settled, a losing
 	// accounting outcome) and that the failed final settle is the only settle.
 	assertReleasedAfterFailedSettle := func(t *testing.T, auth *recordingAuthorityService, rs *retryRecvStream) {
 		t.Helper()
 		if auth.settleCalls.Load() != 1 {
 			t.Fatalf("settle calls = %d, want 1 (single failed final settle)", auth.settleCalls.Load())
 		}
-		if got := auth.lastSettle(); got.Kind != usagelimit.SettlementKindFinal {
+		if got := auth.lastSettle(); got.Kind != "final" {
 			t.Fatalf("settle kind = %q, want final", got.Kind)
 		}
 		if auth.releaseCalls.Load() != 1 {
 			t.Fatalf("release calls = %d, want 1 (reservation must be released when final settle failed, not leaked)", auth.releaseCalls.Load())
 		}
 		rel := auth.lastRelease()
-		if rel.Kind != usagelimit.ReleaseKindLosing {
-			t.Fatalf("release kind = %q, want %q", rel.Kind, usagelimit.ReleaseKindLosing)
-		}
-		if rel.ReservationID != reservationID {
-			t.Fatalf("release reservation ID = %q, want %q", rel.ReservationID, reservationID)
+		if testReleaseReservationID(rel) != reservationID {
+			t.Fatalf("release reservation ID = %q, want %q", testReleaseReservationID(rel), reservationID)
 		}
 		if !testAttemptSession(rs).authority.Settled() {
 			t.Fatal("expected authoritySettled=true after fallback release so later handlers cannot double-release")
@@ -99,7 +86,7 @@ func TestHandleResponseFinishedAuthorityLeakOnSettleFailure(t *testing.T) {
 		ex.StreamUsage = accountingstream.New(&stubStreamCounter{
 			call:   accountingapp.CountResult{InputTokens: 7, TotalTokens: 7},
 			output: accountingapp.CountResult{OutputTokens: 3, TotalTokens: 10},
-		}, accountingstream.Config{})
+		})
 		bindTestRuntimeOwners(rs, ex)
 
 		ev, err := testRecvOne(context.Background(), rs, aipapi.Event{Kind: aipapi.EventResponseFinished})

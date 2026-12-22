@@ -27,7 +27,7 @@ func TestDBParity_PostgresDirect(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = store.Close() })
-		t.Cleanup(func() { testkit.CleanupPostgresStoreByID(t, dsn, storeID, testkit.PostgresComponentAuthority) })
+		t.Cleanup(func() { testkit.CleanupPostgresStoreByID(t, dsn, storeID, testkit.PostgresComponentLease) })
 		return &leaseStoreFactory{
 			store: store,
 			db:    bunDB,

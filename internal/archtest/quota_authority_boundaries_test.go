@@ -5,13 +5,15 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
 // TestQuotaAuthorityAdapterHasNoFinancialInfrastructureImport keeps the
 // provider gauge adapter on the nonfinancial authority/evidence plane. The
 // adapter may publish typed policy refs and observation refs, but it cannot
-// reach billing persistence or customer-unit/payable composition.
+// reach charging persistence or customer-unit/payable composition.
 func TestQuotaAuthorityAdapterHasNoFinancialInfrastructureImport(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -21,10 +23,13 @@ func TestQuotaAuthorityAdapterHasNoFinancialInfrastructureImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, imp := range file.Imports {
-		pathValue := imp.Path.Value
-		if pathValue == `"github.com/aiproxer/aiproxer/enterprise/internal/infra/billingstore"` ||
-			pathValue == `"github.com/aiproxer/aiproxer/enterprise/internal/core/billing"` {
-			t.Fatalf("quota authority adapter imports financial infrastructure/domain package %s", pathValue)
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			t.Fatalf("unquote quota authority import %s: %v", imp.Path.Value, err)
+		}
+		if strings.HasPrefix(importPath, "github.com/aiproxer/aiproxer/enterprise/internal/charging/") ||
+			strings.HasPrefix(importPath, "github.com/aiproxer/aiproxer/enterprise/internal/infra/billingspool") {
+			t.Fatalf("quota authority adapter imports financial infrastructure/domain package %s", importPath)
 		}
 	}
 	var financialSelector bool

@@ -3,7 +3,9 @@ package openresponsescompat
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
@@ -36,6 +38,76 @@ func representableContentPartKind(k aipapi.ContentPartKind) bool {
 		return true
 	}
 	return false
+}
+
+// plaintextBridgeEnabled reports whether this instance opted in to
+// ID-less plaintext bridging (both gates; see
+// Config.AllowIDLessReasoningBridge).
+func plaintextBridgeEnabled(spec BackendSpec) bool {
+	if !spec.AllowIDLessReasoningBridge {
+		return false
+	}
+	_, ok := spec.Caps[aipapi.CapabilityReasoningReplay]
+	return ok
+}
+
+// plaintextReplaySupportForCall is the per-call replay declaration for
+// plaintext dialects: an opted-in instance claims the chat/anthropic
+// dialects only when every part of that dialect in the call is
+// bridgeable under the shared protocol predicate
+// (openresponses.PlaintextBridgeDialectsForCall), mirroring
+// openaicaps.ResponsesReplaySupportForCall narrowing. Tool-result
+// reasoning (any dialect) withholds every claim under that
+// predicate. Admission and the encoder share this predicate, so a claim
+// is never made for a call the encoder would reject.
+func plaintextReplaySupportForCall(call aipapi.Call, spec BackendSpec) aipapi.ReasoningReplaySupport {
+	if !plaintextBridgeEnabled(spec) {
+		return aipapi.ReasoningReplaySupport{}
+	}
+	return aipapi.ReasoningReplaySupport{Dialects: proto.PlaintextBridgeDialectsForCall(call)}
+}
+
+// plaintextDialectSupportForCall extends the static dialect declaration
+// with per-call item-dialect aliases for the claimed plaintext dialects.
+// A standalone reasoning item derives both a reasoning-dialect and an
+// item-dialect requirement (see DeriveProtocolRequirements), so the
+// item facet must be claimed under the same per-call predicate for
+// admission and the encoder to agree on standalone history too.
+// Embedded reasoning parts derive no item-dialect requirement and are
+// unaffected. Exact-dialect declarations stay static, unchanged.
+func plaintextDialectSupportForCall(call aipapi.Call, spec BackendSpec) aipapi.DialectSupport {
+	return plaintextDialectSupportForReplay(spec, plaintextReplaySupportForCall(call, spec))
+}
+
+func plaintextDialectSupportForReplay(spec BackendSpec, replay aipapi.ReasoningReplaySupport) aipapi.DialectSupport {
+	ds := spec.DialectSupport
+	if plaintextBridgeEnabled(spec) {
+		// On an opted-in instance a plaintext dialect is satisfiable
+		// only through the bridge predicate above, never through a
+		// static declaration: narrow static plaintext declarations
+		// away so an unbridgeable call cannot be admitted on the
+		// static claim and then fail in the encoder. Non-opted
+		// instances keep their static declarations, which govern
+		// the standalone legacy reasoning encoding.
+		ds.ItemDialects = slices.DeleteFunc(slices.Clone(ds.ItemDialects), func(dr aipapi.DialectRequirement) bool {
+			return proto.IsPlaintextBridgeDialect(dr.Dialect)
+		})
+		ds.ReasoningDialects = slices.DeleteFunc(slices.Clone(ds.ReasoningDialects), func(dr aipapi.DialectRequirement) bool {
+			return proto.IsPlaintextBridgeDialect(dr.Dialect)
+		})
+	}
+	if len(replay.Dialects) == 0 {
+		return ds
+	}
+	out := ds
+	out.ItemDialects = append([]aipapi.DialectRequirement(nil), ds.ItemDialects...)
+	for _, d := range replay.Dialects {
+		out.ItemDialects = append(out.ItemDialects, aipapi.DialectRequirement{
+			Kind:    "item",
+			Dialect: string(d),
+		})
+	}
+	return aipapi.NormalizeDialectSupport(out)
 }
 
 // isExactReasoningDialect reports whether an embedded reasoning part's
@@ -116,12 +188,14 @@ func checkRepresentable(id string, call aipapi.Call, limits RequestLimits) error
 // satisfied by this instance before any upstream work. It mirrors the routing
 // admission rule so unsupported semantics fail with zero round trips even when
 // Open is invoked directly.
-func checkRequirements(id string, call aipapi.Call, caps aipapi.BackendCaps, ds aipapi.DialectSupport) error {
+func checkRequirements(id string, call aipapi.Call, spec BackendSpec) error {
 	required := aipapi.DeriveProtocolRequirements(call)
-	capList := make([]aipapi.Capability, 0, len(caps))
-	for c := range caps {
+	capList := make([]aipapi.Capability, 0, len(spec.Caps))
+	for c := range spec.Caps {
 		capList = append(capList, c)
 	}
+	replay := plaintextReplaySupportForCall(call, spec)
+	ds := plaintextDialectSupportForReplay(spec, replay)
 	supported := aipapi.ProtocolRequirements{
 		Capabilities:       capList,
 		ItemDialects:       ds.ItemDialects,
@@ -129,7 +203,7 @@ func checkRequirements(id string, call aipapi.Call, caps aipapi.BackendCaps, ds 
 		CompactionDialects: ds.CompactionDialects,
 		ExtensionTypes:     ds.ExtensionTypes,
 	}
-	if err := aipapi.MatchRequirements(required, supported, aipapi.ReasoningReplaySupport{}).Err(); err != nil {
+	if err := aipapi.MatchRequirements(required, supported, replay).Err(); err != nil {
 		return fmt.Errorf("%s: %w: %v", id, ErrUnrepresentable, err)
 	}
 	return nil
@@ -139,14 +213,14 @@ func checkRequirements(id string, call aipapi.Call, caps aipapi.BackendCaps, ds 
 // schema-valid non-streaming create request body. It never forwards proxy IDs,
 // sessions, native refs, or arbitrary call extension fields.
 func buildCreateRequest(id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate) ([]byte, error) {
-	return buildCreateRequestBody(id, spec, call, cand, false)
+	return buildCreateRequestBody(context.Background(), id, spec, call, cand, false)
 }
 
 // buildCreateRequestBody maps an item-authoritative canonical call to a
 // schema-valid create request body. When stream is true the pinned profile's
 // stream flag is set and the caller must negotiate SSE transport.
-func buildCreateRequestBody(id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate, stream bool) ([]byte, error) {
-	body, err := buildCreateSkeleton(id, spec, call, cand, stream, nil)
+func buildCreateRequestBody(ctx context.Context, id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate, stream bool) ([]byte, error) {
+	body, err := buildCreateSkeleton(ctx, id, spec, call, cand, stream, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +238,7 @@ func prepareCreateRequest(ctx context.Context, id string, spec BackendSpec, call
 			return measure.EncodedLen(ctx, raw)
 		}
 	}
-	skeleton, err := buildCreateSkeleton(id, spec, call, cand, stream, itemLength)
+	skeleton, err := buildCreateSkeleton(ctx, id, spec, call, cand, stream, itemLength)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +263,10 @@ func validateRequestBodySize(id string, size int64, limit int) error {
 	return nil
 }
 
-func buildCreateSkeleton(id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate, stream bool, itemLength func([]byte) (int, error)) ([]byte, error) {
+func buildCreateSkeleton(ctx context.Context, id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate, stream bool, itemLength func([]byte) (int, error)) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	model := resolveModel(cand)
 	if model == "" {
 		return nil, fmt.Errorf("%s: %w: model is required", id, ErrUnrepresentable)
@@ -199,6 +276,26 @@ func buildCreateSkeleton(id string, spec BackendSpec, call aipapi.Call, cand rou
 	}
 	if len(call.Tools) == 0 {
 		call.ToolChoice = aipapi.ToolChoice{}
+	}
+	// Bridge opted-in plaintext reasoning to ID-less OpenResponses
+	// reasoning items before the gate/expansion pass, under the same
+	// predicate admission claims. Unbridgeable plaintext parts (and
+	// the bridged byte bound) fail closed here; foreign dialects that
+	// are neither exact nor plaintext-bridge sources keep failing the
+	// gate below.
+	if plaintextBridgeEnabled(spec) {
+		bridged, report, err := proto.BridgePlaintextReasoningCall(call)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w: %v", id, ErrUnrepresentable, err)
+		}
+		if report.BridgedParts > 0 {
+			slog.Default().LogAttrs(ctx, slog.LevelInfo, "openresponses_plaintext_reasoning_bridged",
+				slog.String("backend", id),
+				slog.Int("bridged_parts", report.BridgedParts),
+				slog.Int("dropped_capsule_parts", report.DroppedCapsuleParts),
+				slog.Int("cleared_item_ids", report.ClearedItemIDs))
+		}
+		call = bridged
 	}
 	// Gate embedded reasoning dialects during the single expansion
 	// pass (exact-field dialects only; foreign dialects fail closed),

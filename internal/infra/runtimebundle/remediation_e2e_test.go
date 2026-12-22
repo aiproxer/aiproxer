@@ -16,7 +16,7 @@ import (
 )
 
 func phase5ConcCfg(maxConcurrent int, version string) *config.Config {
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Accounting.Concurrency.Enabled = true
 	cfg.Accounting.Concurrency.SnapshotVersion = version
 	cfg.Accounting.Concurrency.Rules = []config.ConcurrencyAuthorityRuleConfig{{

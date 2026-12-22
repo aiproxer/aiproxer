@@ -442,6 +442,39 @@ func TestAnthropicSafeUsageEvidenceRejectsMalformedCounts(t *testing.T) {
 	}
 }
 
+func TestAnthropicUsagePartialFramesDoNotCarryUnmarkedTotals(t *testing.T) {
+	t.Parallel()
+	var startUnion anthropic.MessageStreamEventUnion
+	rawStart := `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":11}}}`
+	if err := json.Unmarshal([]byte(rawStart), &startUnion); err != nil {
+		t.Fatal(err)
+	}
+	start, ok := startUnion.AsAny().(anthropic.MessageStartEvent)
+	if !ok {
+		t.Fatalf("start event type: %T", startUnion.AsAny())
+	}
+	if ev := usageFromMessageStart(start); ev == nil {
+		t.Fatal("start usage event is nil")
+	} else if ev.UsagePresence.TotalTokens || ev.TotalTokens != 0 {
+		t.Fatalf("start usage total = %d presence=%v, want absent/zero", ev.TotalTokens, ev.UsagePresence.TotalTokens)
+	}
+
+	var deltaUnion anthropic.MessageStreamEventUnion
+	rawDelta := `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8}}`
+	if err := json.Unmarshal([]byte(rawDelta), &deltaUnion); err != nil {
+		t.Fatal(err)
+	}
+	delta, ok := deltaUnion.AsAny().(anthropic.MessageDeltaEvent)
+	if !ok {
+		t.Fatalf("delta event type: %T", deltaUnion.AsAny())
+	}
+	if ev := usageFromMessageDelta(delta); ev == nil {
+		t.Fatal("delta usage event is nil")
+	} else if ev.UsagePresence.TotalTokens || ev.TotalTokens != 0 {
+		t.Fatalf("delta usage total = %d presence=%v, want absent/zero", ev.TotalTokens, ev.UsagePresence.TotalTokens)
+	}
+}
+
 func TestAnthropicEvidenceRetainsOnlyNativeTotalWhenSurfaced(t *testing.T) {
 	t.Parallel()
 	withoutTotal := `{"input_tokens":3,"output_tokens":2}`
@@ -635,6 +668,143 @@ func TestMsgStream_StartOnlyInputProjectsCanonicalUsageWithoutDoubleCount(t *tes
 	wantKinds := []aipapi.EventKind{aipapi.EventResponseStarted, aipapi.EventMessageStarted, aipapi.EventUsageDelta, aipapi.EventTextDelta, aipapi.EventUsageDelta, aipapi.EventResponseFinished}
 	if !slices.Equal(kinds, wantKinds) {
 		t.Fatalf("kinds=%v, want %v", kinds, wantKinds)
+	}
+}
+
+// The start frame carries an explicit output_tokens:0 placeholder, so it
+// synthesizes a snapshot total of input+0. The output-only delta increment
+// must carry the merged-snapshot total (input+output), otherwise the
+// collected total stays at the stale start snapshot and falls below
+// input+output.
+func TestMsgStream_SplitUsageCollectedTotalIsInclusive(t *testing.T) {
+	t.Parallel()
+	dec := &sequenceDecoderAnthropic{events: []ssestream.Event{
+		{Type: "message_start", Data: []byte(`{"type":"message_start","message":{"id":"m-total","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}`)},
+		{Type: "content_block_start", Data: []byte(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)},
+		{Type: "content_block_delta", Data: []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`)},
+		{Type: "message_stop", Data: []byte(`{"type":"message_stop"}`)},
+	}}
+	sdk := ssestream.NewStream[anthropic.MessageStreamEventUnion](dec, nil)
+	es := newMessageStream(sdk, "anthropic", 0)
+	var usageEvents []aipapi.Event
+	var col aipapi.Collected
+	for {
+		ev, err := es.Recv(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == aipapi.EventUsageDelta {
+			usageEvents = append(usageEvents, ev)
+			col.AccumulateUsage(ev)
+		}
+	}
+	if col.InputTokens != 1 || col.OutputTokens != 2 || col.TotalTokens != 3 {
+		t.Fatalf("collected input=%d output=%d total=%d, want 1/2/3", col.InputTokens, col.OutputTokens, col.TotalTokens)
+	}
+	if len(usageEvents) != 2 {
+		t.Fatalf("usage events=%d, want start projection plus delta increment", len(usageEvents))
+	}
+	second := usageEvents[1]
+	if !second.UsagePresence.TotalTokens || second.TotalTokens != 3 {
+		t.Fatalf("delta increment must carry the merged total 3 with total presence: %+v", second)
+	}
+}
+
+// Anthropic usage frames are cumulative snapshots: when a later frame
+// advances an already-reported counter, the canonical increment must carry
+// only the advance, or additive collectors count the earlier quantity twice.
+// The projected total stays the merged-snapshot total (latest, not summed).
+func TestMsgStream_AdvancingCumulativeSnapshotsProjectIncrements(t *testing.T) {
+	t.Parallel()
+	dec := &sequenceDecoderAnthropic{events: []ssestream.Event{
+		{Type: "message_start", Data: []byte(`{"type":"message_start","message":{"id":"m-adv","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}}`)},
+		{Type: "content_block_start", Data: []byte(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)},
+		{Type: "content_block_delta", Data: []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{},"usage":{"output_tokens":5}}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}`)},
+		{Type: "message_stop", Data: []byte(`{"type":"message_stop"}`)},
+	}}
+	sdk := ssestream.NewStream[anthropic.MessageStreamEventUnion](dec, nil)
+	es := newMessageStream(sdk, "anthropic", 0)
+	var usageEvents []aipapi.Event
+	var col aipapi.Collected
+	for {
+		ev, err := es.Recv(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == aipapi.EventUsageDelta {
+			usageEvents = append(usageEvents, ev)
+			col.AccumulateUsage(ev)
+		}
+	}
+	if col.InputTokens != 1 || col.OutputTokens != 9 || col.TotalTokens != 10 {
+		t.Fatalf("collected input=%d output=%d total=%d, want 1/9/10", col.InputTokens, col.OutputTokens, col.TotalTokens)
+	}
+	if len(usageEvents) != 3 {
+		t.Fatalf("usage events=%d, want start projection plus two delta increments", len(usageEvents))
+	}
+	second, third := usageEvents[1], usageEvents[2]
+	if !second.UsagePresence.OutputTokens || second.OutputTokens != 3 || !second.UsagePresence.TotalTokens || second.TotalTokens != 6 {
+		t.Fatalf("first advancing increment must carry output advance 3 and merged total 6: %+v", second)
+	}
+	if !third.UsagePresence.OutputTokens || third.OutputTokens != 4 || !third.UsagePresence.TotalTokens || third.TotalTokens != 10 {
+		t.Fatalf("second advancing increment must carry output advance 4 and merged total 10: %+v", third)
+	}
+}
+
+// A decreased cumulative snapshot projects nothing and must not lower the
+// projected watermark: a later frame repeating the earlier high snapshot is
+// still a repeat, and a later advance is measured from the high snapshot, or
+// additive collectors recount the regressed range.
+func TestMsgStream_DecreasedSnapshotDoesNotRegressProjection(t *testing.T) {
+	t.Parallel()
+	dec := &sequenceDecoderAnthropic{events: []ssestream.Event{
+		{Type: "message_start", Data: []byte(`{"type":"message_start","message":{"id":"m-dec","type":"message","role":"assistant","model":"claude","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}}`)},
+		{Type: "content_block_start", Data: []byte(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)},
+		{Type: "content_block_delta", Data: []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{},"usage":{"output_tokens":5}}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{},"usage":{"output_tokens":3}}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{},"usage":{"output_tokens":5}}`)},
+		{Type: "message_delta", Data: []byte(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}`)},
+		{Type: "message_stop", Data: []byte(`{"type":"message_stop"}`)},
+	}}
+	sdk := ssestream.NewStream[anthropic.MessageStreamEventUnion](dec, nil)
+	es := newMessageStream(sdk, "anthropic", 0)
+	var usageEvents []aipapi.Event
+	var col aipapi.Collected
+	for {
+		ev, err := es.Recv(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == aipapi.EventUsageDelta {
+			usageEvents = append(usageEvents, ev)
+			col.AccumulateUsage(ev)
+		}
+	}
+	if col.InputTokens != 1 || col.OutputTokens != 9 || col.TotalTokens != 10 {
+		t.Fatalf("collected input=%d output=%d total=%d, want 1/9/10", col.InputTokens, col.OutputTokens, col.TotalTokens)
+	}
+	if len(usageEvents) != 3 {
+		t.Fatalf("usage events=%d, want start projection plus advances to 5 and 9 only", len(usageEvents))
+	}
+	second, third := usageEvents[1], usageEvents[2]
+	if !second.UsagePresence.OutputTokens || second.OutputTokens != 3 || !second.UsagePresence.TotalTokens || second.TotalTokens != 6 {
+		t.Fatalf("first advancing increment must carry output advance 3 and merged total 6: %+v", second)
+	}
+	if !third.UsagePresence.OutputTokens || third.OutputTokens != 4 || !third.UsagePresence.TotalTokens || third.TotalTokens != 10 {
+		t.Fatalf("advance after decrease must be measured from the high snapshot (output advance 4, total 10): %+v", third)
 	}
 }
 

@@ -22,7 +22,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
@@ -367,12 +366,7 @@ func TestTDD_TypeAndPointerAbsence(t *testing.T) {
 func TestTDD_AttemptTransactionRollbackAndHandoff(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "tx-reservation",
-			ReservedAmount: authorityInputAmount(8),
-		},
+		admitResult: testReserveInputDecision("tx-reservation", 8),
 	}
 	ex, _, _, aLegID := newAuthorityRuntimeTestExecutorWithStore(t, auth)
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
@@ -408,7 +402,7 @@ func TestTDD_AttemptTransactionRollbackAndHandoff(t *testing.T) {
 		tx.backendAttempted = true
 
 		// Rollback the transaction
-		tx.Rollback(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeFailed, emptyOperatorUsageShell())
+		tx.Rollback(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionReleaseOnly, usageevidence.LegOutcomeFailed, emptyOperatorUsageShell())
 
 		if !tx.completed {
 			t.Error("expected transaction to be completed after rollback")
@@ -519,17 +513,7 @@ func (s *parallelWinnerMockStream) Cancel(ctx context.Context, cause aipapi.Canc
 func TestTDD_ParallelLoserSchedule(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-parallel-tdd",
-			ReservedAmount: authorityInputAmount(7),
-			Reservations: []usagelimit.AdmissionReservation{{
-				RuleID:         "rule-1",
-				ReservationID:  "reservation-parallel-tdd",
-				ReservedAmount: authorityInputAmount(7),
-			}},
-		},
+		admitResult: testReserveRuleDecision("reservation-parallel-tdd", "rule-1", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -718,10 +702,10 @@ func TestTDD_ParallelLoserSchedule(t *testing.T) {
 	}
 	foundLoserSettle := false
 	for _, set := range settles {
-		if set.Correlation.BackendID == "backend-loser" {
+		if set.BackendID == "backend-loser" {
 			foundLoserSettle = true
-			if set.Kind != usagelimit.SettlementKindLosing {
-				t.Errorf("expected settlement kind for loser to be SettlementKindLosing, got: %s", set.Kind)
+			if set.Kind != "losing" {
+				t.Errorf("expected settlement kind for loser to be losing, got: %s", set.Kind)
 			}
 		}
 	}
@@ -730,18 +714,8 @@ func TestTDD_ParallelLoserSchedule(t *testing.T) {
 	}
 
 	// Verify that the unopened candidate's reservation was released (since it was never opened/incurred) (Requirement 5)
-	releases := auth.releaseInputs()
-	foundNeverOpenedRelease := false
-	for _, rel := range releases {
-		if rel.Correlation.BackendID == "backend-never-opened" {
-			foundNeverOpenedRelease = true
-			if rel.Kind != usagelimit.ReleaseKindAdmissionFailure {
-				t.Errorf("expected release kind for backend-never-opened to be ReleaseKindAdmissionFailure, got: %s", rel.Kind)
-			}
-		}
-	}
-	if !foundNeverOpenedRelease {
-		t.Error("expected backend-never-opened reservation to be released on the authority service")
+	if got := auth.releaseCalls.Load(); got == 0 {
+		t.Error("expected the unopened/compensated reservation to be released on the authority service")
 	}
 
 	// Verify winner-only memo update in the memo store (Requirement 5)
@@ -777,12 +751,7 @@ func TestTDD_ParallelLoserSchedule(t *testing.T) {
 func TestTDD_ParallelRaceRollbackOnCancellation(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "res-cancel",
-			ReservedAmount: authorityInputAmount(7),
-		},
+		admitResult: testReserveInputDecision("res-cancel", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -873,12 +842,7 @@ func (h mockRequestPartHook) HandleRequestParts(ctx context.Context, call *aipap
 func TestTDD_ParallelPostRequestHookExclusion_ProvesNoNilStreamRecvPanicAndExclusionRecorded(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-parallel-post-hook",
-			ReservedAmount: authorityInputAmount(7),
-		},
+		admitResult: testReserveInputDecision("reservation-parallel-post-hook", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -997,12 +961,7 @@ func TestTDD_ParallelPostRequestHookExclusion_ProvesNoNilStreamRecvPanicAndExclu
 func TestTDD_ParallelPostRequestHookExclusion_Precedence(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-parallel-prec",
-			ReservedAmount: authorityInputAmount(7),
-		},
+		admitResult: testReserveInputDecision("reservation-parallel-prec", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 

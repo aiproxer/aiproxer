@@ -3,6 +3,7 @@ package openresponses
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -759,5 +760,23 @@ func TestEncodeRequest_LegacyVsOrderedWireIdentical(t *testing.T) {
 				t.Fatalf("outbound wire drift:\nlegacy:  %s\nordered: %s", legacyOut, orderedOut)
 			}
 		})
+	}
+}
+
+// Characterization: a call without item authority (Items == nil) is rejected
+// by the encoder with ErrEncodeFailed, even when its instructions are
+// representable. Both authorities encode identically only once the call
+// carries item authority.
+func TestEncodeRequest_NonItemAuthorityRejected(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be brief")}}},
+	}
+	_, err := EncodeRequest(call)
+	if !errors.Is(err, ErrEncodeFailed) {
+		t.Fatalf("err=%v want ErrEncodeFailed", err)
+	}
+	if !strings.Contains(err.Error(), "project legacy call") {
+		t.Fatalf("err=%v want project legacy call context", err)
 	}
 }

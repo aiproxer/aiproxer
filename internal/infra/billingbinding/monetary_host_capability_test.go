@@ -6,6 +6,7 @@ import (
 
 	runtimecore "github.com/aiproxer/aiproxer/internal/core/runtime"
 	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 )
 
@@ -197,5 +198,80 @@ func TestIncompleteBindingsPublishNoMonetaryHostCapability(t *testing.T) {
 				t.Fatal("NewAdapter published an adapter for an incomplete binding")
 			}
 		})
+	}
+}
+
+// spoolReadyTerminal is a binding terminal port carrying a durable
+// billing spool whose health the runtime readiness report probes on the
+// production terminal sink.
+type spoolReadyTerminal struct {
+	capabilityTerminal
+	state  controlplane.CapabilityState
+	reason controlplane.ReasonCode
+}
+
+func (s spoolReadyTerminal) BillingSpoolReadiness() (controlplane.CapabilityState, controlplane.ReasonCode) {
+	return s.state, s.reason
+}
+
+// TestBindingWithBillingSpoolReadinessForwardsToRuntimeSink proves that
+// the spool health a binding terminal declares reaches the runtime sink
+// the readiness report probes: BuildWithBilling installs the adapter,
+// not the binding terminal, as the production terminal sink.
+func TestBindingWithBillingSpoolReadinessForwardsToRuntimeSink(t *testing.T) {
+	t.Parallel()
+	binding := capabilityBinding()
+	binding.Terminal = spoolReadyTerminal{
+		capabilityTerminal: capabilityTerminal{},
+		state:              controlplane.CapabilityReady, reason: controlplane.ReasonNone,
+	}
+	adapter, err := NewAdapter(binding)
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	_, _, sink, _ := adapter.Chokepoints()
+	probe, ok := sink.(billingSpoolReadinessProbe)
+	if !ok {
+		t.Fatal("runtime terminal sink does not expose BillingSpoolReadiness")
+	}
+	if state, reason := probe.BillingSpoolReadiness(); state != controlplane.CapabilityReady || reason != controlplane.ReasonNone {
+		t.Fatalf("forwarded spool readiness = %q/%q, want ready/none", state, reason)
+	}
+
+	binding.Terminal = spoolReadyTerminal{
+		capabilityTerminal: capabilityTerminal{},
+		state:              controlplane.CapabilityUnavailable, reason: controlplane.ReasonStoreNotReady,
+	}
+	unready, err := NewAdapter(binding)
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	_, _, sink, _ = unready.Chokepoints()
+	probe, ok = sink.(billingSpoolReadinessProbe)
+	if !ok {
+		t.Fatal("runtime terminal sink does not expose BillingSpoolReadiness")
+	}
+	if state, reason := probe.BillingSpoolReadiness(); state != controlplane.CapabilityUnavailable || reason != controlplane.ReasonStoreNotReady {
+		t.Fatalf("forwarded spool readiness = %q/%q, want unavailable/store_not_ready", state, reason)
+	}
+}
+
+// TestBindingWithoutBillingSpoolReadinessReportsDisabled proves that a
+// binding terminal declaring no spool health reports the billing-spool
+// component disabled through the runtime sink, never a fabricated
+// ready or unavailable state.
+func TestBindingWithoutBillingSpoolReadinessReportsDisabled(t *testing.T) {
+	t.Parallel()
+	adapter, err := NewAdapter(capabilityBinding())
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	_, _, sink, _ := adapter.Chokepoints()
+	probe, ok := sink.(billingSpoolReadinessProbe)
+	if !ok {
+		t.Fatal("runtime terminal sink does not expose BillingSpoolReadiness")
+	}
+	if state, reason := probe.BillingSpoolReadiness(); state != controlplane.CapabilityDisabled || reason != controlplane.ReasonDisabled {
+		t.Fatalf("spool readiness without a spool = %q/%q, want disabled/disabled", state, reason)
 	}
 }

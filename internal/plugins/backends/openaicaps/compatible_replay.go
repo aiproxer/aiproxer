@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/reasoningpreservation/reasoningreplay"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/chatreasoning"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -61,6 +62,54 @@ func ResponsesReplaySupportForCall(call aipapi.Call, support aipapi.ReasoningRep
 	return out
 }
 
+// ChatReplaySupportForCall narrows a Chat replay declaration for one
+// call: the plaintext-bridgeable foreign dialects (Responses,
+// OpenResponses, Anthropic thinking) are claimed only when every
+// reasoning part in the call is bridgeable by the shared converter
+// (chatreasoning.BridgeReasoningCallToChat) — plaintext present in
+// summary, content, or Text without a signature, non-null encrypted
+// capsule, or distinct second verbatim carrier, with the bridged
+// total inside the existing per-call cap. Any unbridgeable part
+// (encrypted-only, capsule-bearing, signed, redacted,
+// whitespace-only) withholds every bridged dialect claim so
+// admission degrades explicitly instead of admitting losslessly
+// and failing mid-attempt (#3402). The native chat dialect claim
+// is normally untouched: the chat encoder handles it natively.
+// One further exception: a native chat-dialect part carrying a
+// capsule payload (signature, non-null encrypted content, opaque)
+// withholds the native claim, because the encoder emits only its
+// Text and would drop the capsule under a lossless verdict.
+// Reasoning located where the Chat encoder has no
+// reasoning_content slot (tool-result parts, Instructions,
+// non-assistant items) is the strongest case: the encoder rejects
+// or drops it in every dialect, so such a call narrows to empty
+// support outright, withholding the native claim too.
+func ChatReplaySupportForCall(call aipapi.Call, support aipapi.ReasoningReplaySupport) aipapi.ReasoningReplaySupport {
+	if len(support.Dialects) == 0 {
+		return support
+	}
+	outsideSlot, bridgeable, nativeCapsule := chatreasoning.ClassifyReasoningForChat(call)
+	if outsideSlot {
+		return aipapi.ReasoningReplaySupport{}
+	}
+	isBridgeable := func(d aipapi.ReasoningDialect) bool {
+		return chatreasoning.IsBridgeableDialect(d)
+	}
+	if !nativeCapsule && !slices.ContainsFunc(support.Dialects, isBridgeable) {
+		return support
+	}
+	filtered := slices.DeleteFunc(slices.Clone(support.Dialects), func(d aipapi.ReasoningDialect) bool {
+		if nativeCapsule && aipapi.NormalizeReasoningDialect(d) == aipapi.ReasoningDialectOpenAIChatTextV1 {
+			return true
+		}
+		return !bridgeable && isBridgeable(d)
+	})
+	if len(filtered) == len(support.Dialects) {
+		return support
+	}
+	return aipapi.ReasoningReplaySupport{Dialects: filtered}
+}
+
 // callHasUnbridgeableOpenResponsesReasoning reports whether execution would
 // reject any openresponses-dialect reasoning part. It runs the same
 // read-only call-level eligibility check the backend bridge enforces, so
@@ -89,8 +138,15 @@ func ResolveCompatibleReplaySupport(flavor, model string, backendPrefixes []stri
 		if !CompatibleReplayEligible(model, backendPrefixes) {
 			return aipapi.ReasoningReplaySupport{}
 		}
+		// The catalog gate above is the eligibility decision for every
+		// dialect below: the native chat dialect plus the dialects the
+		// chat encoder bridges from plaintext (#3402). Per-call
+		// narrowing (ChatReplaySupportForCall) withholds the bridged
+		// dialects whenever a specific call carries an unbridgeable
+		// part, so the static declaration never claims a dialect the
+		// encoder would drop or fail on for that call.
 		return aipapi.ReasoningReplaySupport{
-			Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1},
+			Dialects: append([]aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}, chatreasoning.BridgeableDialects()...),
 		}
 	}
 }

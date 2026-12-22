@@ -18,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -1154,6 +1155,30 @@ func (a *Adapter) TerminalHandoffReady() (bool, string) {
 		return false, "binding terminal port holds no durable handoff"
 	}
 	return handoff.TerminalHandoffReady()
+}
+
+// billingSpoolReadinessProbe is the structural spool-health declaration
+// a binding terminal port may carry. The runtime readiness report probes
+// the production terminal sink (this adapter), never the binding's
+// terminal port directly, so the declaration must be forwarded here or
+// the billing-spool component silently reports disabled.
+type billingSpoolReadinessProbe interface {
+	BillingSpoolReadiness() (controlplane.CapabilityState, controlplane.ReasonCode)
+}
+
+// BillingSpoolReadiness implements the runtime readiness probe by
+// delegating to the binding's terminal port. A binding whose terminal
+// declares no spool health has no billing spool to report and states
+// disabled, never a fabricated ready or unavailable.
+func (a *Adapter) BillingSpoolReadiness() (controlplane.CapabilityState, controlplane.ReasonCode) {
+	if a == nil {
+		return controlplane.CapabilityUnavailable, controlplane.ReasonBackingUnavailable
+	}
+	probe, ok := a.binding.Terminal.(billingSpoolReadinessProbe)
+	if !ok {
+		return controlplane.CapabilityDisabled, controlplane.ReasonDisabled
+	}
+	return probe.BillingSpoolReadiness()
 }
 
 // StartOwnedResources starts binding-owned resources once, in registration

@@ -123,7 +123,6 @@
       "allowed_internal_core_imports": [
         "github.com/aiproxer/aiproxer/internal/core/affinity",
         "github.com/aiproxer/aiproxer/internal/core/auth",
-        "github.com/aiproxer/aiproxer/internal/core/authorityattribution",
         "github.com/aiproxer/aiproxer/internal/core/authoritycoord",
         "github.com/aiproxer/aiproxer/internal/core/b2bua",
         "github.com/aiproxer/aiproxer/internal/core/billingport",
@@ -167,8 +166,7 @@
         "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight",
         "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage",
         "github.com/aiproxer/aiproxer/internal/core/traffic",
-        "github.com/aiproxer/aiproxer/internal/core/usageevidence",
-        "github.com/aiproxer/aiproxer/internal/core/usagelimit"
+        "github.com/aiproxer/aiproxer/internal/core/usageevidence"
       ]
     },
     {

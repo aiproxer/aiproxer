@@ -12,11 +12,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // This file pins usage-authority reservation cleanup on the parallel-race failure paths
@@ -29,14 +26,7 @@ import (
 // reservation that the tests can assert on.
 func reservedAuthorityRecorder(reservationID string) *recordingAuthorityService {
 	return &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  reservationID,
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision(reservationID, 7),
 	}
 }
 
@@ -240,10 +230,10 @@ func TestParallelRaceAuthorityLeak_L2_RegisterBLegFailureReleasesAuthority(t *te
 		t.Fatalf("settle calls = %d, want 1", got)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "res-l2" {
-		t.Fatalf("settle reservation ID = %q, want res-l2", settle.ReservationID)
+	if testSettlementReservationID(settle) != "res-l2" {
+		t.Fatalf("settle reservation ID = %q, want res-l2", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindLosing {
+	if settle.Kind != "losing" {
 		t.Fatalf("settle kind = %q, want losing", settle.Kind)
 	}
 }
@@ -290,10 +280,10 @@ func TestParallelRaceAuthorityLeak_L3_FatalLegErrorReleasesOpenedLegs(t *testing
 		t.Fatalf("settle calls = %d, want 1", got)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "res-l3" {
-		t.Fatalf("settle reservation ID = %q, want res-l3", settle.ReservationID)
+	if testSettlementReservationID(settle) != "res-l3" {
+		t.Fatalf("settle reservation ID = %q, want res-l3", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindLosing {
+	if settle.Kind != "losing" {
 		t.Fatalf("settle kind = %q, want losing", settle.Kind)
 	}
 }
@@ -350,7 +340,7 @@ func TestParallelRaceAuthorityLeak_L4_CtxDoneReleasesOpenedLegs(t *testing.T) {
 	}
 
 	for start := time.Now(); time.Since(start) < 2*time.Second; time.Sleep(5 * time.Millisecond) {
-		if auth.lastSettle().ReservationID != "" {
+		if testSettlementReservationID(auth.lastSettle()) != "" {
 			break
 		}
 	}
@@ -362,10 +352,10 @@ func TestParallelRaceAuthorityLeak_L4_CtxDoneReleasesOpenedLegs(t *testing.T) {
 		t.Fatalf("settle calls = %d, want 1", got)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "res-l4" {
-		t.Fatalf("settle reservation ID = %q, want res-l4", settle.ReservationID)
+	if testSettlementReservationID(settle) != "res-l4" {
+		t.Fatalf("settle reservation ID = %q, want res-l4", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindLosing {
+	if settle.Kind != "losing" {
 		t.Fatalf("settle kind = %q, want losing", settle.Kind)
 	}
 }
@@ -462,10 +452,10 @@ func TestParallelRaceAuthorityLeak_L5_CommitMemoInjectionFailureReleasesAuthorit
 		t.Fatalf("settle calls = %d, want 2 (winner + opened loser)", got)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "res-l5" {
-		t.Fatalf("settle reservation ID = %q, want res-l5", settle.ReservationID)
+	if testSettlementReservationID(settle) != "res-l5" {
+		t.Fatalf("settle reservation ID = %q, want res-l5", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindLosing {
+	if settle.Kind != "losing" {
 		t.Fatalf("settle kind = %q, want losing", settle.Kind)
 	}
 }

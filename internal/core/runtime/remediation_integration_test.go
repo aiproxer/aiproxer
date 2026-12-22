@@ -11,11 +11,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -23,19 +20,11 @@ func TestCloseWinsWhileRecvFinishes_NoAttemptSuccess(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-close-finish",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-close-finish", 5),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	cand := authorityCandidate()
-	state := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
+	state := testAuthorityStateForDecision(auth.admitResult)
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
 			baseline: aipapi.Call{ID: "req-close-finish", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}},
@@ -83,12 +72,7 @@ func TestCloseWinsWhileRecvFinishes_NoAttemptSuccess(t *testing.T) {
 func TestCloseThenFinishDelivery_NoBareContextCanceled(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-recv-after-close",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-recv-after-close", 5),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	cand := authorityCandidate()
@@ -100,7 +84,7 @@ func TestCloseThenFinishDelivery_NoBareContextCanceled(t *testing.T) {
 			traceID:  "trace-recv-after-close",
 			aLegID:   aLegID,
 		}),
-		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-recv-after-close", Seq: 1}, cand, testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(5), admissionResult: auth.admitResult}, cand), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-recv-after-close", Seq: 1}, cand, testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), cand), newAttemptAccountingTracker(time.Unix(1, 0))),
 		terminal:         newTurnTerminalWithALeg(aScope, aLegEndBase),
 		responsePipeline: newResponsePipeline(),
 	}
@@ -169,12 +153,7 @@ func TestEncoderFailureCompetesBeforeNormalFinish(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-enc",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-enc", 5),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	ex.SecureSessionRecordingMandatory = true
@@ -183,10 +162,7 @@ func TestEncoderFailureCompetesBeforeNormalFinish(t *testing.T) {
 	ex.StreamUsage = nil
 
 	cand := authorityCandidate()
-	state := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
+	state := testAuthorityStateForDecision(auth.admitResult)
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
 			baseline:     aipapi.Call{ID: "req-enc", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}},
@@ -222,12 +198,7 @@ func TestEncoderFailureCompetesBeforeNormalFinish(t *testing.T) {
 func TestCancelTerminalizesRequest(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-cancel",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-cancel", 5),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	cand := authorityCandidate()
@@ -238,7 +209,7 @@ func TestCancelTerminalizesRequest(t *testing.T) {
 			traceID:  "trace-cancel",
 			aLegID:   aLegID,
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-cancel", Seq: 1}, cand, testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(5), admissionResult: auth.admitResult}, cand), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-cancel", Seq: 1}, cand, testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), cand), newAttemptAccountingTracker(time.Unix(1, 0))),
 	}
 	installTestTurnTerminal(rs)
 	r := testTerminalizeRequest(context.Background(), rs, sdk.CommandCancel, func(cctx context.Context) error {
@@ -268,12 +239,7 @@ func TestNoRetryAfterOutput_GateReplacement(t *testing.T) {
 func TestResponsePartHook_RoutesThroughTerminal(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-part",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-part", 5),
 	}
 	hookErr := errors.New("part hook boom")
 	bus := hooks.New(hooks.Config{
@@ -288,7 +254,7 @@ func TestResponsePartHook_RoutesThroughTerminal(t *testing.T) {
 			traceID:  "trace-part",
 			aLegID:   aLegID,
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-part", Seq: 1}, cand, testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(5), admissionResult: auth.admitResult}, cand), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-part", Seq: 1}, cand, testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), cand), newAttemptAccountingTracker(time.Unix(1, 0))),
 	}
 	installTestTurnTerminal(rs)
 	_, err := testRecvOne(context.Background(), rs, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "x"})

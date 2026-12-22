@@ -146,6 +146,7 @@ type recvTurnFactsInput struct {
 	ingressHistoryIndexed        bool
 	ingressToolNames             map[string]struct{}
 	baselineToolNames            map[string]string
+	trackContinuation            bool
 }
 
 func withBillingStoreID(input recvTurnFactsInput, storeID string, stamped bool) recvTurnFactsInput {
@@ -212,6 +213,7 @@ type recvTurnFacts struct {
 	ingressHistoryIndexed        bool
 	ingressToolNames             map[string]struct{}
 	baselineToolNames            map[string]string
+	trackContinuation            bool
 }
 
 func (f recvTurnFacts) conversationViewNeedsReassertion() bool {
@@ -253,6 +255,7 @@ func (f requestTerminalFacts) toRecvTurnFacts(ctx context.Context) recvTurnFacts
 		conversationFilteredBaseline: f.conversationFilteredBaseline,
 		ingressCall:                  f.ingressCall,
 		continuationIntent:           f.continuationIntent,
+		trackContinuation:            f.trackContinuation,
 	}, f.storeID, f.storeIDStamped))
 }
 
@@ -267,6 +270,7 @@ func newRecvTurnFacts(ctx context.Context, in recvTurnFactsInput) recvTurnFacts 
 // reaches counter-facing seams after assembly.
 func newRecvTurnFactsAdopting(ctx context.Context, in recvTurnFactsInput, adoptIngress, adoptFiltered bool) recvTurnFacts {
 	f := recvTurnFacts(in)
+	f.trackContinuation = in.trackContinuation || continuationObserverPresent(ctx) || supportsContinuationForCall(in.baseline)
 	f.directiveSnapshot = conversationprojection.DirectiveStateFromContext(ctx).Snapshot()
 	// Frozen request facts: inputs stay caller-owned and may be reused
 	// after freezing provided nobody writes ToolDef.Parameters bytes in

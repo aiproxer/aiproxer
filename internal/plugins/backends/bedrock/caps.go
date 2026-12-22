@@ -13,8 +13,7 @@ func ModelCapabilities(modelID string) aipapi.BackendCaps {
 		return defaultBackendCaps()
 	}
 	// Anthropic-on-Bedrock legacy ids mirror Anthropic-hosted narrowing.
-	if strings.Contains(low, "anthropic.") &&
-		(strings.Contains(low, "claude-2") || strings.Contains(low, "claude-v2") || strings.Contains(low, "claude-instant")) {
+	if strings.Contains(low, "anthropic.") && isLegacyAnthropicBedrockModel(low) {
 		out := aipapi.NewBackendCaps()
 		for c := range defaultBackendCaps() {
 			if c == aipapi.CapabilityParallelToolCalls {
@@ -28,5 +27,9 @@ func ModelCapabilities(modelID string) aipapi.BackendCaps {
 	if strings.Contains(low, "amazon.titan-text") {
 		return aipapi.NewBackendCaps(aipapi.CapabilityStreaming)
 	}
-	return defaultBackendCaps()
+	caps := defaultBackendCaps()
+	if isAnthropicBedrockModel(low) {
+		caps[aipapi.CapabilityReasoningReplay] = struct{}{}
+	}
+	return caps
 }

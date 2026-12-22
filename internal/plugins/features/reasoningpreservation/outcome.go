@@ -14,6 +14,8 @@ const (
 	OutcomePreserved           SafeOutcome = "preserved"
 	OutcomeMissing             SafeOutcome = "missing"
 	OutcomeRestored            SafeOutcome = "restored"
+	OutcomeTextBridged         SafeOutcome = "text_bridged"
+	OutcomeLossyEcho           SafeOutcome = "lossy_echo"
 	OutcomeAmbiguous           SafeOutcome = "ambiguous"
 	OutcomeConflicting         SafeOutcome = "conflicting"
 	OutcomeUnmatched           SafeOutcome = "unmatched"
@@ -71,6 +73,8 @@ var safeCountKeys = map[string]struct{}{
 	"savedBytes":                   {},
 	"sourceBytes":                  {},
 	"restored":                     {},
+	"text_bridged":                 {},
+	"lossy_echo":                   {},
 	"observed":                     {},
 	"preserved":                    {},
 	"missing":                      {},
@@ -155,7 +159,7 @@ func ProjectSafeError(err error) (string, error) {
 
 func isKnownOutcome(o SafeOutcome) bool {
 	switch o {
-	case OutcomeObserved, OutcomePreserved, OutcomeMissing, OutcomeRestored,
+	case OutcomeObserved, OutcomePreserved, OutcomeMissing, OutcomeRestored, OutcomeTextBridged, OutcomeLossyEcho,
 		OutcomeAmbiguous, OutcomeConflicting, OutcomeUnmatched,
 		OutcomeUnrepresentable, OutcomeStateError, OutcomeEvicted, OutcomeOversize,
 		OutcomeBoundedRaw, OutcomeRawOversize, OutcomeRawInvalidChannel, OutcomeRawInvalidLimit,
