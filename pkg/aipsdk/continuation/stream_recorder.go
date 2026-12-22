@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 
@@ -14,16 +15,18 @@ import (
 // Storage failures are deliberately retained as diagnostics only; they never
 // become stream errors and therefore cannot trigger retry after commitment.
 type StreamRecorder struct {
-	mu         sync.Mutex
-	recorder   Recorder
-	record     ContinuationRecord
-	events     []aipapi.Event
-	eventBytes int64
-	isClosed   bool
-	stored     bool
-	overflow   bool
-	storeErr   error
-	cleanup    func()
+	mu                sync.Mutex
+	recorder          Recorder
+	record            ContinuationRecord
+	events            []aipapi.Event
+	eventDialects     [][]aipapi.ReasoningDialect
+	eventBytes        int64
+	isClosed          bool
+	stored            bool
+	overflow          bool
+	storeErr          error
+	cleanup           func()
+	reasoningDialects []aipapi.ReasoningDialect
 }
 
 // NewStreamRecorder creates an observer for one reserved response record.
@@ -67,6 +70,7 @@ func (r *StreamRecorder) Observe(ctx context.Context, event aipapi.Event) {
 	}
 
 	r.events = append(r.events, event.Clone())
+	r.eventDialects = append(r.eventDialects, r.reasoningDialectsForEvent(event))
 	r.eventBytes += size
 	if event.Kind != aipapi.EventResponseFinished && event.Kind != aipapi.EventError {
 		r.mu.Unlock()
@@ -79,7 +83,7 @@ func (r *StreamRecorder) Observe(ctx context.Context, event aipapi.Event) {
 	} else {
 		record.Status = terminalStatusFromEvent(event)
 	}
-	record.OutputItems = outputItems(r.events)
+	record.OutputItems = outputItems(r.events, r.eventDialects)
 	record.MaterializedBytes = EstimateItemsBytes(record.InputItems) + EstimateItemsBytes(record.OutputItems)
 	recorder := r.recorder
 	release := r.cleanup
@@ -153,6 +157,83 @@ func (r *StreamRecorder) ContinuationReservationCleanupConsumed() bool {
 	return r.cleanup == nil
 }
 
+// SetLineage replaces the stored lineage and native requirements before the
+// terminal write. It is idempotent and ignored once the recorder has stored,
+// overflowed, or closed.
+func (r *StreamRecorder) SetLineage(lineage Lineage, native []NativeRequirement) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isClosed || r.stored || r.overflow {
+		return
+	}
+	r.record.Lineage = lineage
+	r.record.NativeRequirements = append([]NativeRequirement(nil), native...)
+}
+
+// SetReasoningDialects records the reasoning dialects the surfaced attempt
+// can replay, used to label dialect-less streaming reasoning output.
+func (r *StreamRecorder) SetReasoningDialects(dialects []aipapi.ReasoningDialect) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reasoningDialects = aipapi.NormalizeReasoningDialects(dialects)
+}
+
+func streamReasoningDialects(observed []aipapi.ReasoningDialect, native []NativeRequirement) []aipapi.ReasoningDialect {
+	out := append([]aipapi.ReasoningDialect(nil), observed...)
+	for _, req := range native {
+		if req.Kind == "reasoning" && req.Dialect != "" {
+			out = append(out, aipapi.ReasoningDialect(req.Dialect))
+		}
+	}
+	return aipapi.NormalizeReasoningDialects(out)
+}
+
+func preferredReasoningDialect(dialects []aipapi.ReasoningDialect, opaque, signed bool) aipapi.ReasoningDialect {
+	if len(dialects) == 0 {
+		return ""
+	}
+	has := make(map[aipapi.ReasoningDialect]bool, len(dialects))
+	for _, d := range dialects {
+		has[d] = true
+	}
+	if opaque && has[aipapi.ReasoningDialectAnthropicRedactedThinkingV1] {
+		return aipapi.ReasoningDialectAnthropicRedactedThinkingV1
+	}
+	preferred := make([]aipapi.ReasoningDialect, 0, 4)
+	if signed {
+		preferred = append(preferred, aipapi.ReasoningDialectAnthropicThinkingV1)
+	}
+	preferred = append(preferred,
+		aipapi.ReasoningDialectOpenAIChatTextV1,
+		aipapi.ReasoningDialectOpenAIResponsesItemV1,
+		aipapi.ReasoningDialectOpenResponsesItemV1,
+	)
+	for _, d := range preferred {
+		if has[d] {
+			return d
+		}
+	}
+	for _, d := range dialects {
+		if d == aipapi.ReasoningDialectAnthropicRedactedThinkingV1 && !opaque {
+			continue
+		}
+		if d == aipapi.ReasoningDialectAnthropicThinkingV1 && !signed {
+			continue
+		}
+		return d
+	}
+	if has[aipapi.ReasoningDialectAnthropicThinkingV1] {
+		return aipapi.ReasoningDialectAnthropicThinkingV1
+	}
+	return dialects[0]
+}
+
 // ReleaseContinuationReservation consumes the reservation cleanup callback
 // without attempting to persist a terminal record.
 func (r *StreamRecorder) ReleaseContinuationReservation() {
@@ -182,7 +263,7 @@ func (r *StreamRecorder) FinalizeIncomplete(ctx context.Context) error {
 	record := CloneRecord(r.record)
 	record.Terminal = true
 	record.Status = RecordStatusIncomplete
-	record.OutputItems = outputItems(r.events)
+	record.OutputItems = outputItems(r.events, r.eventDialects)
 	record.MaterializedBytes = EstimateItemsBytes(record.InputItems) + EstimateItemsBytes(record.OutputItems)
 	recorder := r.recorder
 	release := r.cleanup
@@ -246,10 +327,55 @@ func (r *StreamRecorder) StorageError() error {
 	return r.storeErr
 }
 
-func outputItems(events []aipapi.Event) []aipapi.Item {
+func (r *StreamRecorder) reasoningDialectsForEvent(event aipapi.Event) []aipapi.ReasoningDialect {
+	switch event.Kind {
+	case aipapi.EventReasoningDelta, aipapi.EventReasoningSignatureDelta,
+		aipapi.EventReasoningOpaqueDelta, aipapi.EventReasoningPart:
+	case aipapi.EventItem:
+		if event.Item == nil || event.Item.Kind != aipapi.ItemKindReasoning {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return streamReasoningDialects(r.reasoningDialects, r.record.NativeRequirements)
+}
+
+func resolveReasoningDialect(dialects []aipapi.ReasoningDialect, opaque, signed bool) aipapi.ReasoningDialect {
+	if dialect := preferredReasoningDialect(dialects, opaque, signed); dialect != "" {
+		return dialect
+	}
+	return aipapi.ReasoningDialectOpenResponsesItemV1
+}
+
+func cloneRecordedReasoningPart(part *aipapi.ReasoningPart, dialects []aipapi.ReasoningDialect) *aipapi.ReasoningPart {
+	out := *part
+	if out.Dialect == "" {
+		out.Dialect = resolveReasoningDialect(dialects, len(out.Opaque) > 0, out.Signature != "")
+	}
+	out.Opaque = slices.Clone(part.Opaque)
+	out.Summary = slices.Clone(part.Summary)
+	out.Content = slices.Clone(part.Content)
+	out.EncryptedContent = slices.Clone(part.EncryptedContent)
+	return &out
+}
+
+func outputItems(events []aipapi.Event, eventDialects [][]aipapi.ReasoningDialect) []aipapi.Item {
 	items := make([]aipapi.Item, 0, 2)
 	var text strings.Builder
+	var messageParts []aipapi.ContentPart
+	// messageParts accumulates completed content parts (flushed text runs
+	// and media references) in arrival order, so a media reference between
+	// two text deltas keeps its position instead of moving after all text.
+	flushTextPart := func() {
+		if text.Len() == 0 {
+			return
+		}
+		messageParts = append(messageParts, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text.String()})
+		text.Reset()
+	}
 	var reasoningActive bool
+	var reasoningDialects []aipapi.ReasoningDialect
 	var reasoningText strings.Builder
 	var reasoningSig strings.Builder
 	var reasoningOpaque []byte
@@ -262,11 +388,12 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 	var activeToolID string
 
 	flushText := func() {
-		if text.Len() == 0 {
+		flushTextPart()
+		if len(messageParts) == 0 {
 			return
 		}
-		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text.String()}}})
-		text.Reset()
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Status: aipapi.ItemStatusCompleted, Content: messageParts})
+		messageParts = nil
 	}
 	flushReasoning := func() {
 		if !reasoningActive {
@@ -274,40 +401,99 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 		}
 		if reasoningText.Len() == 0 && reasoningSig.Len() == 0 && len(reasoningOpaque) == 0 {
 			reasoningActive = false
+			reasoningDialects = nil
 			return
 		}
-		items = append(items, aipapi.Item{Kind: aipapi.ItemKindReasoning, Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{Text: reasoningText.String(), Signature: reasoningSig.String(), Opaque: append([]byte(nil), reasoningOpaque...)}}})
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindReasoning, Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
+			Dialect:   resolveReasoningDialect(reasoningDialects, len(reasoningOpaque) > 0, reasoningSig.Len() > 0),
+			Text:      reasoningText.String(),
+			Signature: reasoningSig.String(),
+			Opaque:    append([]byte(nil), reasoningOpaque...),
+		}}})
 		reasoningText.Reset()
 		reasoningSig.Reset()
 		reasoningOpaque = nil
+		reasoningDialects = nil
 		reasoningActive = false
 	}
-	for _, event := range events {
+	startReasoning := func(dialects []aipapi.ReasoningDialect) {
+		if reasoningActive && !slices.Equal(reasoningDialects, dialects) {
+			flushReasoning()
+		}
+		if !reasoningActive {
+			reasoningActive = true
+			reasoningDialects = dialects
+		}
+	}
+	applyToolCallEvent := func(item *aipapi.ToolCallItem, event aipapi.Event) {
+		if event.ToolName != "" {
+			item.Name = event.ToolName
+		}
+		if event.CustomTool {
+			item.CustomTool = true
+		}
+		if event.ProviderToolItemID != "" {
+			item.ProviderItemID = event.ProviderToolItemID
+		}
+	}
+	for index, event := range events {
+		var recordedDialects []aipapi.ReasoningDialect
+		if index < len(eventDialects) {
+			recordedDialects = eventDialects[index]
+		}
 		switch event.Kind {
 		case aipapi.EventTextDelta:
 			flushReasoning()
 			text.WriteString(event.Delta)
 		case aipapi.EventReasoningDelta:
 			flushText()
-			reasoningActive = true
+			if reasoningActive && reasoningSig.Len() > 0 {
+				flushReasoning()
+			}
+			startReasoning(recordedDialects)
 			reasoningText.WriteString(event.Delta)
-		case aipapi.EventReasoningSignatureDelta, aipapi.EventReasoningOpaqueDelta:
+		case aipapi.EventReasoningSignatureDelta:
 			flushText()
-			reasoningActive = true
-			if event.Kind == aipapi.EventReasoningSignatureDelta {
-				reasoningSig.WriteString(event.Signature)
-			} else {
-				reasoningOpaque = append(reasoningOpaque, event.Opaque...)
+			startReasoning(recordedDialects)
+			reasoningSig.WriteString(event.Signature)
+		case aipapi.EventReasoningOpaqueDelta:
+			flushText()
+			flushReasoning()
+			if len(event.Opaque) > 0 {
+				part := &aipapi.ReasoningPart{
+					Dialect: resolveReasoningDialect(recordedDialects, true, false),
+					Opaque:  append([]byte(nil), event.Opaque...),
+				}
+				items = append(items, aipapi.Item{Kind: aipapi.ItemKindReasoning, Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: part}})
 			}
 		case aipapi.EventReasoningPart:
 			flushText()
 			flushReasoning()
 			if event.Reasoning != nil {
-				reasoningActive = true
-				reasoningText.WriteString(event.Reasoning.Text)
-				reasoningSig.WriteString(event.Reasoning.Signature)
-				reasoningOpaque = append([]byte(nil), event.Reasoning.Opaque...)
+				items = append(items, aipapi.Item{Kind: aipapi.ItemKindReasoning, Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{
+					Reasoning: cloneRecordedReasoningPart(event.Reasoning, recordedDialects),
+				}})
 			}
+		case aipapi.EventItem:
+			flushText()
+			flushReasoning()
+			if event.Item != nil {
+				item := aipapi.CloneCall(aipapi.Call{Items: []aipapi.Item{*event.Item}}).Items[0]
+				item.ID = ""
+				if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil && item.Reasoning.Reasoning != nil && item.Reasoning.Reasoning.Dialect == "" {
+					rp := item.Reasoning.Reasoning
+					rp.Dialect = resolveReasoningDialect(recordedDialects, len(rp.Opaque) > 0, rp.Signature != "")
+				}
+				items = append(items, item)
+			}
+		case aipapi.EventAssistantImageRef:
+			flushReasoning()
+			flushTextPart()
+			messageParts = append(messageParts, aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: event.AssistantRef, ImageMIME: event.AssistantMIME})
+		case aipapi.EventAssistantFileRef:
+			flushReasoning()
+			flushTextPart()
+			messageParts = append(messageParts, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: event.AssistantRef, FileMIME: event.AssistantMIME, FileName: event.AssistantName})
 		case aipapi.EventToolCallStarted:
 			flushText()
 			flushReasoning()
@@ -315,10 +501,12 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 			if id != "" {
 				activeToolID = id
 				if acc, exists := toolCalls[id]; !exists {
-					toolCalls[id] = &toolCallAssembly{item: &aipapi.ToolCallItem{CallID: id, Name: event.ToolName}}
+					item := &aipapi.ToolCallItem{CallID: id, Name: event.ToolName}
+					applyToolCallEvent(item, event)
+					toolCalls[id] = &toolCallAssembly{item: item}
 					toolOrder = append(toolOrder, id)
-				} else if event.ToolName != "" {
-					acc.item.Name = event.ToolName
+				} else {
+					applyToolCallEvent(acc.item, event)
 				}
 			}
 		case aipapi.EventToolCallArgsDelta:
@@ -329,9 +517,13 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 			if id != "" {
 				acc, exists := toolCalls[id]
 				if !exists {
-					acc = &toolCallAssembly{item: &aipapi.ToolCallItem{CallID: id}}
+					item := &aipapi.ToolCallItem{CallID: id}
+					applyToolCallEvent(item, event)
+					acc = &toolCallAssembly{item: item}
 					toolCalls[id] = acc
 					toolOrder = append(toolOrder, id)
+				} else {
+					applyToolCallEvent(acc.item, event)
 				}
 				acc.args.WriteString(event.Delta)
 			}
@@ -344,6 +536,7 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 			}
 			if id != "" {
 				if acc, ok := toolCalls[id]; ok {
+					applyToolCallEvent(acc.item, event)
 					acc.item.Arguments = acc.args.String()
 					items = append(items, aipapi.Item{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: acc.item})
 					delete(toolCalls, id)

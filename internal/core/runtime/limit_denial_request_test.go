@@ -4,16 +4,13 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,69 +28,6 @@ func requireLimitDenial(t *testing.T, err error, want aipapi.LimitDenialDetails)
 	require.ErrorAs(t, err, &denial)
 	require.Equal(t, want, denial.Details())
 	require.ErrorIs(t, err, aipapi.ErrPolicyDenied)
-}
-
-func TestExecute_RequestUsageLimitDenial(t *testing.T) {
-	rich := aipapi.LimitDenialDetails{
-		Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonQuota,
-		Disclosure: aipapi.LimitDisclosureScoped, PublicLimitID: "monthly-requests", Scope: aipapi.LimitScopeUser,
-		Unit: aipapi.LimitUnitRequests, ThresholdPresent: true, Threshold: 100, ObservedPresent: true, Observed: 100,
-		MeasurementQuality: aipapi.LimitMeasurementExact, Advice: aipapi.LimitAdviceBudgetExhausted,
-	}
-	host := aipapi.LimitDenialDetails{Class: aipapi.LimitClassOverload, Reason: aipapi.LimitReasonHostCapacity, Scope: aipapi.LimitScopeHost}
-	for _, tc := range []struct {
-		name    string
-		reason  string
-		details *aipapi.LimitDenialDetails
-		outcome usagelimit.DecisionOutcome
-		want    aipapi.LimitDenialDetails
-	}{
-		{name: "rate", reason: "rate_limited", outcome: usagelimit.DecisionOutcomeDeny, want: aipapi.LimitDenialDetails{Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonRate}},
-		{name: "quota", reason: "quota_exceeded", outcome: usagelimit.DecisionOutcomeDeny, want: aipapi.LimitDenialDetails{Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonQuota}},
-		{name: "selected detail", details: &rich, outcome: usagelimit.DecisionOutcomeDeny, want: rich},
-		{name: "explicit overload", details: &host, outcome: usagelimit.DecisionOutcomeDeny, want: host},
-		{name: "invalid detail keeps known refusal", reason: "quota_exceeded", details: &aipapi.LimitDenialDetails{Class: "invalid"}, outcome: usagelimit.DecisionOutcomeDeny, want: aipapi.LimitDenialDetails{Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonQuota}},
-		{name: "unavailable snapshot", reason: "unavailable", outcome: usagelimit.DecisionOutcomeDeny, details: &rich},
-		{name: "reservation conflict decision", reason: "reservation_failed", outcome: usagelimit.DecisionOutcomeDeny, details: &rich},
-		{name: "unknown denial", outcome: usagelimit.DecisionOutcomeDeny},
-		{name: "error outcome with stale detail", reason: "quota_exceeded", outcome: usagelimit.DecisionOutcomeError, details: &rich},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svc := &recordingAuthorityService{admitResult: usagelimit.AdmissionResult{
-				Outcome: tc.outcome, SelectedRuleID: "private-rule-1", RuleIDs: []string{"private-rule-1", "private-rule-2"},
-				PolicyRecord: policydecision.Record{ReasonCode: tc.reason, ClientMessage: "secret-message", Annotations: map[string]string{"x": "private-tenant"}},
-				LimitDenial:  tc.details,
-			}}
-			conc := &recordingConcurrency{expiresIn: time.Minute}
-			ex, backend, _ := newAuthorityRuntimeTestExecutor(t, svc)
-			ex.RequestCoordinator, ex.AttemptCoordinator = BuildAuthorityCoordinators(svc, conc)
-			stream, err := ex.Execute(t.Context(), limitTestCall(aipapi.DeliveryModeStreaming))
-			require.Nil(t, stream)
-			require.Error(t, err)
-			if tc.want.Class != "" {
-				requireLimitDenial(t, err, tc.want)
-				require.NotContains(t, err.Error(), "private-rule")
-				require.NotContains(t, err.Error(), "secret-message")
-			} else {
-				_, isLimit := errors.AsType[*aipapi.LimitDenialError](err)
-				require.False(t, isLimit)
-				var denied *authoritycoord.DeniedError
-				require.ErrorAs(t, err, &denied)
-			}
-			require.Zero(t, backend.openCalls.Load())
-			require.EqualValues(t, 1, svc.admitCalls.Load())
-			in := svc.lastAdmit()
-			require.Equal(t, metering.LifecycleLogicalRequest, in.LifecycleScope)
-			require.Equal(t, "request-limit", in.ReservationKey.LogicalRequestID)
-			require.NotEmpty(t, in.ReservationKey.ALegID)
-			require.Empty(t, in.ReservationKey.BLegID)
-			require.EqualValues(t, 1, in.RequestCount.Value)
-			require.Zero(t, svc.releaseCalls.Load())
-			require.Zero(t, svc.settleCalls.Load())
-			require.EqualValues(t, 1, conc.admitCount.Load())
-			require.EqualValues(t, 1, conc.released.Load())
-		})
-	}
 }
 
 type limitRequestProvider struct {

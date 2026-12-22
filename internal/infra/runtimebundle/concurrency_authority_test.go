@@ -15,7 +15,7 @@ import (
 
 func TestBuildConcurrencyAuthorityDisabledIsNoop(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	_, built := mustProcessAndCandidate(t, cfg, baseAuthorityOptions(t))
 	if built.Executor().ConcurrencyProvider != nil {
 		t.Fatal("concurrency provider must be nil when disabled")
@@ -27,7 +27,7 @@ func TestBuildConcurrencyAuthorityDisabledIsNoop(t *testing.T) {
 
 func TestBuildConcurrencyAuthorityWiresProvider(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Accounting.Concurrency = config.ConcurrencyAuthorityConfig{
 		Enabled: true,
 		Store:   "memory",
@@ -40,7 +40,7 @@ func TestBuildConcurrencyAuthorityWiresProvider(t *testing.T) {
 			},
 		}},
 	}
-	if err := config.ValidateWithCapabilities(cfg, usageLimitsCapabilities()); err != nil {
+	if err := config.Validate(cfg); err != nil {
 		t.Fatal(err)
 	}
 	_, built := mustProcessAndCandidate(t, cfg, baseAuthorityOptions(t))
@@ -105,7 +105,7 @@ func TestConfiguredConcurrencyRemainsScopedWithAdditionalRequestRegistration(t *
 
 func TestBuildConcurrencyAuthoritySQLite(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Accounting.Concurrency = config.ConcurrencyAuthorityConfig{
 		Enabled:    true,
 		Store:      "sqlite",
@@ -118,7 +118,7 @@ func TestBuildConcurrencyAuthoritySQLite(t *testing.T) {
 			},
 		}},
 	}
-	if err := config.ValidateWithCapabilities(cfg, usageLimitsCapabilities()); err != nil {
+	if err := config.Validate(cfg); err != nil {
 		t.Fatal(err)
 	}
 	_, built := mustProcessAndCandidate(t, cfg, baseAuthorityOptions(t))

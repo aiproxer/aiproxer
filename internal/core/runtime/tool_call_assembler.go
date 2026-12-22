@@ -39,9 +39,11 @@ type toolCallBuffer struct {
 	originals    []aipapi.Event
 	args         []byte
 	validated    bool
-	// omitted marks a buffer the binding finalizer discarded through a valid
-	// ActionOmit. It is consumed by ingestFinished, which records the
-	// attempt-local omitted identity and releases nothing.
+	// omitted marks a buffer the binding finalizer withheld from release,
+	// either discarded through a valid ActionOmit or withheld by an
+	// accepted binding required ActionSteer. It is consumed by
+	// ingestFinished, which records the attempt-local omitted identity and
+	// releases nothing.
 	omitted bool
 
 	// requirements is the set of APPLICABLE mandatory completeness requirements for
@@ -131,7 +133,8 @@ type toolCallAssembler struct {
 	passThrough map[string]struct{}
 	completed   map[string]struct{}
 	// omitted holds only the identities of calls the binding finalizer
-	// discarded through ActionOmit. No name or arguments are retained. An
+	// withheld from release (ActionOmit, or an accepted required steer).
+	// No name or arguments are retained. An
 	// omitted ID is disjoint from completed and counts once in the aggregate
 	// lifecycle budget in ingest; any later lifecycle for it fails closed.
 	omitted map[string]struct{}
@@ -729,6 +732,35 @@ func (a *toolCallAssembler) finalizeCall(ctx context.Context, buf *toolCallBuffe
 				return nil, errAssemblerRequiredSteer
 			}
 			a.denialEvidence = res.Decision
+			if req != nil {
+				req.pending = false
+			}
+			buf.omitted = true
+			return nil, nil
+		}
+		if isBindingFinalizer && res.Action == toolcall.ActionSteer && res.Steer != nil && res.Steer.Required {
+			// A binding required steer withholds like the ActionOmit branch
+			// above, but only through the same usability and gate admission
+			// the non-binding required path applies: any doubt denies and
+			// never falls through to a release. Catalog absence does not
+			// block it: naming a tool the catalog does not contain is the
+			// denial being corrected. The withheld call is published and
+			// excluded from validated release exactly like an omission.
+			// Earlier non-binding advisories were deferred only until the
+			// binding finalizer approved the call; this binding refusal drops
+			// them like ActionOmit so an advisory cannot consume the turn's
+			// single correction slot and turn a mandatory steer into a denial.
+			steer, usable := res.UsableSteer()
+			a.denialEvidence = res.Decision
+			if err != nil || !usable {
+				return nil, errAssemblerRequiredSteer
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if steerGate == nil || !steerGate(name, res.ReasonCode, *steer) {
+				return nil, errAssemblerRequiredSteer
+			}
 			if req != nil {
 				req.pending = false
 			}

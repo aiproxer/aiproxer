@@ -1,7 +1,6 @@
 package auth_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -97,8 +96,7 @@ func TestBlockAdmission_AutomaticRecheckDoesNotCancelAdmittedWork(t *testing.T) 
 	}
 	view := scope.PrincipalScopeView{PrincipalID: scope.Known("alice"), CredentialID: scope.Known("key")}
 	chain := []httpauth.Provider{stubProvider{res: httpauth.AuthenticationResult{Type: httpauth.TypePrincipal, Scope: &view}}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	hits := 0
 	h := auth.Middleware(nil, chain, auth.BlockAdmission(set, chain, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++

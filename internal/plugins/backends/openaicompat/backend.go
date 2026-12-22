@@ -95,11 +95,10 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			model := resolveModel(spec, cand, call)
-			flavor := openaicaps.FlavorChat
 			if resolveFlavor(spec, call) == FlavorResponses {
-				flavor = openaicaps.FlavorResponses
+				return openaicaps.ResponsesReplaySupportForCall(call, openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorResponses, model, prefixes))
 			}
-			return openaicaps.ResponsesReplaySupportForCall(call, openaicaps.ResolveCompatibleReplaySupport(flavor, model, prefixes))
+			return openaicaps.ChatReplaySupportForCall(call, openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorChat, model, prefixes))
 		},
 		TransportCaps:                        hostedTransportCaps(),
 		BackendPrefixes:                      prefixes,

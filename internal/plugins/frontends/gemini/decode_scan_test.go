@@ -48,8 +48,10 @@ func TestDecodeScanRetainedCopiesSurviveBodyMutation(t *testing.T) {
 func TestParsePartScanRetainedArgsSurviveSourceMutation(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"functionCall":{"name":"f","args":{"a":"AAAA"}}}`)
-	part, err := parsePart(jsoncodec.RawMessage(raw))
+	parts, err := parsePart(jsoncodec.RawMessage(raw), aipapi.RoleAssistant)
 	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	part := parts[0]
 	i := bytes.Index(raw, []byte("AAAA"))
 	require.GreaterOrEqual(t, i, 0)
 	for j := range 4 {
@@ -63,7 +65,7 @@ func TestParsePartScanRetainedArgsSurviveSourceMutation(t *testing.T) {
 // by the byte scan and silently accepted.
 func TestParsePartScanUnknownInvalidEscapeDeclines(t *testing.T) {
 	t.Parallel()
-	_, err := parsePart(jsoncodec.RawMessage(`{"text":"hi","x":"\q"}`))
+	_, err := parsePart(jsoncodec.RawMessage(`{"text":"hi","x":"\q"}`), aipapi.RoleAssistant)
 	require.Error(t, err)
 }
 

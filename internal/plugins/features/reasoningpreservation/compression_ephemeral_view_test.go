@@ -246,7 +246,7 @@ func TestBuildEphemeralArtifact_StoreSnapshotUnchangedAfterCallAndMutation(t *te
 	beforeSnap, _ := store.Snapshot(context.Background(), partition)
 	// Build ephemeral view via helper
 	decisions := map[string]ReasoningViewResult{snapArt.ID: {Kind: ViewSurrogate, Reason: "eligible"}}
-	ephArts := BuildEphemeralArtifacts(beforeSnap, decisions, func(id string) (*ReasoningSurrogate, bool) {
+	ephArts := BuildEphemeralArtifacts(beforeSnap, map[string]Classification{snapArt.ID: ClassMissing}, decisions, func(id string) (*ReasoningSurrogate, bool) {
 		st, ok, _ := cs.GetCompressionState(context.Background(), partition, id)
 		if !ok || st.Surrogate == nil {
 			return nil, false
@@ -426,7 +426,7 @@ func TestBuildEphemeralArtifact_MultiArtifactDecisions(t *testing.T) {
 		snap2.ID: {Kind: ViewOriginal, Reason: "no_surrogate"},
 	}
 	snapAll, _ := store.Snapshot(context.Background(), partition)
-	eph := BuildEphemeralArtifacts(snapAll, decisions, func(id string) (*ReasoningSurrogate, bool) {
+	eph := BuildEphemeralArtifacts(snapAll, map[string]Classification{snap1.ID: ClassMissing, snap2.ID: ClassMissing}, decisions, func(id string) (*ReasoningSurrogate, bool) {
 		st, ok, _ := cs.GetCompressionState(context.Background(), partition, id)
 		if !ok || st.Surrogate == nil {
 			return nil, false
@@ -445,6 +445,38 @@ func TestBuildEphemeralArtifact_MultiArtifactDecisions(t *testing.T) {
 				t.Fatalf("multi-2 should remain original, got %q", a.Reasoning[0].Part.Reasoning.Text)
 			}
 		}
+	}
+}
+
+func TestBuildEphemeralArtifacts_MissingOnlyGate(t *testing.T) {
+	t.Parallel()
+	art := TurnArtifact{
+		ID:     "gate-1",
+		Anchor: sha256.Sum256([]byte("anchor-gate")),
+		Reasoning: []PlacedReasoning{
+			{BeforeNonReasoningPart: 0, Part: ephemeralSemanticPart(strings.Repeat("a", 20))},
+		},
+	}
+	sur := &ReasoningSurrogate{
+		Segments: []SurrogateSegment{{PlacementIndex: 0, Text: "SURROGATE-TEXT", Bytes: 14}},
+		Bytes:    14,
+	}
+	getSurrogate := func(string) (*ReasoningSurrogate, bool) { return sur, true }
+	decisions := map[string]ReasoningViewResult{art.ID: {Kind: ViewSurrogate, Reason: "eligible"}}
+
+	lossy := BuildEphemeralArtifacts([]TurnArtifact{art}, map[string]Classification{art.ID: ClassLossyEcho}, decisions, getSurrogate)
+	if got := lossy[0].Reasoning[0].Part.Reasoning.Text; got != strings.Repeat("a", 20) {
+		t.Fatalf("lossy-echo artifact must never be surrogate-substituted, got %q", got)
+	}
+
+	absent := BuildEphemeralArtifacts([]TurnArtifact{art}, nil, decisions, getSurrogate)
+	if got := absent[0].Reasoning[0].Part.Reasoning.Text; got != strings.Repeat("a", 20) {
+		t.Fatalf("artifact without a missing classification must fail closed to original, got %q", got)
+	}
+
+	missing := BuildEphemeralArtifacts([]TurnArtifact{art}, map[string]Classification{art.ID: ClassMissing}, decisions, getSurrogate)
+	if got := missing[0].Reasoning[0].Part.Reasoning.Text; got != "SURROGATE-TEXT" {
+		t.Fatalf("missing artifact with surrogate decision must substitute, got %q", got)
 	}
 }
 
@@ -617,14 +649,14 @@ func TestBuildEphemeralArtifact_Idempotence(t *testing.T) {
 	}
 	// Also verify that calling BuildEphemeralArtifacts twice yields same
 	decisions := map[string]ReasoningViewResult{snapArt.ID: {Kind: ViewSurrogate}}
-	ephA1 := BuildEphemeralArtifacts(snap, decisions, func(id string) (*ReasoningSurrogate, bool) {
+	ephA1 := BuildEphemeralArtifacts(snap, map[string]Classification{snapArt.ID: ClassMissing}, decisions, func(id string) (*ReasoningSurrogate, bool) {
 		st, ok, _ := cs.GetCompressionState(context.Background(), partition, id)
 		if !ok {
 			return nil, false
 		}
 		return st.Surrogate, true
 	})
-	ephA2 := BuildEphemeralArtifacts(snap, decisions, func(id string) (*ReasoningSurrogate, bool) {
+	ephA2 := BuildEphemeralArtifacts(snap, map[string]Classification{snapArt.ID: ClassMissing}, decisions, func(id string) (*ReasoningSurrogate, bool) {
 		st, ok, _ := cs.GetCompressionState(context.Background(), partition, id)
 		if !ok {
 			return nil, false

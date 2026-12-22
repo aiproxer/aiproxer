@@ -21,7 +21,7 @@ import (
 // bounds) is Enterprise: its monetary assertions live in the preservation
 // suite (`TestEnterprisePreservationStrictCapabilityDenialOpensNoProviderAndWritesNoExposure`),
 // which keeps the original test name and proof over the real
-// billingadmission adapter. Here the open-source port fake scripts a denial and
+// legacy Enterprise admission adapter. Here the open-source port fake scripts a denial and
 // pins the runtime contract: exactly one admission attempt, no provider open,
 // ErrBillingAdmissionDenied.
 

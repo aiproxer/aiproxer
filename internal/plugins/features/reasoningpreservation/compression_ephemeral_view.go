@@ -120,15 +120,19 @@ func BuildEphemeralArtifact(original TurnArtifact, surrogate *ReasoningSurrogate
 // BuildEphemeralArtifacts builds defensive ephemeral copies for all artifacts.
 // For each ViewSurrogate decision, the corresponding surrogate is fetched via getSurrogate;
 // if fetch fails or fallback triggers, the original defensive copy is used.
+// Substitution is missing-only, gated on classifications exactly as
+// BuildEphemeralCandidates gates on candidate classification: a lossy-echo,
+// preserved, conflicting, or unclassified artifact is always copied
+// verbatim, even with a ViewSurrogate decision.
 // The store is never mutated; returned slice is ephemeral.
-func BuildEphemeralArtifacts(arts []TurnArtifact, decisions map[string]ReasoningViewResult, getSurrogate func(string) (*ReasoningSurrogate, bool)) []TurnArtifact {
+func BuildEphemeralArtifacts(arts []TurnArtifact, classifications map[string]Classification, decisions map[string]ReasoningViewResult, getSurrogate func(string) (*ReasoningSurrogate, bool)) []TurnArtifact {
 	if len(arts) == 0 {
 		return nil
 	}
 	out := make([]TurnArtifact, len(arts))
 	for i, art := range arts {
 		if decisions != nil {
-			if dec, ok := decisions[art.ID]; ok && dec.Kind == ViewSurrogate {
+			if dec, ok := decisions[art.ID]; ok && dec.Kind == ViewSurrogate && classifications[art.ID] == ClassMissing {
 				if getSurrogate != nil {
 					if sur, ok2 := getSurrogate(art.ID); ok2 && sur != nil {
 						out[i] = BuildEphemeralArtifact(art, sur)
@@ -153,8 +157,9 @@ func BuildEphemeralCandidates(cands []restoreCandidate, decisions map[string]Rea
 	out := make([]restoreCandidate, len(cands))
 	for i, c := range cands {
 		nc := c
-		// Only candidates with ViewSurrogate are eligible per 6.1 (ClassMissing already filtered)
-		if decisions != nil {
+		// Only missing candidates with ViewSurrogate are eligible per 6.1;
+		// lossy-echo upgrades always insert the exact artifact.
+		if decisions != nil && c.Classification == ClassMissing {
 			if dec, ok := decisions[c.ArtifactID]; ok && dec.Kind == ViewSurrogate {
 				if getSurrogate != nil {
 					if sur, ok2 := getSurrogate(c.ArtifactID); ok2 && sur != nil {

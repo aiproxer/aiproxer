@@ -8,25 +8,44 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 type limitBenchAuthority struct {
-	usagelimit.NoOp
-	result usagelimit.AdmissionResult
+	result authority.Decision
 	calls  int
 }
 
-func (p *limitBenchAuthority) Admit(context.Context, usagelimit.AdmissionInput) (usagelimit.AdmissionResult, error) {
+func (p *limitBenchAuthority) Admit(context.Context, authority.AttemptAdmission) (authority.Decision, error) {
 	p.calls++
 	return p.result, nil
+}
+
+func (p *limitBenchAuthority) Settle(context.Context, authority.AttemptSettlement) (authority.Settlement, error) {
+	return authority.Settlement{}, nil
+}
+
+func (p *limitBenchAuthority) Release(context.Context, authority.AttemptRelease) error {
+	return nil
+}
+
+func (p *limitBenchAuthority) AdmitRequest(context.Context, authority.RequestAdmission) (authority.Decision, error) {
+	p.calls++
+	return p.result, nil
+}
+
+func (p *limitBenchAuthority) SettleRequest(context.Context, authority.RequestSettlement) (authority.Settlement, error) {
+	return authority.Settlement{}, nil
+}
+
+func (p *limitBenchAuthority) ReleaseRequest(context.Context, authority.RequestRelease) error {
+	return nil
 }
 
 func BenchmarkLimitAdmission(b *testing.B) {
@@ -43,16 +62,16 @@ func BenchmarkLimitAdmission(b *testing.B) {
 		Metric: aipapi.LimitMetricHostPressure, Unit: aipapi.LimitUnitHostPressure, Scope: aipapi.LimitScopeHost,
 		RetryAfterSeconds: 2, RetryEstimated: true,
 	}
-	for _, mode := range []string{"request", "attempt_direct", "attempt_coordinated"} {
+	for _, mode := range []string{"request", "attempt"} {
 		for _, tc := range []struct {
 			name   string
-			result usagelimit.AdmissionResult
+			result authority.Decision
 		}{
 			{name: "no_provider"},
-			{name: "allow", result: usagelimit.AdmissionResult{Allowed: true, Outcome: usagelimit.DecisionOutcomeAllow}},
-			{name: "coarse", result: usagelimit.AdmissionResult{Outcome: usagelimit.DecisionOutcomeDeny, PolicyRecord: policydecision.Record{ReasonCode: "rate_limited"}}},
-			{name: "rich", result: usagelimit.AdmissionResult{Outcome: usagelimit.DecisionOutcomeDeny, PolicyRecord: policydecision.Record{ReasonCode: "quota_exceeded"}, LimitDenial: &rich}},
-			{name: "host", result: usagelimit.AdmissionResult{Outcome: usagelimit.DecisionOutcomeDeny, LimitDenial: &host}},
+			{name: "allow", result: testAllowDecision()},
+			{name: "coarse", result: testDenyReasonDecision("rate_limited", nil)},
+			{name: "rich", result: testDenyDecision(&rich)},
+			{name: "host", result: testDenyDecision(&host)},
 		} {
 			b.Run(mode+"/"+tc.name, func(b *testing.B) {
 				ctx := context.Background()
@@ -60,11 +79,13 @@ func BenchmarkLimitAdmission(b *testing.B) {
 				ex := &Executor{}
 				ex.Log = slog.New(slog.NewJSONHandler(io.Discard, nil))
 				if tc.name != "no_provider" {
-					ex.UsageAuthority = provider
-					req, att := BuildAuthorityCoordinators(provider, nil)
-					ex.RequestCoordinator = req
-					if mode == "attempt_coordinated" {
-						ex.AttemptCoordinator = att
+					if mode == "request" {
+						ex.RequestCoordinator = &authoritycoord.RequestCoordinator{Slots: []authoritycoord.RequestSlot{{
+							ID: testRequestAuthorityProviderID, Class: authoritycoord.PriorityQuotaBudgetRate,
+							Provider: &testRequestAuthorityProvider{svc: provider}, Strength: authority.StrengthRequired,
+						}}}
+					} else {
+						installTestAttemptAuthority(ex, provider)
 					}
 				}
 				in := authority.RequestAdmission{

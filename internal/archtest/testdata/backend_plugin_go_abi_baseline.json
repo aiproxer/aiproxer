@@ -3555,7 +3555,7 @@
   {
     "category": "struct",
     "name": "GRPCServer",
-    "detail": "GRPCServer struct {\n\tbackendpluginv1.UnimplementedBackendPluginServer\n\n\tPluginOffer ProtocolOffer\n\tService     Service\n\n\tmu             sync.Mutex\n\tleaseCond      *sync.Cond\n\tstatus         HealthResponse\n\tnegotiations   map[string]pendingNegotiation\n\tnegotiationSeq uint64\n\tinstances      map[string]*trackedInstance\n}"
+    "detail": "GRPCServer struct {\n\tbackendpluginv1.UnimplementedBackendPluginServer\n\n\tPluginOffer ProtocolOffer\n\tService     Service\n\n\tmu             sync.Mutex\n\tleaseCond      *sync.Cond\n\tstatus         HealthResponse\n\tnegotiations   map[string]pendingNegotiation\n\tnegotiationSeq uint64\n\tinstances      map[string]*trackedInstance\n\tconfiguring    map[string]struct{}\n}"
   },
   {
     "category": "struct",

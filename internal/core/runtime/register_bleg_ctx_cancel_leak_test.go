@@ -16,7 +16,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -171,10 +170,10 @@ func TestOpenInitialAttempt_ContextCanceledBeforeRegisterBLeg_DeterministicClean
 		t.Fatalf("settle calls = %d, want 1", got)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != reservationID {
-		t.Fatalf("settle reservation ID = %q, want %q", settle.ReservationID, reservationID)
+	if testSettlementReservationID(settle) != reservationID {
+		t.Fatalf("settle reservation ID = %q, want %q", testSettlementReservationID(settle), reservationID)
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed", settle.Kind)
 	}
 
@@ -256,10 +255,10 @@ func TestParallelRace_ContextCanceledBeforeRegisterBLeg_DeterministicCleanup(t *
 		t.Fatalf("settle calls = %d, want 1", got)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != reservationID {
-		t.Fatalf("settle reservation ID = %q, want %q", settle.ReservationID, reservationID)
+	if testSettlementReservationID(settle) != reservationID {
+		t.Fatalf("settle reservation ID = %q, want %q", testSettlementReservationID(settle), reservationID)
 	}
-	if settle.Kind != usagelimit.SettlementKindLosing {
+	if settle.Kind != "losing" {
 		t.Fatalf("settle kind = %q, want losing", settle.Kind)
 	}
 

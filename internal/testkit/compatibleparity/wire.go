@@ -56,7 +56,7 @@ func NewWireServer(t *testing.T, family Family, scenario Scenario) *WireServer {
 			_, _ = io.WriteString(w, `{"error":{"message":"parity-unauthorized","type":"invalid_request_error"}}`)
 			return
 		}
-		writeParityPayload(w, r, family, scenario, body)
+		writeParityPayload(w, family, scenario, body)
 	}))
 	t.Cleanup(ws.Server.Close)
 	ws.URL = ws.Server.URL
@@ -95,7 +95,7 @@ func (ws *WireServer) RequestCount() int {
 	return ws.reqN
 }
 
-func writeParityPayload(w http.ResponseWriter, r *http.Request, family Family, scenario Scenario, body []byte) {
+func writeParityPayload(w http.ResponseWriter, family Family, scenario Scenario, body []byte) {
 	streaming := strings.Contains(string(body), `"stream":true`)
 	if scenario == ScenarioPostOutputError || scenario == ScenarioNoRetryAfterOutput {
 		writePostOutputFailure(w, family, streaming)

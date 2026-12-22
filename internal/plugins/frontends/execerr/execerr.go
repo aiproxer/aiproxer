@@ -44,6 +44,14 @@ const PolicyMalformedWireMessage = "policy decision was malformed"
 // whose normalized reason is empty (control-only or whitespace input).
 const ClientRejectWireMessage = "request rejected"
 
+// PreviousResponseNotFound* are the shared wire contract for a missing or
+// admission-pinned previous response.
+const (
+	PreviousResponseNotFoundMessage = "Previous response was not found"
+	PreviousResponseNotFoundCode    = "previous_response_not_found"
+	PreviousResponseNotFoundParam   = "previous_response_id"
+)
+
 // InsufficientCreditWireMessage is the stable client-safe wire message for
 // spendable/account billing denials (HTTP 429). Credit and journal types stay
 // out of aipapi; classification uses billing sentinels only.
@@ -148,6 +156,9 @@ const (
 	KindIngressCountUnavailable
 	KindBackendRateLimited
 	KindModelNotFound
+	// KindPreviousResponseNotFound is an admission-stage rejection of a stored
+	// continuation constraint that must use the missing-parent wire shape.
+	KindPreviousResponseNotFound
 	KindOperatorTerminated
 	// KindLimitDenied is a validated local caller-limit or overload refusal.
 	KindLimitDenied
@@ -185,6 +196,9 @@ func ClassifyExecute(err error) Outcome {
 	}
 	if out, ok := classifyUnavailableAuthority(err); ok {
 		return out
+	}
+	if routing.IsContinuationRejection(err) {
+		return Outcome{Kind: KindPreviousResponseNotFound, Status: http.StatusBadRequest, Message: PreviousResponseNotFoundMessage, Err: err}
 	}
 	if errors.Is(err, leglifecycle.ErrOperatorTerminated) {
 		return Outcome{Kind: KindOperatorTerminated, Status: http.StatusInternalServerError, Message: "call terminated by operator", Err: err}

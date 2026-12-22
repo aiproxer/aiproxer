@@ -64,19 +64,17 @@ func buildNativeHistoryWithPrior(call *aipapi.Call, prior []nativeItemDigest) (N
 	if call == nil {
 		return NativeHistory{}, nativeHistoryError("malformed_history")
 	}
-	// One ordered build for both authorities: a legacy call is converted once
-	// through the checked projection (orderedConversationItems), so the exact
-	// items — and therefore the fingerprints — are the ordered loop's output
-	// regardless of the authority the call arrived in. Instructions are not
+	// One ordered build on the item trajectory (orderedConversationItems
+	// rejects non-item calls), so the exact
+	// items — and therefore the fingerprints — are the ordered loop's output.
+	// Instructions are not
 	// conversation history and never enter the native history.
 	items, err := orderedConversationItems(call)
 	if err != nil {
-		// Conversion runs canonical validation; map those failures through
-		// the same category table as direct validation so legacy-form
-		// fixtures (malformed/oversized opaque reasoning) keep their
-		// established error categories.
-		var validation *aipapi.ValidationError
-		if errors.As(err, &validation) {
+		// Map validation failures through the same category table as
+		// direct validation so malformed/oversized opaque reasoning keeps
+		// its established error categories.
+		if _, ok := errors.AsType[*aipapi.ValidationError](err); ok {
 			return NativeHistory{}, nativeHistoryErrorForValidation(err)
 		}
 		return NativeHistory{}, nativeHistoryErrorForBuild(err)
@@ -84,20 +82,6 @@ func buildNativeHistoryWithPrior(call *aipapi.Call, prior []nativeItemDigest) (N
 	converted := *call
 	converted.Items = items
 	converted.Instructions = nil
-	if !call.HasItemAuthority() {
-		// The legacy exact builder skipped system messages (they are carried
-		// by the instructions field, never as input items). Preserve that
-		// skip for converted legacy calls; an ordered-native system item is
-		// still rejected by validation below.
-		filtered := converted.Items[:0]
-		for _, item := range converted.Items {
-			if item.Kind == aipapi.ItemKindMessage && item.Role == aipapi.RoleSystem {
-				continue
-			}
-			filtered = append(filtered, item)
-		}
-		converted.Items = filtered
-	}
 	if err := validateNativeHistoryCall(&converted); err != nil {
 		return NativeHistory{}, err
 	}

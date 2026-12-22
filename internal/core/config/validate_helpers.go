@@ -84,11 +84,6 @@ var protectedMountPaths = []protectedMountPath{
 		field:   "accounting.admin.path",
 	},
 	{
-		enabled: func(cfg *Config) bool { return AuthorityQueryEffectivelyExposed(cfg) },
-		path:    func(cfg *Config) string { return cfg.Accounting.Authority.Query.PathPrefix },
-		field:   "accounting.authority.query.path_prefix",
-	},
-	{
 		enabled: func(cfg *Config) bool { return ControlPlaneQueryEffectivelyExposed(cfg) },
 		path:    func(cfg *Config) string { return cfg.ControlPlane.Query.PathPrefix },
 		field:   "control_plane.query.path_prefix",
@@ -119,11 +114,11 @@ func validateProtectedMountPath(cfg *Config, mount protectedMountPath, norm func
 		return "", nil
 	}
 	p := strings.TrimSpace(mount.path(cfg))
-	// The two query prefixes are allowed to be empty even while exposed, because
-	// "exposed with no configured prefix" still means the mount is served somewhere
-	// the operator chose by other means; every other mount with no value publishes
-	// nothing.
-	allowEmpty := mount.field == "accounting.authority.query.path_prefix" || mount.field == "control_plane.query.path_prefix"
+	// The control-plane query prefix is allowed to be empty even while exposed,
+	// because "exposed with no configured prefix" still means the mount is served
+	// somewhere the operator chose by other means; every other mount with no
+	// value publishes nothing.
+	allowEmpty := mount.field == "control_plane.query.path_prefix"
 	if p == "" && !allowEmpty {
 		return "", nil
 	}

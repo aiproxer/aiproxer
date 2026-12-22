@@ -540,64 +540,6 @@ func (e *engine) profile(ctx context.Context, modelID *string) (backendplugin.Re
 	return profile, nil
 }
 
-// foldSplitLegacyResults merges every consecutive run of same-ID
-// text-only result items produced by splitting multi-part legacy tool
-// results during ingress normalization. Folding only the trailing run is
-// not enough: a split result from an earlier loop re-splits on redelivery
-// mid-transcript, and the parked next-call prefix was chained over the
-// folded item. Natively ordered duplicate submissions (already items at
-// ingress) are left untouched and still refuse as a parallel group.
-func foldSplitLegacyResults(call *aipapi.Call) {
-	items := call.Items
-	var out []aipapi.Item
-	for i := 0; i < len(items); {
-		if items[i].Kind != aipapi.ItemKindToolResult || items[i].ToolResult == nil {
-			out = append(out, items[i])
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(items) && items[j].Kind == aipapi.ItemKindToolResult {
-			j++
-		}
-		if j == i+1 {
-			out = append(out, items[i])
-			i++
-			continue
-		}
-		id := strings.TrimSpace(items[i].ToolResult.CallID)
-		foldable := id != "" && (!items[i].ToolResult.RawOutput || items[i].ToolResult.Output == "")
-		if foldable {
-			for k := i + 1; k < j; k++ {
-				tr := items[k].ToolResult
-				if tr == nil || strings.TrimSpace(tr.CallID) != id || (tr.RawOutput && tr.Output != "") {
-					foldable = false
-					break
-				}
-			}
-		}
-		if !foldable {
-			out = append(out, items[i:j]...)
-			i = j
-			continue
-		}
-		var sb strings.Builder
-		var parts []aipapi.ContentPart
-		for k := i; k < j; k++ {
-			sb.WriteString(items[k].ToolResult.Output)
-			parts = append(parts, items[k].ToolResult.Parts...)
-		}
-		mergedResult := *items[i].ToolResult
-		mergedResult.Output = sb.String()
-		mergedResult.Parts = parts
-		first := items[i]
-		first.ToolResult = &mergedResult
-		out = append(out, first)
-		i = j
-	}
-	call.Items = out
-}
-
 func (e *engine) resolveModel(ctx context.Context, requested string) (string, bridge.Model, error) {
 	found, err := e.discoverySnapshot(ctx)
 	if err != nil {
@@ -636,30 +578,6 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 	}
 	if call.Decision != nil {
 		return nil, capabilityReject("decision requests are not supported by this model connector")
-	}
-	// The resolved profile keeps message authority, so the host may deliver a
-	// legacy projection. Normalize it to ordered items at ingress: every
-	// proof and prompt traversal below consumes item authority only.
-	wasItemAuthority := call.HasItemAuthority()
-	if !wasItemAuthority && len(aipapi.NormalizedItems(*call)) > len(call.Instructions) {
-		instructions := call.Instructions
-		proj := *call
-		proj.Instructions = nil
-		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return nil, classifyEngineError(err)
-		}
-		if !adapted.HasItemAuthority() {
-			return nil, classifyEngineError(&aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-		adapted.Instructions = instructions
-		*call = adapted
-	}
-	if !wasItemAuthority && call.HasItemAuthority() {
-		foldSplitLegacyResults(call)
 	}
 	catalog, warnings, err := bridge.BuildCatalog(call.Tools, call.ToolChoice, e.cfg.StrictSemantics)
 	if err != nil {

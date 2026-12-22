@@ -43,6 +43,9 @@ func (p *responsePipeline) openFinalStreamObservation(ctx context.Context, facts
 	if attempt == nil || attempt.finalStreamObs == nil {
 		return nil
 	}
+	if catalog, known := attempt.effectiveTools(); known {
+		ctx = extensions.WithEffectiveToolCatalog(ctx, catalog)
+	}
 	if err := attempt.finalStreamObs.Open(ctx, factories, p.streamObserverMeta(facts, attempt, views, viewsOK), response.Services{}); err != nil && !committed {
 		return err
 	}

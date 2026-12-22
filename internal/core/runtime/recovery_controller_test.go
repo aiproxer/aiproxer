@@ -18,7 +18,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -28,10 +27,7 @@ func TestRecoveryBoundaryRejectsUnretiredPriorBeforeOpen(t *testing.T) {
 		opens.Add(1)
 		return replacementOpenResult{opened: true}, nil
 	}}
-	prior := &attemptSession{authority: newAuthorityLifecycle(nil, nil, attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(1),
-		admissionResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true},
-	}, authorityCandidate())}
+	prior := &attemptSession{authority: newAuthorityLifecycle(nil, testAuthorityStateReserved(), authorityCandidate())}
 	_, err := r.openReplacement(context.Background(), recvTurnFacts{}.terminalFacts(), prior, false)
 	if !errors.Is(err, errRecoveryPriorAttemptNotRetired) {
 		t.Fatalf("openReplacement error = %v, want %v", err, errRecoveryPriorAttemptNotRetired)
@@ -377,11 +373,8 @@ func TestRecoveryBoundaryNeverOpensCommittedOrUnretired(t *testing.T) {
 			wantErr:  errRecoveryTurnCommitted,
 		},
 		{
-			name: "unretired prior attempt",
-			prior: &attemptSession{authority: newAuthorityLifecycle(nil, nil, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(1),
-				admissionResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true},
-			}, authorityCandidate())},
+			name:    "unretired prior attempt",
+			prior:   &attemptSession{authority: newAuthorityLifecycle(nil, testAuthorityStateReserved(), authorityCandidate())},
 			wantErr: errRecoveryPriorAttemptNotRetired,
 		},
 	}

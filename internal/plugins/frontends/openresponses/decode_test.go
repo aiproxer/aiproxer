@@ -801,6 +801,97 @@ func TestDecode_ExplicitRouteSelectorMustMatchConfiguredPrefix(t *testing.T) {
 	}
 }
 
+func TestDecode_ExplicitWeightedRouteSelectorAllowsConfiguredLeafPrefixes(t *testing.T) {
+	t.Parallel()
+
+	body := []byte(`{"model":"backend:model","input":"hello"}`)
+	selector := "[weight=2]backend:m1^[weight=1]other:m2"
+	decoded, err := openresponses.AuthenticateAndDecodeCreate(context.Background(), body, openresponses.DecodeCreateOptions{
+		Auth:                 &mockAuthorizer{authenticated: true},
+		RouteSelector:        selector,
+		RoutePrefixes:        []string{"backend", "other"},
+		DefaultRouteSelector: "backend:default",
+	})
+	if err != nil {
+		t.Fatalf("weighted selector with configured leaf prefixes was rejected: %v", err)
+	}
+	if got := decoded.Call.Route.Selector; got != selector {
+		t.Fatalf("route selector = %q want %q", got, selector)
+	}
+}
+
+func TestDecode_BodyCompositeModelSelectorsValidateEveryLeafPrefix(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		model    string
+		prefixes []string
+		want     string
+	}{
+		{
+			name:     "all-known weighted composite",
+			model:    "[weight=2]backend:m1^[weight=1]other:m2",
+			prefixes: []string{"backend", "other"},
+			want:     "[weight=2]backend:m1^[weight=1]other:m2",
+		},
+		{
+			name:     "composite with forbidden leaf falls back",
+			model:    "backend:m1|forbidden:m2",
+			prefixes: []string{"backend"},
+			want:     "backend:default",
+		},
+		{
+			name:     "global parameter weighted composite",
+			model:    "{session_sticky}[weight=2]backend:m1^[weight=1]other:m2",
+			prefixes: []string{"backend", "other"},
+			want:     "{session_sticky}[weight=2]backend:m1^[weight=1]other:m2",
+		},
+		{
+			name:     "global parameter composite with forbidden leaf falls back",
+			model:    "{session_sticky}backend:m1|forbidden:m2",
+			prefixes: []string{"backend"},
+			want:     "backend:default",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := []byte(`{"model":"` + tc.model + `","input":"hello"}`)
+			decoded, err := openresponses.AuthenticateAndDecodeCreate(context.Background(), body, openresponses.DecodeCreateOptions{
+				Auth:                 &mockAuthorizer{authenticated: true},
+				RoutePrefixes:        tc.prefixes,
+				DefaultRouteSelector: "backend:default",
+			})
+			if err != nil {
+				t.Fatalf("decode failed: %v", err)
+			}
+			if got := decoded.Call.Route.Selector; got != tc.want {
+				t.Fatalf("route selector = %q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompactDecode_ExplicitWeightedRouteSelectorAllowsConfiguredLeafPrefixes(t *testing.T) {
+	t.Parallel()
+
+	body := []byte(`{"model":"backend:model","input":"hello"}`)
+	selector := "[weight=2]backend:m1^[weight=1]other:m2"
+	decoded, err := openresponses.AuthenticateAndDecodeCompact(context.Background(), body, openresponses.DecodeCompactOptions{
+		Auth:                 &mockAuthorizer{authenticated: true},
+		RouteSelector:        selector,
+		RoutePrefixes:        []string{"backend", "other"},
+		DefaultRouteSelector: "backend:default",
+	})
+	if err != nil {
+		t.Fatalf("weighted compact selector with configured leaf prefixes was rejected: %v", err)
+	}
+	if got := decoded.Call.Route.Selector; got != selector {
+		t.Fatalf("route selector = %q want %q", got, selector)
+	}
+}
+
 func TestCompactDecode_ExplicitRouteSelectorMustMatchConfiguredPrefix(t *testing.T) {
 	t.Parallel()
 

@@ -167,7 +167,7 @@ func parseSystemInstruction(raw jsoncodec.RawMessage) ([]aipapi.Message, error) 
 			if err := frontendlimits.Count("systemInstruction.parts", count, frontendlimits.MaxParts); err != nil {
 				return nil, err
 			}
-			parts, err := parsePartsArray(partsSpan, count)
+			parts, err := parsePartsArray(partsSpan, count, aipapi.RoleSystem)
 			if err != nil {
 				return nil, fmt.Errorf("gemini: systemInstruction: %w", err)
 			}
@@ -186,7 +186,7 @@ func parseSystemInstruction(raw jsoncodec.RawMessage) ([]aipapi.Message, error) 
 	if err := frontendlimits.Count("systemInstruction.parts", len(wc.Parts), frontendlimits.MaxParts); err != nil {
 		return nil, err
 	}
-	parts, err := parseParts(wc.Parts)
+	parts, err := parseParts(wc.Parts, aipapi.RoleSystem)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: systemInstruction: %w", err)
 	}
@@ -229,7 +229,7 @@ func parseContentMessage(raw jsoncodec.RawMessage, i int) (aipapi.Message, error
 	if err := frontendlimits.Count("parts", len(wc.Parts), frontendlimits.MaxParts); err != nil {
 		return aipapi.Message{}, fmt.Errorf("gemini: contents[%d]: %w", i, err)
 	}
-	parts, err := parseParts(wc.Parts)
+	parts, err := parseParts(wc.Parts, role)
 	if err != nil {
 		return aipapi.Message{}, fmt.Errorf("gemini: contents[%d]: %w", i, err)
 	}
@@ -263,7 +263,7 @@ func parseContentMessageFast(raw []byte, i int) (aipapi.Message, bool, error) {
 	if err := frontendlimits.Count("parts", count, frontendlimits.MaxParts); err != nil {
 		return aipapi.Message{}, true, fmt.Errorf("gemini: contents[%d]: %w", i, err)
 	}
-	parts, err := parsePartsArray(partsSpan, count)
+	parts, err := parsePartsArray(partsSpan, count, role)
 	if err != nil {
 		return aipapi.Message{}, true, fmt.Errorf("gemini: contents[%d]: %w", i, err)
 	}
@@ -415,7 +415,7 @@ func countJSONArrayElems(raw []byte) (int, bool) {
 	return it.count, true
 }
 
-func parsePartsArray(raw []byte, count int) ([]aipapi.Part, error) {
+func parsePartsArray(raw []byte, count int, role aipapi.Role) ([]aipapi.Part, error) {
 	it := newJSONArrayElems(raw)
 	out := make([]aipapi.Part, 0, count)
 	for {
@@ -423,11 +423,11 @@ func parsePartsArray(raw []byte, count int) ([]aipapi.Part, error) {
 		if !more {
 			break
 		}
-		part, err := parsePart(jsoncodec.RawMessage(span))
+		parts, err := parsePart(jsoncodec.RawMessage(span), role)
 		if err != nil {
 			return nil, fmt.Errorf("parts[%d]: %w", it.count-1, err)
 		}
-		out = append(out, part)
+		out = append(out, parts...)
 	}
 	return out, nil
 }
@@ -551,14 +551,14 @@ func mapGeminiRole(r string) (aipapi.Role, error) {
 	}
 }
 
-func parseParts(raw []jsoncodec.RawMessage) ([]aipapi.Part, error) {
+func parseParts(raw []jsoncodec.RawMessage, role aipapi.Role) ([]aipapi.Part, error) {
 	out := make([]aipapi.Part, 0, len(raw))
 	for i, p := range raw {
-		part, err := parsePart(p)
+		parts, err := parsePart(p, role)
 		if err != nil {
 			return nil, fmt.Errorf("parts[%d]: %w", i, err)
 		}
-		out = append(out, part)
+		out = append(out, parts...)
 	}
 	return out, nil
 }
@@ -569,15 +569,21 @@ func parseParts(raw []jsoncodec.RawMessage) ([]aipapi.Part, error) {
 // with a scanned key list and falls back to parsePartMap when needed.
 type wirePart struct {
 	Text               jsoncodec.RawMessage `json:"text,omitempty"`
+	Thought            jsoncodec.RawMessage `json:"thought,omitempty"`
+	ThoughtSignature   jsoncodec.RawMessage `json:"thoughtSignature,omitempty"`
 	FunctionResponse   jsoncodec.RawMessage `json:"functionResponse,omitempty"`
 	FunctionResponseSn jsoncodec.RawMessage `json:"function_response,omitempty"`
 	FunctionCall       jsoncodec.RawMessage `json:"functionCall,omitempty"`
 	FunctionCallSn     jsoncodec.RawMessage `json:"function_call,omitempty"`
 	InlineData         jsoncodec.RawMessage `json:"inlineData,omitempty"`
 	InlineDataSn       jsoncodec.RawMessage `json:"inline_data,omitempty"`
+	FileData           jsoncodec.RawMessage `json:"fileData,omitempty"`
+	FileDataSn         jsoncodec.RawMessage `json:"file_data,omitempty"`
+	ToolCall           jsoncodec.RawMessage `json:"toolCall,omitempty"`
+	ExecutableCode     jsoncodec.RawMessage `json:"executableCode,omitempty"`
 }
 
-func parsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
+func parsePart(raw jsoncodec.RawMessage, role aipapi.Role) ([]aipapi.Part, error) {
 	var members [8]partMemberSpan
 	if n, ok := scanObjectMemberSpans(raw, members[:]); ok {
 		var keys [8]partKeySpan
@@ -585,63 +591,230 @@ func parsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 			keys[i] = partKeySpan{members[i].keyLo, members[i].keyHi}
 		}
 		if hasFoldedPartKeyVariantSpans(raw, keys[:n]) {
-			return parsePartMap(raw)
+			return parsePartMap(raw, role)
 		}
-		if part, handled, err := decodePartMembers(raw, members[:n]); handled {
-			return part, err
+		if parts, handled, err := decodePartMembers(raw, members[:n], role); handled {
+			return parts, err
 		}
 	}
 	if keys, n, ok := scanPartTopLevelKeys(raw); ok {
 		if hasFoldedPartKeyVariantSpans(raw, keys[:n]) {
-			return parsePartMap(raw)
+			return parsePartMap(raw, role)
 		}
 		var w wirePart
 		if err := jsoncodec.UnmarshalValidated(raw, &w); err == nil {
-			return decodeWirePart(w)
+			return decodeWirePart(w, role)
 		}
-		return parsePartMap(raw)
+		return parsePartMap(raw, role)
 	}
 	if keys, ok := partTopLevelKeys(raw); ok && !hasFoldedPartKeyVariant(keys) {
 		var w wirePart
 		if err := jsoncodec.UnmarshalValidated(raw, &w); err == nil {
-			return decodeWirePart(w)
+			return decodeWirePart(w, role)
 		}
 	}
-	return parsePartMap(raw)
+	return parsePartMap(raw, role)
 }
 
-func decodeWirePart(w wirePart) (aipapi.Part, error) {
+func decodeWirePart(w wirePart, role aipapi.Role) ([]aipapi.Part, error) {
+	var f decodedGeminiPart
 	if len(w.Text) > 0 {
 		s, ok := sharedjson.PlainJSONString(w.Text)
 		if !ok {
 			if err := jsoncodec.UnmarshalValidated(w.Text, &s); err != nil {
-				return aipapi.Part{}, err
+				return nil, err
 			}
 		}
-		if strings.TrimSpace(s) == "" {
-			return aipapi.Part{}, errors.New("text part requires non-empty text")
+		f.text, f.textPresent = s, true
+	}
+	if len(w.Thought) > 0 {
+		thought, err := parseGeminiThoughtBool(w.Thought)
+		if err != nil {
+			return nil, err
 		}
-		return aipapi.TextPart(s), nil
+		f.thought = thought
 	}
-	if len(w.FunctionResponse) > 0 {
-		return parseFunctionResponsePart(w.FunctionResponse)
+	if len(w.ThoughtSignature) > 0 {
+		sig, err := parseGeminiThoughtSignature(w.ThoughtSignature)
+		if err != nil {
+			return nil, err
+		}
+		f.signature = sig
 	}
-	if len(w.FunctionResponseSn) > 0 {
-		return parseFunctionResponsePart(w.FunctionResponseSn)
+	f.functionResponse = firstPresentRaw(w.FunctionResponse, w.FunctionResponseSn)
+	f.functionCall = firstPresentRaw(w.FunctionCall, w.FunctionCallSn)
+	f.inlineData = firstPresentRaw(w.InlineData, w.InlineDataSn)
+	f.fileData = firstPresentRaw(w.FileData, w.FileDataSn)
+	f.unsupportedPayload = rawPresentNonNull(w.ToolCall) || rawPresentNonNull(w.ExecutableCode)
+	return buildDecodedParts(f, role)
+}
+
+func firstPresentRaw(a, b jsoncodec.RawMessage) jsoncodec.RawMessage {
+	if len(a) > 0 {
+		return a
 	}
-	if len(w.FunctionCall) > 0 {
-		return parseFunctionCallPart(w.FunctionCall)
+	return b
+}
+
+func rawPresentNonNull(r jsoncodec.RawMessage) bool {
+	return len(r) > 0 && string(r) != "null"
+}
+
+// decodedGeminiPart carries the extracted wire fields of one Gemini part
+// before canonical assembly. A single wire part may expand to a reasoning
+// part plus its primary part (thoughtSignature placement, #3402 slice 3c).
+type decodedGeminiPart struct {
+	text             string
+	textPresent      bool
+	thought          bool
+	signature        string
+	functionResponse jsoncodec.RawMessage
+	functionCall     jsoncodec.RawMessage
+	inlineData       jsoncodec.RawMessage
+	fileData         jsoncodec.RawMessage
+	// unsupportedPayload marks a non-null toolCall/executableCode payload,
+	// which this frontend does not decode: a signature riding one must
+	// fail closed instead of silently discarding the payload.
+	unsupportedPayload bool
+}
+
+func parseGeminiThoughtBool(raw jsoncodec.RawMessage) (bool, error) {
+	if jsonpresence.IsJSONNull(raw) {
+		return false, nil
 	}
-	if len(w.FunctionCallSn) > 0 {
-		return parseFunctionCallPart(w.FunctionCallSn)
+	var b bool
+	if err := jsoncodec.UnmarshalValidated(raw, &b); err != nil {
+		return false, err
 	}
-	if len(w.InlineData) > 0 {
-		return parseInlineDataPart(w.InlineData)
+	return b, nil
+}
+
+func parseGeminiThoughtSignature(raw jsoncodec.RawMessage) (string, error) {
+	if jsonpresence.IsJSONNull(raw) {
+		return "", nil
 	}
-	if len(w.InlineDataSn) > 0 {
-		return parseInlineDataPart(w.InlineDataSn)
+	s, ok := sharedjson.PlainJSONString(raw)
+	if !ok {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
+			return "", err
+		}
 	}
-	return aipapi.Part{}, errors.New("unsupported part (need text or inlineData)")
+	if err := frontendlimits.Bytes("thoughtSignature", len(s), aipapi.MaxReasoningOpaqueBytes); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+// geminiSignatureOpaque encodes the wire base64 thoughtSignature into the
+// canonical Opaque carrier (a JSON string). Nil when no signature.
+func geminiSignatureOpaque(sig string) jsoncodec.RawMessage {
+	if sig == "" {
+		return nil
+	}
+	raw, err := jsoncodec.Marshal(sig)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func geminiReasoningPart(text, sig string) aipapi.Part {
+	return aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+		Dialect: aipapi.ReasoningDialectGeminiThoughtV1,
+		Text:    text,
+		Opaque:  geminiSignatureOpaque(sig),
+	}}
+}
+
+// buildDecodedParts assembles canonical parts for one wire part. Thought
+// text is reasoning, never visible text; a signature on a non-thought part
+// becomes a preceding reasoning part carrying only that signature (text of
+// a functionCall part folds into the reasoning part). Historical primary
+// priority (text, functionResponse, functionCall, inlineData) is preserved
+// except that a signed functionCall consumes a co-present text field as
+// its reasoning text.
+//
+// Role discipline: signatures decode uniformly in every role (detached
+// preceding reasoning, or the thought part itself) in attachable forms —
+// on text, media, or functionResponse parts, or bare — which the backend
+// encoder reconstructs by attaching the signature to the following part.
+// Thought-text parts in a user turn have no attachable wire home and are
+// refused here; surviving user thought parts are refused by the backend
+// encoder with a client error. Admission does not placement-check
+// native-dialect reasoning, so decode and the encoder own this rule. No
+// vendor rule rejects user-role thoughtSignature at decode beyond that.
+func buildDecodedParts(f decodedGeminiPart, role aipapi.Role) ([]aipapi.Part, error) {
+	prependSig := func(parts []aipapi.Part) []aipapi.Part {
+		if f.signature == "" {
+			return parts
+		}
+		return append([]aipapi.Part{geminiReasoningPart("", f.signature)}, parts...)
+	}
+	if f.unsupportedPayload && (f.signature != "" || f.thought) {
+		// Fail closed: a signature (or thought flag) on a payload this
+		// frontend does not decode must not silently discard that payload.
+		return nil, errors.New("unsupported part payload with thoughtSignature or thought flag")
+	}
+	if f.thought && f.textPresent {
+		if role == aipapi.RoleUser && strings.TrimSpace(f.text) != "" {
+			return nil, errors.New("thought part in user content: thought text parts are model-role only")
+		}
+		if f.signature == "" && strings.TrimSpace(f.text) == "" {
+			return nil, errors.New("text part requires non-empty text")
+		}
+		return []aipapi.Part{geminiReasoningPart(f.text, f.signature)}, nil
+	}
+	if len(f.functionCall) > 0 && f.signature != "" {
+		call, err := parseFunctionCallPart(f.functionCall)
+		if err != nil {
+			return nil, err
+		}
+		text := ""
+		if f.textPresent {
+			text = f.text
+		}
+		return []aipapi.Part{geminiReasoningPart(text, f.signature), call}, nil
+	}
+	switch {
+	case f.textPresent:
+		// Stock SDK/vendor signature-only shape: {"text":"", "thoughtSignature":...}
+		// with no other payload. The empty text field carries no content;
+		// the part is a bare signature.
+		if f.text == "" && f.signature != "" && len(f.functionResponse) == 0 && len(f.inlineData) == 0 && len(f.fileData) == 0 {
+			return []aipapi.Part{geminiReasoningPart("", f.signature)}, nil
+		}
+		if strings.TrimSpace(f.text) == "" {
+			return nil, errors.New("text part requires non-empty text")
+		}
+		return prependSig([]aipapi.Part{aipapi.TextPart(f.text)}), nil
+	case len(f.functionResponse) > 0:
+		part, err := parseFunctionResponsePart(f.functionResponse)
+		if err != nil {
+			return nil, err
+		}
+		return prependSig([]aipapi.Part{part}), nil
+	case len(f.functionCall) > 0:
+		part, err := parseFunctionCallPart(f.functionCall)
+		if err != nil {
+			return nil, err
+		}
+		return prependSig([]aipapi.Part{part}), nil
+	case len(f.fileData) > 0:
+		part, err := parseFileDataPart(f.fileData)
+		if err != nil {
+			return nil, err
+		}
+		return prependSig([]aipapi.Part{part}), nil
+	case len(f.inlineData) > 0:
+		part, err := parseInlineDataPart(f.inlineData)
+		if err != nil {
+			return nil, err
+		}
+		return prependSig([]aipapi.Part{part}), nil
+	case f.signature != "":
+		return []aipapi.Part{geminiReasoningPart("", f.signature)}, nil
+	}
+	return nil, errors.New("unsupported part (need text or inlineData)")
 }
 
 // decodePartMembers resolves a part from scanned member spans in
@@ -650,7 +823,7 @@ func decodeWirePart(w wirePart) (aipapi.Part, error) {
 // function/inline sub-parsers copy every RawMessage they retain.
 // Duplicate recognized keys decline (handled false) so the struct
 // decode below keeps its last-wins semantics.
-func decodePartMembers(raw []byte, members []partMemberSpan) (aipapi.Part, bool, error) {
+func decodePartMembers(raw []byte, members []partMemberSpan, role aipapi.Role) ([]aipapi.Part, bool, error) {
 	for _, m := range members {
 		known := false
 		for _, target := range partKeyTargets {
@@ -660,7 +833,7 @@ func decodePartMembers(raw []byte, members []partMemberSpan) (aipapi.Part, bool,
 			}
 		}
 		if !known && !jsoncodec.Valid(raw[m.valLo:m.valHi]) {
-			return aipapi.Part{}, false, nil
+			return nil, false, nil
 		}
 	}
 	for _, target := range partKeyTargets {
@@ -671,43 +844,71 @@ func decodePartMembers(raw []byte, members []partMemberSpan) (aipapi.Part, bool,
 			}
 		}
 		if count > 1 {
-			return aipapi.Part{}, false, nil
+			return nil, false, nil
 		}
 	}
-	for _, target := range partKeyTargets {
-		for _, m := range members {
-			if !equalBytesString(raw[m.keyLo:m.keyHi], target) {
-				continue
+	var f decodedGeminiPart
+	for _, m := range members {
+		key := raw[m.keyLo:m.keyHi]
+		value := raw[m.valLo:m.valHi]
+		switch {
+		case equalBytesString(key, "text"):
+			s, fast := sharedjson.PlainJSONString(value)
+			if !fast {
+				if err := jsoncodec.UnmarshalValidated(value, &s); err != nil {
+					return nil, true, err
+				}
 			}
-			value := raw[m.valLo:m.valHi]
-			switch target {
-			case "text":
-				s, fast := sharedjson.PlainJSONString(value)
-				if !fast {
-					if err := jsoncodec.UnmarshalValidated(value, &s); err != nil {
-						return aipapi.Part{}, true, err
-					}
-				}
-				if strings.TrimSpace(s) == "" {
-					return aipapi.Part{}, true, errors.New("text part requires non-empty text")
-				}
-				return aipapi.TextPart(s), true, nil
-			case "functionResponse", "function_response":
-				part, err := parseFunctionResponsePart(jsoncodec.RawMessage(value))
-				return part, true, err
-			case "functionCall", "function_call":
-				part, err := parseFunctionCallPart(jsoncodec.RawMessage(value))
-				return part, true, err
+			f.text, f.textPresent = s, true
+		case equalBytesString(key, "thought"):
+			switch string(value) {
+			case "true":
+				f.thought = true
+			case "false", "null":
 			default:
-				part, err := parseInlineDataPart(jsoncodec.RawMessage(value))
-				return part, true, err
+				return nil, false, nil
+			}
+		case equalBytesString(key, "thoughtSignature"):
+			sig, err := parseGeminiThoughtSignature(jsoncodec.RawMessage(value))
+			if err != nil {
+				return nil, true, err
+			}
+			f.signature = sig
+		case equalBytesString(key, "functionResponse"):
+			f.functionResponse = jsoncodec.RawMessage(value)
+		case equalBytesString(key, "function_response"):
+			if len(f.functionResponse) == 0 {
+				f.functionResponse = jsoncodec.RawMessage(value)
+			}
+		case equalBytesString(key, "functionCall"):
+			f.functionCall = jsoncodec.RawMessage(value)
+		case equalBytesString(key, "function_call"):
+			if len(f.functionCall) == 0 {
+				f.functionCall = jsoncodec.RawMessage(value)
+			}
+		case equalBytesString(key, "inlineData"):
+			f.inlineData = jsoncodec.RawMessage(value)
+		case equalBytesString(key, "inline_data"):
+			if len(f.inlineData) == 0 {
+				f.inlineData = jsoncodec.RawMessage(value)
+			}
+		case equalBytesString(key, "fileData"):
+			f.fileData = jsoncodec.RawMessage(value)
+		case equalBytesString(key, "file_data"):
+			if len(f.fileData) == 0 {
+				f.fileData = jsoncodec.RawMessage(value)
+			}
+		case equalBytesString(key, "toolCall"), equalBytesString(key, "executableCode"):
+			if string(value) != "null" {
+				f.unsupportedPayload = true
 			}
 		}
 	}
-	return aipapi.Part{}, true, errors.New("unsupported part (need text or inlineData)")
+	parts, err := buildDecodedParts(f, role)
+	return parts, true, err
 }
 
-var partKeyTargets = [...]string{"text", "functionResponse", "function_response", "functionCall", "function_call", "inlineData", "inline_data"}
+var partKeyTargets = [...]string{"text", "thought", "thoughtSignature", "functionResponse", "function_response", "functionCall", "function_call", "inlineData", "inline_data", "fileData", "file_data", "toolCall", "executableCode"}
 
 // hasFoldedPartKeyVariant reports whether keys contain a case-folded
 // spelling of a recognized part key. The historical map decode matched
@@ -969,47 +1170,41 @@ func partTopLevelKeys(raw jsoncodec.RawMessage) ([]string, bool) {
 	return keys, true
 }
 
-func parsePartMap(raw jsoncodec.RawMessage) (aipapi.Part, error) {
+func parsePartMap(raw jsoncodec.RawMessage, role aipapi.Role) ([]aipapi.Part, error) {
 	var keys map[string]jsoncodec.RawMessage
 	if err := jsoncodec.UnmarshalValidated(raw, &keys); err != nil {
-		return aipapi.Part{}, err
+		return nil, err
 	}
+	var f decodedGeminiPart
 	if t, ok := keys["text"]; ok {
 		s, ok := sharedjson.PlainJSONString(t)
 		if !ok {
 			if err := jsoncodec.UnmarshalValidated(t, &s); err != nil {
-				return aipapi.Part{}, err
+				return nil, err
 			}
 		}
-		if strings.TrimSpace(s) == "" {
-			return aipapi.Part{}, errors.New("text part requires non-empty text")
+		f.text, f.textPresent = s, true
+	}
+	if v, ok := keys["thought"]; ok {
+		thought, err := parseGeminiThoughtBool(v)
+		if err != nil {
+			return nil, err
 		}
-		return aipapi.TextPart(s), nil
+		f.thought = thought
 	}
-	// functionResponse: tool result sent back by the client in a "user" turn.
-	if fr, ok := keys["functionResponse"]; ok {
-		return parseFunctionResponsePart(fr)
+	if v, ok := keys["thoughtSignature"]; ok {
+		sig, err := parseGeminiThoughtSignature(v)
+		if err != nil {
+			return nil, err
+		}
+		f.signature = sig
 	}
-	if fr, ok := keys["function_response"]; ok {
-		return parseFunctionResponsePart(fr)
-	}
-	// functionCall: model-generated tool call in an "model" turn (multi-turn history).
-	if fc, ok := keys["functionCall"]; ok {
-		return parseFunctionCallPart(fc)
-	}
-	if fc, ok := keys["function_call"]; ok {
-		return parseFunctionCallPart(fc)
-	}
-	var inlineRaw jsoncodec.RawMessage
-	if v, ok := keys["inlineData"]; ok {
-		inlineRaw = v
-	} else if v, ok := keys["inline_data"]; ok {
-		inlineRaw = v
-	}
-	if len(inlineRaw) > 0 {
-		return parseInlineDataPart(inlineRaw)
-	}
-	return aipapi.Part{}, errors.New("unsupported part (need text or inlineData)")
+	f.functionResponse = firstPresentRaw(keys["functionResponse"], keys["function_response"])
+	f.functionCall = firstPresentRaw(keys["functionCall"], keys["function_call"])
+	f.inlineData = firstPresentRaw(keys["inlineData"], keys["inline_data"])
+	f.fileData = firstPresentRaw(keys["fileData"], keys["file_data"])
+	f.unsupportedPayload = rawPresentNonNull(keys["toolCall"]) || rawPresentNonNull(keys["executableCode"])
+	return buildDecodedParts(f, role)
 }
 
 func parseFunctionCallPart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
@@ -1066,6 +1261,24 @@ func parseFunctionResponsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 		ToolName:   w.Name,
 		Text:       string(resp),
 	}, nil
+}
+
+func parseFileDataPart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
+	var w struct {
+		FileURI  string `json:"fileUri"`
+		MIMEType string `json:"mimeType"`
+	}
+	if err := jsoncodec.UnmarshalValidated(raw, &w); err != nil {
+		return aipapi.Part{}, err
+	}
+	uri := strings.TrimSpace(w.FileURI)
+	if uri == "" {
+		return aipapi.Part{}, errors.New("fileData requires fileUri")
+	}
+	if err := frontendlimits.StringBytes("fileData.fileUri", uri, aipapi.MaxRefStringBytes); err != nil {
+		return aipapi.Part{}, err
+	}
+	return aipapi.Part{Kind: aipapi.PartFileRef, FileRef: uri, FileMIME: strings.TrimSpace(w.MIMEType)}, nil
 }
 
 func parseInlineDataPart(raw jsoncodec.RawMessage) (aipapi.Part, error) {

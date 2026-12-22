@@ -83,18 +83,18 @@ func NewBackend(cfg Config) execbackend.Backend {
 		id = "anthropic"
 	}
 	if err := checkcfg.RequireNonEmpty(id, "base_url", cfg.BaseURL); err != nil {
-		return newConfigErrorBackend(id, err)
+		return newConfigErrorBackend(id, err, cfg.NormalizeModel)
 	}
 	if err := validateCacheEnrollment(cfg.CacheEnrollment, cfg.CacheTTL); err != nil {
-		return newConfigErrorBackend(id, err)
+		return newConfigErrorBackend(id, err, cfg.NormalizeModel)
 	}
 	pool, noAuth, err := buildCompatibleOrRequiredPool(cfg)
 	if err != nil {
-		return newConfigErrorBackend(id, fmt.Errorf("%s: credentials: %w", id, err))
+		return newConfigErrorBackend(id, fmt.Errorf("%s: credentials: %w", id, err), cfg.NormalizeModel)
 	}
 	cacheRuntime, cacheErr := newCacheRuntime(cfg, pool, noAuth)
 	if cacheErr != nil {
-		return newConfigErrorBackend(id, fmt.Errorf("%s: cache runtime: %w", id, cacheErr))
+		return newConfigErrorBackend(id, fmt.Errorf("%s: cache runtime: %w", id, cacheErr), cfg.NormalizeModel)
 	}
 	backendCaps := defaultBackendCaps()
 	if cfg.ThinkingFromEffort || cfg.ForwardEffort {
@@ -122,11 +122,11 @@ func NewBackend(cfg Config) execbackend.Backend {
 		Caps:           backendCaps,
 		DialectSupport: dialectSupport,
 		ReplaySupport:  ReplaySupport(),
+		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+			return ModelReplaySupport(resolveNormalizedModel(cand, call, cfg.NormalizeModel), call)
+		},
 		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
-			model := resolveModel(cand, call)
-			if cfg.NormalizeModel != nil {
-				model = cfg.NormalizeModel(model)
-			}
+			model := resolveNormalizedModel(cand, call, cfg.NormalizeModel)
 			return generationControlSupport(cfg, model, call)
 		},
 		BackendPrefixes:                      []string{id},
@@ -135,7 +135,7 @@ func NewBackend(cfg Config) execbackend.Backend {
 		ProviderCounter:                      cfg.ProviderCounter,
 		ModelInventory:                       cfg.ModelInventory,
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			caps := ModelCapabilities(resolveModel(cand, call))
+			caps := ModelCapabilities(resolveNormalizedModel(cand, call, cfg.NormalizeModel))
 			if cfg.ThinkingFromEffort || cfg.ForwardEffort {
 				caps[aipapi.CapabilityReasoning] = struct{}{}
 			}
@@ -321,13 +321,13 @@ func buildCompatibleOrRequiredPool(cfg Config) (*credpool.Pool, bool, error) {
 	return pool, false, err
 }
 
-func newConfigErrorBackend(id string, err error) execbackend.Backend {
+func newConfigErrorBackend(id string, err error, normalizeModel func(string) string) execbackend.Backend {
 	return execbackend.Backend{
 		Caps:            defaultBackendCaps(),
 		BackendPrefixes: []string{id},
 		ModelInventory:  modelinventory.ErrorProvider{Err: err},
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			return ModelCapabilities(resolveModel(cand, call))
+			return ModelCapabilities(resolveNormalizedModel(cand, call, normalizeModel))
 		},
 		Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			return nil, err

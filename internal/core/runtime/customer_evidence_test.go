@@ -135,7 +135,7 @@ func TestCustomerSettlement_AccumulatorDrivesOutputWhenSettleInputIsProviderAuth
 	counter := &capturingStreamCounter{call: call, output: output}
 	ex := &Executor{AccountingRuntime: AccountingRuntime{MeteringRecorder: rec}}
 	ex.Now = func() time.Time { return time.Unix(100, 0).UTC() }
-	ex.StreamUsage = accountingstream.New(counter, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(counter)
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{
 		Slots: []authoritycoord.RequestSlot{{
 			ID: "cust-acc-auth", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,
@@ -200,7 +200,7 @@ func TestCustomerSettlement_CountOutputUsesTextNotReasoningBuffer(t *testing.T) 
 	call, output := clientVisibleCount(1, 2)
 	counter := &capturingStreamCounter{call: call, output: output}
 	ex := &Executor{}
-	ex.StreamUsage = accountingstream.New(counter, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(counter)
 	stream := &retryRecvStream{responsePipeline: &responsePipeline{customer: newCustomerEvidenceAccumulator()}, facts: testRecvTurnFacts(recvTurnFacts{
 		baseline: aipapi.Call{ID: "c"},
 	})}
@@ -229,7 +229,7 @@ func TestCustomerSettlement_UsesAccumulatorOrderingAndOnceOnly(t *testing.T) {
 	call, output := clientVisibleCount(2, 4)
 	ex := &Executor{AccountingRuntime: AccountingRuntime{MeteringRecorder: rec}}
 	ex.Now = func() time.Time { return time.Unix(100, 0).UTC() }
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: call, output: output}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: call, output: output})
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{
 		Slots: []authoritycoord.RequestSlot{{
 			ID: "cust-acc-once", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,
@@ -350,6 +350,108 @@ func TestCustomerEvidenceAccumulator_AttemptTextTracksBoundary(t *testing.T) {
 	if got := acc.attemptText(); got != "" {
 		t.Fatalf("attempt text after reset=%q", got)
 	}
+}
+
+// TestSettleRequestAuthority_SkipsCustomerReconstructionWithoutFrontendEgress
+// pins that settlement does not reconstruct customer usage (CloneCall +
+// CountCall + CountOutput) when no frontend-egress fact can consume it:
+// either no emit is bound, or the context carries no metering holder with
+// captured frontend ingress (the real emit returns before touching usage).
+// With ingress present, the resolved local usage must reach emit.
+func TestSettleRequestAuthority_SkipsCustomerReconstructionWithoutFrontendEgress(t *testing.T) {
+	t.Parallel()
+
+	providerEv := aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: 99, OutputTokens: 99, TotalTokens: 198,
+		Accounting: aipapi.UsageAccountingMetadata{
+			Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative,
+		},
+	}
+	newPipeline := func(counter *trackingStreamCounter) *responsePipeline {
+		p := &responsePipeline{
+			streamUsage: accountingstream.New(counter),
+			customer:    newCustomerEvidenceAccumulator(),
+		}
+		p.customer.ObserveReleased(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "hello"})
+		return p
+	}
+	settleOnly := func(term *turnTerminal) *bool {
+		settled := new(bool)
+		term.settleRequestAuthority = func(_ context.Context, facts []metering.Fact) error {
+			*settled = true
+			if len(facts) != 0 {
+				t.Errorf("settled with egress facts %+v, want none without frontend egress", facts)
+			}
+			return nil
+		}
+		return settled
+	}
+
+	t.Run("no emit bound", func(t *testing.T) {
+		t.Parallel()
+		counter := &trackingStreamCounter{}
+		term := newTurnTerminal()
+		settled := settleOnly(term)
+		if err := term.settleRequestAuthorityWithFrontendEgress(context.Background(), providerEv, requestTerminalFacts{}, newPipeline(counter)); err != nil {
+			t.Fatalf("settle: %v", err)
+		}
+		if !*settled {
+			t.Fatal("request authority was not settled")
+		}
+		if counter.callCalls != 0 || counter.outputCalls != 0 {
+			t.Fatalf("customer reconstruction ran without frontend egress: call=%d output=%d, want 0/0", counter.callCalls, counter.outputCalls)
+		}
+	})
+
+	t.Run("emit bound without frontend ingress holder", func(t *testing.T) {
+		t.Parallel()
+		counter := &trackingStreamCounter{}
+		term := newTurnTerminal()
+		term.emitFrontendEgress = func(_ context.Context, _ string, ev aipapi.Event) (metering.Fact, bool) {
+			if ev.Kind != "" {
+				t.Errorf("emit received reconstructed usage %+v without frontend ingress", ev)
+			}
+			return metering.Fact{}, false
+		}
+		settled := settleOnly(term)
+		if err := term.settleRequestAuthorityWithFrontendEgress(context.Background(), providerEv, requestTerminalFacts{}, newPipeline(counter)); err != nil {
+			t.Fatalf("settle: %v", err)
+		}
+		if !*settled {
+			t.Fatal("request authority was not settled")
+		}
+		if counter.callCalls != 0 || counter.outputCalls != 0 {
+			t.Fatalf("customer reconstruction ran without frontend ingress: call=%d output=%d, want 0/0", counter.callCalls, counter.outputCalls)
+		}
+	})
+
+	t.Run("frontend ingress holder resolves customer usage", func(t *testing.T) {
+		t.Parallel()
+		counter := &trackingStreamCounter{}
+		term := newTurnTerminal()
+		var emitted aipapi.Event
+		term.emitFrontendEgress = func(_ context.Context, _ string, ev aipapi.Event) (metering.Fact, bool) {
+			emitted = ev
+			return metering.Fact{FactID: "fe-test"}, true
+		}
+		term.settleRequestAuthority = func(_ context.Context, facts []metering.Fact) error {
+			if len(facts) != 1 || facts[0].FactID != "fe-test" {
+				t.Errorf("settled facts = %+v, want the single emitted egress fact", facts)
+			}
+			return nil
+		}
+		ctx := withMeteringHolder(context.Background(), frontendIngressHolderForInput(t, nil))
+		if err := term.settleRequestAuthorityWithFrontendEgress(ctx, providerEv, requestTerminalFacts{}, newPipeline(counter)); err != nil {
+			t.Fatalf("settle: %v", err)
+		}
+		if counter.callCalls != 1 || counter.outputCalls != 1 {
+			t.Fatalf("customer reconstruction calls = call:%d output:%d, want 1/1 with frontend ingress", counter.callCalls, counter.outputCalls)
+		}
+		if emitted.InputTokens != 2 || emitted.OutputTokens != 5 || emitted.TotalTokens != 7 {
+			t.Fatalf("emitted customer usage = %+v, want locally reconstructed 2/5/7 (not provider 99/99)", emitted)
+		}
+		assertRuntimeCustomerPlaneClean(t, emitted)
+	})
 }
 
 var benchmarkEvidenceText string

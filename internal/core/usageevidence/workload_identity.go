@@ -114,7 +114,7 @@ func ValidateIndependentLeg(leg CallLegUsageRecord) error {
 	if leg.Evidence.Source == EvidenceSourceUnknown || leg.Evidence.Authority == EvidenceAuthorityUnknown || strings.TrimSpace(leg.Evidence.DedupeKey) == "" {
 		return fmt.Errorf("%w: independent B-leg requires evidence source, authority, and dedupe key", ErrInvalidRecord)
 	}
-	if leg.Evidence.Source == EvidenceSourceProviderReported && !hasBillingEvidence(leg.Evidence) {
+	if leg.Evidence.Source == EvidenceSourceProviderReported && !hasBillingEvidence(leg.Evidence) && !hasCountedMediaEvidence(leg.LegUsage) {
 		return fmt.Errorf("%w: provider-reported independent B-leg requires usage or cost presence", ErrInvalidRecord)
 	}
 	return nil
@@ -123,6 +123,22 @@ func ValidateIndependentLeg(leg CallLegUsageRecord) error {
 func hasBillingEvidence(e FinalBillingEvidence) bool {
 	return e.InputTokens.Present || e.OutputTokens.Present || e.CacheReadTokens.Present ||
 		e.CacheWriteTokens.Present || e.ReasoningTokens.Present || e.TotalTokens.Present || e.Cost.Present
+}
+
+// hasCountedMediaEvidence reports whether the sealed carrier carries a
+// positive counted quantity in any dimension: a counted-only provider
+// leg has no V1 token counters or cost, but its counted media are
+// billable evidence.
+func hasCountedMediaEvidence(lu *LegUsage) bool {
+	if lu == nil {
+		return false
+	}
+	for _, q := range lu.Counted {
+		if q.Present && q.Value > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // DedupeKeyForBLeg returns the bounded fallback identity used when a provider

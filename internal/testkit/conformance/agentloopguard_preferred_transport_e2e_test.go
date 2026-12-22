@@ -237,10 +237,10 @@ func algFrame(t *testing.T, payload map[string]any) string {
 }
 
 // algResponseCreated is the upstream response lifecycle prefix.
-func algResponseCreated(t *testing.T, id string, seq int) string {
+func algResponseCreated(t *testing.T, id string) string {
 	t.Helper()
 	return algFrame(t, map[string]any{
-		"type": "response.created", "sequence_number": seq,
+		"type": "response.created", "sequence_number": 1,
 		"response": map[string]any{"id": id, "object": "response", "created_at": 1715620000, "status": "in_progress", "model": "gpt-4o-mini"},
 	})
 }
@@ -279,8 +279,9 @@ func algMessageItemPrefix(t *testing.T, itemID string, seq int) []string {
 
 // algCommitText returns the upstream frames that commit one ordinary assistant
 // text exactly once.
-func algCommitText(t *testing.T, itemID, text string, seq int) []string {
+func algCommitText(t *testing.T, itemID, text string) []string {
 	t.Helper()
+	const seq = 2
 	prefix := algMessageItemPrefix(t, itemID, seq)
 	frames := append([]string{}, prefix...)
 	return append(frames,
@@ -306,7 +307,7 @@ func algCommitText(t *testing.T, itemID, text string, seq int) []string {
 // ordinary assistant text committed exactly once, and the response completion.
 func algFinishedTextLeg(t *testing.T, responseID, itemID, text string) []string {
 	t.Helper()
-	frames := append([]string{algResponseCreated(t, responseID, 1)}, algCommitText(t, itemID, text, 2)...)
+	frames := append([]string{algResponseCreated(t, responseID)}, algCommitText(t, itemID, text)...)
 	return append(frames, algResponseCompleted(t, responseID, 7))
 }
 
@@ -347,8 +348,9 @@ func algOrdinaryToolCallFrames(t *testing.T, args, partial string, complete bool
 // algProxyControlCallFrames returns the upstream frames of the proxy-owned
 // completion call carrying result. They are the only frames through which a
 // bounded result may ever be published, and they must never reach the client.
-func algProxyControlCallFrames(t *testing.T, result string, seq int) []string {
+func algProxyControlCallFrames(t *testing.T, result string) []string {
 	t.Helper()
+	const seq = 2
 	return []string{
 		algFrame(t, map[string]any{
 			"type": "response.output_item.added", "sequence_number": seq, "output_index": 0,
@@ -464,8 +466,8 @@ func algRunPreOutputRecoveryCell(t *testing.T, fault string, primary *algTranspo
 	t.Helper()
 
 	candidateFrames := append(
-		[]string{algResponseCreated(t, "resp_alg_preout_candidate", 1)},
-		algProxyControlCallFrames(t, algCompletionResult, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_preout_candidate")},
+		algProxyControlCallFrames(t, algCompletionResult)...)
 	candidate := algScriptTransport(algLeg{
 		frames: append(candidateFrames, algResponseCompleted(t, "resp_alg_preout_candidate", 4)),
 	})
@@ -520,7 +522,7 @@ func algRunPreOutputRecoveryCell(t *testing.T, fault string, primary *algTranspo
 func TestPreferredProtocolTransportE2E_preOutputEOFLeavesExistingRecoveryAuthoritative(t *testing.T) {
 	t.Parallel()
 
-	primary := algScriptTransport(algLeg{frames: []string{algResponseCreated(t, "resp_alg_preout_eof", 1)}})
+	primary := algScriptTransport(algLeg{frames: []string{algResponseCreated(t, "resp_alg_preout_eof")}})
 	algRunPreOutputRecoveryCell(t, "pre-output EOF",
 		primary,
 		streamrecovery.Config{Enabled: true, EmitWarning: true})
@@ -534,7 +536,7 @@ func TestPreferredProtocolTransportE2E_preOutputIdleLeavesExistingRecoveryAuthor
 	t.Parallel()
 
 	primary := algScriptTransport(algLeg{
-		frames: []string{algResponseCreated(t, "resp_alg_preout_idle", 1)},
+		frames: []string{algResponseCreated(t, "resp_alg_preout_idle")},
 		block:  400 * time.Millisecond,
 	})
 	algRunPreOutputRecoveryCell(t, "pre-output idle",
@@ -570,8 +572,8 @@ func TestPreferredProtocolTransportE2E_postOutputInterruptionContinuesWithoutRep
 	t.Parallel()
 
 	interrupted := append(
-		[]string{algResponseCreated(t, "resp_alg_interrupted", 1)},
-		algCommitText(t, "msg_alg_interrupted", algInterruptedText, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_interrupted")},
+		algCommitText(t, "msg_alg_interrupted", algInterruptedText)...)
 	resumed := algFinishedTextLeg(t, "resp_alg_resumed", "msg_alg_resumed", algContinuationText)
 	origin := algScriptTransport(
 		algLeg{frames: interrupted, die: true},
@@ -643,8 +645,8 @@ func TestPreferredProtocolTransportE2E_interruptionRetainsCompletedClientToolRes
 	t.Parallel()
 
 	interrupted := append(
-		[]string{algResponseCreated(t, "resp_alg_retain_1", 1)},
-		algCommitText(t, "msg_alg_retain_1", algInterruptedText, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_retain_1")},
+		algCommitText(t, "msg_alg_retain_1", algInterruptedText)...)
 	resumed := algFinishedTextLeg(t, "resp_alg_retain_2", "msg_alg_retain_2", algContinuationText)
 	origin := algScriptTransport(
 		algLeg{frames: interrupted, die: true},
@@ -724,7 +726,7 @@ func TestPreferredProtocolTransportE2E_noDuplicateOrdinaryToolSideEffectsAcrossC
 	t.Parallel()
 
 	committedTool := append(
-		[]string{algResponseCreated(t, "resp_alg_sideeffect_1", 1)},
+		[]string{algResponseCreated(t, "resp_alg_sideeffect_1")},
 		algOrdinaryToolCallFrames(t, algOrdinaryToolArgs, algOrdinaryToolArgs, true, 2)...)
 	resumed := algFinishedTextLeg(t, "resp_alg_sideeffect_2", "msg_alg_sideeffect_2", algContinuationText)
 	origin := algScriptTransport(
@@ -796,8 +798,8 @@ func TestPreferredProtocolTransportE2E_noFailoverOrReplayAfterClientVisibleCommi
 	t.Parallel()
 
 	interrupted := append(
-		[]string{algResponseCreated(t, "resp_alg_commit_1", 1)},
-		algCommitText(t, "msg_alg_commit_1", algInterruptedText, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_commit_1")},
+		algCommitText(t, "msg_alg_commit_1", algInterruptedText)...)
 	resumed := algFinishedTextLeg(t, "resp_alg_commit_2", "msg_alg_commit_2", algContinuationText)
 	primary := algScriptTransport(
 		algLeg{frames: interrupted, die: true},
@@ -876,7 +878,7 @@ func TestPreferredProtocolTransportE2E_incompleteClientToolArgsStopConservativel
 
 	partial := algOrdinaryToolCallFrames(t, "", `{"scope":"ful`, false, 2)
 	origin := algScriptTransport(
-		algLeg{frames: append([]string{algResponseCreated(t, "resp_alg_partial", 1)}, partial...), die: true},
+		algLeg{frames: append([]string{algResponseCreated(t, "resp_alg_partial")}, partial...), die: true},
 		algLeg{frames: algFinishedTextLeg(t, "resp_alg_partial_2", "msg_alg_partial_2", algContinuationText)},
 	)
 
@@ -1043,8 +1045,8 @@ func TestPreferredProtocolTransportE2E_clientCancellationStartsNoProtocolRecover
 	t.Parallel()
 
 	committed := append(
-		[]string{algResponseCreated(t, "resp_alg_cancel", 1)},
-		algCommitText(t, "msg_alg_cancel", algInterruptedText, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_cancel")},
+		algCommitText(t, "msg_alg_cancel", algInterruptedText)...)
 	algRunCancellationCell(t, "cancellation with committed output",
 		algLeg{frames: committed, block: 3 * time.Second})
 }
@@ -1062,8 +1064,8 @@ func TestPreferredProtocolTransportE2E_clientCancellationWithdrawsPendingResult(
 	t.Parallel()
 
 	completedControl := append(
-		[]string{algResponseCreated(t, "resp_alg_cancel_pending", 1)},
-		algProxyControlCallFrames(t, algCompletionResult, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_cancel_pending")},
+		algProxyControlCallFrames(t, algCompletionResult)...)
 	algRunCancellationCell(t, "cancellation with a pending result",
 		algLeg{frames: completedControl, block: 3 * time.Second})
 }
@@ -1171,8 +1173,8 @@ func TestPreferredProtocolTransportE2E_parallelLoserCompletionNeverReachesTheCli
 	t.Parallel()
 
 	winnerStop := append(
-		[]string{algResponseCreated(t, "resp_alg_race_w1", 1)},
-		algCommitText(t, "msg_alg_race_w1", algInterruptedText, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_race_w1")},
+		algCommitText(t, "msg_alg_race_w1", algInterruptedText)...)
 	winnerStop = append(winnerStop, algResponseCompleted(t, "resp_alg_race_w1", 7))
 	winnerRepair := algFinishedTextLeg(t, "resp_alg_race_w2", "msg_alg_race_w2", algRaceContinuationText)
 	// The WINNING arm is the one held back: both arms therefore obtain a real
@@ -1183,8 +1185,8 @@ func TestPreferredProtocolTransportE2E_parallelLoserCompletionNeverReachesTheCli
 		algLeg{frames: winnerRepair, block: 250 * time.Millisecond},
 	)
 	loserCompletion := append(
-		[]string{algResponseCreated(t, "resp_alg_race_l", 1)},
-		algProxyControlCallFrames(t, algLoserResult, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_race_l")},
+		algProxyControlCallFrames(t, algLoserResult)...)
 	loserCompletion = append(loserCompletion, algResponseCompleted(t, "resp_alg_race_l", 4))
 	loser := algScriptTransport(algLeg{frames: loserCompletion})
 
@@ -1304,12 +1306,12 @@ func TestPreferredProtocolTransportE2E_continuationCandidateReactivationPublishe
 	t.Parallel()
 
 	firstLegFrames := []string{
-		algResponseCreated(t, "resp_alg_reactivate_1", 1),
+		algResponseCreated(t, "resp_alg_reactivate_1"),
 		algResponseCompleted(t, "resp_alg_reactivate_1", 2),
 	}
 	secondLegFrames := append(
-		[]string{algResponseCreated(t, "resp_alg_reactivate_2", 1)},
-		algProxyControlCallFrames(t, algCompletionResult, 2)...)
+		[]string{algResponseCreated(t, "resp_alg_reactivate_2")},
+		algProxyControlCallFrames(t, algCompletionResult)...)
 	secondLegFrames = append(secondLegFrames, algResponseCompleted(t, "resp_alg_reactivate_2", 4))
 	origin := algScriptTransport(
 		algLeg{frames: firstLegFrames},

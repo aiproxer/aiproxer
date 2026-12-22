@@ -15,9 +15,9 @@ import (
 // prompt_tokens includes cached and cache-write subsets, completion_tokens
 // includes reasoning_tokens, and total_tokens is prompt+completion. The
 // canonical event intentionally does not lift the standard
-// cache_write_tokens member (the native V2 measure owns it), so the
-// derivation reads the evidence counters and marks the input split
-// unknown while still carrying the validated prompt+output total.
+// cache_write_tokens member (the native V2 measure owns it); the derivation
+// merges that native measure into the provider counters so the input split
+// stays fully disjoint and validated.
 func TestOpenAILegUsageGolden(t *testing.T) {
 	t.Parallel()
 	raw := `{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500,` +
@@ -73,18 +73,17 @@ func TestOpenAILegUsageGolden(t *testing.T) {
 		{"OutputVisible", lu.OutputVisible, 350, true},
 		{"Reasoning", lu.Reasoning, 150, true},
 		{"TotalTokens", lu.TotalTokens, 1500, true},
-		// The canonical event carries no cache-write counter, so the
-		// uncached remainder is honestly unavailable.
-		{"InputUncached", lu.InputUncached, 0, false},
-		{"CacheWrite", lu.CacheWrite, 0, false},
+		// The native V2 cache_write measure completes the inclusive split.
+		{"InputUncached", lu.InputUncached, 700, true},
+		{"CacheWrite", lu.CacheWrite, 100, true},
 	}
 	for _, check := range checks {
 		if check.got.Present != check.present || check.got.Value != check.want {
 			t.Fatalf("%s = %+v, want value=%d present=%v", check.name, check.got, check.want, check.present)
 		}
 	}
-	if !lu.InputSplitUnknown {
-		t.Fatalf("InputSplitUnknown = false, want true for the evidence-counter derivation (%+v)", lu)
+	if lu.InputSplitUnknown {
+		t.Fatalf("InputSplitUnknown = true, want false (%+v)", lu)
 	}
 	if lu.ConflictReason != "" {
 		t.Fatalf("ConflictReason = %q, want empty (%+v)", lu.ConflictReason, lu)

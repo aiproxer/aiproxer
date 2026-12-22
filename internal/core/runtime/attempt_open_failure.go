@@ -11,7 +11,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 	"go.opentelemetry.io/otel/codes"
@@ -145,7 +144,7 @@ type openFailure struct {
 type openFailureVerdict struct {
 	recordOutcome aipapi.AttemptOutcome
 	recordReason  string
-	releaseKind   usagelimit.ReleaseKind
+	disposition   attemptAuthorityDisposition
 	legOutcome    usageevidence.LegOutcome
 	// raceLoser marks a parallel leg canceled by a sibling's win: the backend
 	// never counts as attempted.
@@ -166,7 +165,7 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 		cause := leglifecycle.OperatorCancelCause()
 		tx.rollback(ctx, sdkterminal.CommandCancel, attemptEvidence{
 			Command: sdkterminal.CommandCancel, LegOutcome: outcome,
-			ReleaseKind: usagelimit.ReleaseKindSwallowed, CancelCause: &cause,
+			AuthorityDisposition: authorityDispositionSwallowed, CancelCause: &cause,
 			Err: leglifecycle.ErrBLegWithdrawn, Usage: emptyOperatorUsageShell(),
 			TraceID: tx.reqFacts.traceID, ALegID: tx.reqFacts.aLegID, StartedAt: tx.openStartedAt,
 		})
@@ -190,11 +189,11 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 		}
 		if f.ttftScope == ttftTimeoutLeaf {
 			tx.recordOpenFailure(ctx, f.bindFailed, aipapi.AttemptSwallowedFailure, ttftAttemptReason(f.ttftScope), tf)
-			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindSwallowed, legOutcome, nil, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionSwallowed, legOutcome, nil, "")
 			return nil
 		}
 		tx.recordOpenFailure(ctx, f.bindFailed, aipapi.AttemptSurfacedFailure, ttftAttemptReason(f.ttftScope), tf)
-		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindLosing, legOutcome, nil, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionLosing, legOutcome, nil, "")
 		return fmt.Errorf("executor: backend open %q: %w", c.Primary.Backend, aipapi.ErrTTFTTimeout)
 	}
 	openSpan.RecordError(f.err)
@@ -234,7 +233,7 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 			// Recoverability says nothing about whether the provider did work.
 			swallowedLeg = usageevidence.LegOutcomeFailed
 		}
-		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindSwallowed, swallowedLeg, f.err, reason)
+		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, authorityDispositionSwallowed, swallowedLeg, f.err, reason)
 		return nil
 	}
 	v := f.classify(plan)
@@ -248,9 +247,9 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 		// attempt carries the durable known-zero fact. Nothing else about the
 		// rollback changes: the raw error was already recorded on the attempt
 		// above and the terminal evidence keeps its existing shape.
-		tx.rollbackOpenFailureWithProviderAnswer(ctx, v.releaseKind, v.legOutcome, class)
+		tx.rollbackOpenFailureWithProviderAnswer(ctx, v.disposition, v.legOutcome, class)
 	} else {
-		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, v.releaseKind, v.legOutcome, nil, "")
+		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, v.disposition, v.legOutcome, nil, "")
 	}
 	return fmt.Errorf("executor: backend open %q: %w", c.Primary.Backend, f.err)
 }
@@ -264,7 +263,7 @@ func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
 	v := openFailureVerdict{
 		recordOutcome: aipapi.AttemptSurfacedFailure,
 		recordReason:  attemptReasonDetail(f.err),
-		releaseKind:   usagelimit.ReleaseKindLosing,
+		disposition:   authorityDispositionLosing,
 		legOutcome:    usageevidence.LegOutcomeNeverStarted,
 	}
 	if f.openInvoked || f.postOpen {
@@ -283,7 +282,7 @@ func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
 	if canceled && !callerCanceled {
 		// The adapter returned a cancellation the caller did not cause: the
 		// backend stays accountable, without proving that no work was sent.
-		v.releaseKind = usagelimit.ReleaseKindAdmissionFailure
+		v.disposition = authorityDispositionReleaseOnly
 		return v
 	}
 	raceCanceled := canceled || errors.Is(f.openErr, context.Canceled)
@@ -291,7 +290,7 @@ func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
 		if plan.parentCtx == nil || plan.parentCtx.Err() == nil {
 			v.recordOutcome = aipapi.AttemptCancelled
 			v.recordReason = "parallel race loser"
-			v.releaseKind = usagelimit.ReleaseKindAdmissionFailure
+			v.disposition = authorityDispositionReleaseOnly
 			v.raceLoser = true
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -130,9 +131,7 @@ func CapacityConfigIdentity(raw []byte) (CapacityConfig, error) {
 		// removed, so a retained-only delta keeps this hash equal while
 		// every other prefix_reuse field still participates.
 		serverClone := make(map[string]any, len(server))
-		for k, v := range server {
-			serverClone[k] = v
-		}
+		maps.Copy(serverClone, server)
 		fieldsClone := make(map[string]any, len(fields))
 		for k, v := range fields {
 			if k != "retained_budget_bytes" {
@@ -141,9 +140,7 @@ func CapacityConfigIdentity(raw []byte) (CapacityConfig, error) {
 		}
 		serverClone["prefix_reuse"] = fieldsClone
 		configClone := make(map[string]any, len(config))
-		for k, v := range config {
-			configClone[k] = v
-		}
+		maps.Copy(configClone, config)
 		configClone["server"] = serverClone
 		nonRetained, err := yaml.Marshal(configClone)
 		if err != nil {

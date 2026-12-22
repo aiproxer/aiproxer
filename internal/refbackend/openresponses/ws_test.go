@@ -19,12 +19,10 @@ func wsDialURL(ts *httptest.Server) string {
 	return u.String()
 }
 
-func dialWS(t *testing.T, ts *httptest.Server, apiKey string) *websocket.Conn {
+func dialWS(t *testing.T, ts *httptest.Server) *websocket.Conn {
 	t.Helper()
 	header := http.Header{}
-	if apiKey != "" {
-		header.Set("Authorization", "Bearer "+apiKey)
-	}
+	header.Set("Authorization", "Bearer sk-test")
 	header.Set("Content-Type", "application/json")
 	conn, _, err := websocket.DefaultDialer.Dial(wsDialURL(ts), header)
 	if err != nil {
@@ -89,7 +87,7 @@ func TestWS_BasicTurn(t *testing.T) {
 		Expected: ExpectedRequest{Model: "m"},
 		Resource: NewResource("resp_ws_1", "m", 1719901000, []Item{NewMessagePartsItem("assistant", "", NewTextPart("ws ok"))}),
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	wsSendCreate(t, conn, "m")
 	types, terminalID := wsReadTurn(t, conn)
 	if terminalID != "resp_ws_1" {
@@ -110,7 +108,7 @@ func TestWS_SequentialTurns(t *testing.T) {
 		Expected: ExpectedRequest{Model: "m"},
 		Resource: NewResource("resp_ws", "m", 1719901000, []Item{NewMessagePartsItem("assistant", "", NewTextPart("turn"))}),
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	for i := range 2 {
 		wsSendCreate(t, conn, "m")
 		_, terminalID := wsReadTurn(t, conn)
@@ -127,7 +125,7 @@ func TestWS_ContinuationPreviousResponseID(t *testing.T) {
 		Expected: ExpectedRequest{Model: "m", Contains: []string{`"previous_response_id":"resp_ws_1"`}},
 		Resource: NewResource("resp_ws_2", "m", 1719901000, []Item{NewMessagePartsItem("assistant", "", NewTextPart("continued"))}),
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	payload, _ := json.Marshal(map[string]any{
 		"type": "response.create", "model": "m", "input": "what next?",
 		"previous_response_id": "resp_ws_1", "store": false,
@@ -156,7 +154,7 @@ func TestWS_ErrorTurn(t *testing.T) {
 		Resource: NewResource("r", "m", 1, nil),
 		Error:    &ErrorStep{Status: 400, Type: "invalid_request", Code: "previous_response_not_found", Message: "missing", Param: "previous_response_id"},
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	wsSendCreate(t, conn, "m")
 	types, _ := wsReadTurn(t, conn)
 	if types[len(types)-1] != "error" {
@@ -173,7 +171,7 @@ func TestWS_MalformedEnvelope(t *testing.T) {
 		ID: "scenario-ws-mal", Description: "malformed ws envelope", Mode: ModeWebSocket,
 		Resource: NewResource("r", "m", 1, nil),
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	// Missing type discriminator.
 	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"model":"m"}`))
 	types, _ := wsReadTurn(t, conn)
@@ -198,7 +196,7 @@ func TestWS_ExpectationMismatch(t *testing.T) {
 		Expected: ExpectedRequest{Model: "expected"},
 		Resource: NewResource("r", "m", 1, nil),
 	})
-	conn := dialWS(t, ts, "sk-test")
+	conn := dialWS(t, ts)
 	wsSendCreate(t, conn, "different-model")
 	types, _ := wsReadTurn(t, conn)
 	if types[len(types)-1] != "error" {

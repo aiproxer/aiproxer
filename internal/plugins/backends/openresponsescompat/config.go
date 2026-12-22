@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
@@ -67,6 +68,16 @@ type Config struct {
 	Dialects         DialectConfig
 	RequestLimits    RequestLimits
 	ResponseLimits   ResponseLimits
+	// AllowIDLessReasoningBridge is the explicit per-instance opt-in
+	// for ID-less plaintext reasoning bridging (YAML
+	// allow_idless_reasoning_bridge, default false). It is required IN
+	// ADDITION to the reasoning_replay capability: pre-existing
+	// reasoning_replay declarants must not silently gain ID-less
+	// bridging. Bridged calls replay chat/anthropic plaintext history
+	// as ID-less OpenResponses reasoning items (synthesized summary
+	// only); the shape is spec-legal, but strict servers may reject
+	// ID-less items, so enable only for probed endpoints.
+	AllowIDLessReasoningBridge bool
 }
 
 // DialectConfig declares exact dialects and extension types satisfied by the
@@ -111,15 +122,16 @@ type ResponseLimits struct {
 }
 
 var knownKeys = map[string]struct{}{
-	"backend_prefix":       {},
-	"profile":              {},
-	"base_url":             {},
-	"api_key_env_var_root": {},
-	"models":               {},
-	"capabilities":         {},
-	"dialects":             {},
-	"request_limits":       {},
-	"response_limits":      {},
+	"backend_prefix":                {},
+	"profile":                       {},
+	"base_url":                      {},
+	"api_key_env_var_root":          {},
+	"models":                        {},
+	"capabilities":                  {},
+	"dialects":                      {},
+	"request_limits":                {},
+	"response_limits":               {},
+	"allow_idless_reasoning_bridge": {},
 }
 
 // providerBoundaryKeys names provider-specific controls that are connector
@@ -233,6 +245,9 @@ var capabilityNames = map[string]aipapi.Capability{
 // reasoning replay require explicit declaration; annotations and assistant
 // media references are not representable on the pinned profile and cannot be
 // claimed at all (see unsupportedCapabilities).
+//
+// reasoning_replay alone does not opt in to ID-less plaintext bridging;
+// see Config.AllowIDLessReasoningBridge.
 var defaultCapabilities = []aipapi.Capability{
 	aipapi.CapabilityStreaming,
 	aipapi.CapabilityTools,
@@ -297,15 +312,16 @@ func DecodeConfig(instanceID, factoryKind string, n yaml.Node) (Config, error) {
 	}
 
 	var raw struct {
-		BackendPrefix    string    `yaml:"backend_prefix"`
-		Profile          string    `yaml:"profile"`
-		BaseURL          string    `yaml:"base_url"`
-		APIKeyEnvVarRoot string    `yaml:"api_key_env_var_root"`
-		Models           yaml.Node `yaml:"models"`
-		Capabilities     yaml.Node `yaml:"capabilities"`
-		Dialects         yaml.Node `yaml:"dialects"`
-		RequestLimits    yaml.Node `yaml:"request_limits"`
-		ResponseLimits   yaml.Node `yaml:"response_limits"`
+		BackendPrefix              string    `yaml:"backend_prefix"`
+		Profile                    string    `yaml:"profile"`
+		BaseURL                    string    `yaml:"base_url"`
+		APIKeyEnvVarRoot           string    `yaml:"api_key_env_var_root"`
+		Models                     yaml.Node `yaml:"models"`
+		Capabilities               yaml.Node `yaml:"capabilities"`
+		Dialects                   yaml.Node `yaml:"dialects"`
+		RequestLimits              yaml.Node `yaml:"request_limits"`
+		ResponseLimits             yaml.Node `yaml:"response_limits"`
+		AllowIDLessReasoningBridge bool      `yaml:"allow_idless_reasoning_bridge"`
 	}
 	if err := root.Decode(&raw); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", scope, err)
@@ -338,6 +354,9 @@ func DecodeConfig(instanceID, factoryKind string, n yaml.Node) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if raw.AllowIDLessReasoningBridge && !slices.Contains(caps, aipapi.CapabilityReasoningReplay) {
+		return Config{}, fmt.Errorf("%s: allow_idless_reasoning_bridge requires the reasoning_replay capability", scope)
+	}
 	dialects, err := decodeDialects(scope, raw.Dialects)
 	if err != nil {
 		return Config{}, err
@@ -352,15 +371,16 @@ func DecodeConfig(instanceID, factoryKind string, n yaml.Node) (Config, error) {
 	}
 
 	return Config{
-		BackendPrefix:    prefix,
-		Profile:          profile,
-		BaseURL:          baseURL,
-		APIKeyEnvVarRoot: strings.TrimSpace(raw.APIKeyEnvVarRoot),
-		Models:           models,
-		Capabilities:     caps,
-		Dialects:         dialects,
-		RequestLimits:    requestLimits,
-		ResponseLimits:   responseLimits,
+		BackendPrefix:              prefix,
+		Profile:                    profile,
+		BaseURL:                    baseURL,
+		APIKeyEnvVarRoot:           strings.TrimSpace(raw.APIKeyEnvVarRoot),
+		Models:                     models,
+		Capabilities:               caps,
+		Dialects:                   dialects,
+		RequestLimits:              requestLimits,
+		ResponseLimits:             responseLimits,
+		AllowIDLessReasoningBridge: raw.AllowIDLessReasoningBridge,
 	}, nil
 }
 

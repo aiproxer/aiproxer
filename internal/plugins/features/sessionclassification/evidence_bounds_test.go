@@ -76,7 +76,7 @@ func TestToolNameExplosionKeepsFixedCategoriesAndUnknownAliasesWeak(t *testing.T
 	t.Parallel()
 
 	var unknown sdkclassification.ToolCategorySet
-	for _, alias := range []string{"readFile", "searchFile", "write-file", "executeCommand", "shell", "codex"} {
+	for _, alias := range []string{"readFile", "searchFile", "write-file", "executeCommand", "shellx", "codex"} {
 		category, _ := aipapi.ClassifyToolName(alias)
 		if category != aipapi.ToolCategoryUnknown {
 			t.Fatalf("alias %q is no longer unknown in the canonical taxonomy: %q", alias, category)

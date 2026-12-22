@@ -37,23 +37,3 @@ func TestValidateUsageQueryAcceptsSelectiveDualPlaneFilters(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
-
-func TestValidateAccountingLimitQueryRequiresRemainingAuthorityClass(t *testing.T) {
-	t.Parallel()
-	err := controlplane.ValidateAccountingLimitStatusQuery(controlplane.AccountingLimitStatusQuery{
-		RuleID: "rule-1",
-		Class:  controlplane.QueryClassHistoricalMetering,
-		Limit:  10,
-	})
-	if !errors.Is(err, controlplane.ErrQueryUnsupported) {
-		t.Fatalf("got %v", err)
-	}
-}
-
-func TestValidateAccountingDecisionQueryRejectsTooBroad(t *testing.T) {
-	t.Parallel()
-	err := controlplane.ValidateAccountingDecisionQuery(controlplane.AccountingDecisionQuery{Limit: 10})
-	if !errors.Is(err, controlplane.ErrQueryTooBroad) {
-		t.Fatalf("got %v", err)
-	}
-}

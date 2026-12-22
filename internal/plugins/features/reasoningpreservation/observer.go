@@ -134,6 +134,12 @@ func (o *streamObserver) Observe(_ context.Context, ev aipapi.Event) error {
 	case aipapi.EventReasoningDelta:
 		o.flushToolLocked()
 		o.flushTextLocked()
+		// A signature terminates a thinking block: reasoning text after
+		// an accumulated signature starts a new block (mirrors the
+		// continuation recorder's split).
+		if o.curReason != nil && o.curReasonSig.Len() > 0 {
+			o.flushReasoningLocked()
+		}
 		if o.curReason == nil {
 			o.curReason = &aipapi.ReasoningPart{
 				Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,

@@ -124,7 +124,7 @@ func runTranscript(t *testing.T, fx transcript) (status int, header http.Header,
 	ah := startAcceptanceHost(t, spec)
 
 	clientBody := strings.ReplaceAll(string(fx.ClientBody), "__ROUTE__", acceptanceRoute)
-	status, header, body = ah.doClient(t, http.MethodPost, fx.ClientPath, clientBody, fx.ClientHeaders)
+	status, header, body = ah.doClient(t, fx.ClientPath, clientBody, fx.ClientHeaders)
 	for _, req := range up.Requests() {
 		if req.Method == http.MethodPost {
 			posts++

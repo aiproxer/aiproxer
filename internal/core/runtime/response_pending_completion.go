@@ -1383,7 +1383,6 @@ var errPendingPublicationWithdrawn = errors.New("runtime: pending completion pub
 // caller already owns it.
 type pendingPublication struct {
 	prepared    *pendingCompletion
-	usage       aipapi.Event
 	usageOK     bool
 	facts       recvTurnFacts
 	recovery    *recoveryController
@@ -1466,9 +1465,12 @@ func (t *turnTerminal) stagePendingCompletion(
 	if pub.usageOK {
 		customer = p.previewCustomerUsage(ctx, pub.prepared.events, request)
 		if customer.Kind == "" {
-			// Preparation already supplied genuine usage. A failed private preview
-			// must not erase it or import operator/provider authority into the client.
-			customer = customerPlaneUsageEvent(pub.usage)
+			// Preparation already supplied genuine usage on the customer plane.
+			// The protocol-facing usage event may be the authoritative
+			// provider projection, which must never be imported as the
+			// customer quantity; the last customer usage finalize computed
+			// is the empty shell exactly in that case.
+			customer = p.lastCustomerUsageSnapshot()
 		}
 		if customer.Kind != "" {
 			customerAt = pendingCustomerAt(len(batch))

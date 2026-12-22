@@ -287,7 +287,7 @@ func TestRuntime_usageEvidence_recoveryDrainCarriesScope(t *testing.T) {
 	uobs := &scopeCaptureUsage{}
 	ex := scopeEmissionExecutor(t, uobs, nil)
 	ex.StreamRecovery = streamrecovery.Config{Enabled: true, EmitWarning: true}
-	ex.StreamUsage = accountingstream.New(scopeFixedCounter{}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(scopeFixedCounter{})
 	ex.Backends["openai"] = execbackend.Backend{
 		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
 		Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {

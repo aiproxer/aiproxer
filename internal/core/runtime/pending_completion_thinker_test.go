@@ -24,11 +24,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // pendingThinkerResult is the bounded completion result the thinker fixture
@@ -285,14 +282,7 @@ func TestPendingCompletionThinker_unacceptedCompletionPublishesNothing(t *testin
 // the fixture opens a real executor continuation exactly as production does.
 func pendingThinkerAuthority() *recordingAuthorityService {
 	return &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-pending-thinker",
-			ReservedAmount: authorityInputAmount(9),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-pending-thinker", 9),
 	}
 }
 

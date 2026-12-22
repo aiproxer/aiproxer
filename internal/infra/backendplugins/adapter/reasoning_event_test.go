@@ -207,8 +207,22 @@ func TestEventToAipapi_UncanonicalizableEnvelopeWarnsAccurately2886(t *testing.T
 	if !strings.Contains(recorded, "invalid id") {
 		t.Fatalf("warning must record the fixed failure reason; log=%s", recorded)
 	}
-	if strings.Contains(recorded, "123") {
-		t.Fatalf("warning must not copy envelope content; log=%s", recorded)
+	// The envelope id (123) must not reach the warning text. Scope the
+	// check to the msg/reason fields: the record's timestamp is not
+	// warning content and its digits can contain "123" by chance.
+	for line := range strings.SplitSeq(recorded, "\n") {
+		if !strings.Contains(line, "passing through unchanged") {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("warning record must be one JSON line: %v; log=%s", err, recorded)
+		}
+		msg, _ := record["msg"].(string)
+		reason, _ := record["reason"].(string)
+		if strings.Contains(msg+reason, "123") {
+			t.Fatalf("warning must not copy envelope content; log=%s", recorded)
+		}
 	}
 }
 

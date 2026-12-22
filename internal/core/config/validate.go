@@ -18,7 +18,7 @@ import (
 // or rely on runtimebundle.Build.
 //
 // Validate declares no capabilities, so Enterprise-only accounting keys
-// (accounting.pricing, accounting.billing, accounting.authority.rules) fail
+// (accounting.pricing, accounting.billing) fail
 // closed. Runtime compositions declare their capabilities through
 // [ValidateWithCapabilities] (driven by LoadEffectiveOptions.Capabilities).
 func Validate(cfg *Config) error {
@@ -114,13 +114,16 @@ func ValidateWithCapabilities(cfg *Config, capabilities CapabilitySet) error {
 	if err := validateEmptyVisibleTurnRetry(cfg); err != nil {
 		return err
 	}
+	// Run accounting validation before the Enterprise capability gate so an
+	// enabled accounting.authority block keeps its explicit retirement and
+	// migration diagnostic instead of a generic missing-capability error.
+	if err := validateAccounting(cfg); err != nil {
+		return err
+	}
 	if err := validateEnterpriseOnlyAccountingKeys(cfg, capabilities); err != nil {
 		return err
 	}
 	if err := validateEnterpriseOpaqueConfig(cfg, capabilities); err != nil {
-		return err
-	}
-	if err := validateAccounting(cfg); err != nil {
 		return err
 	}
 	if err := validateMetering(cfg); err != nil {

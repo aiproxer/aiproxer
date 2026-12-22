@@ -32,6 +32,23 @@ func testClient(t *testing.T, srv *httptest.Server) *bedrockruntime.Client {
 	})
 }
 
+func TestHandler_MalformedJSONReturns400(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))
+	t.Cleanup(srv.Close)
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/model/anthropic.claude-3-haiku-20240307-v1:0/converse", strings.NewReader(`{"messages":`))
+	req.Header.Set("Authorization", "Bearer test")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status: got %d, want %d", resp.StatusCode, http.StatusBadRequest)
+	}
+}
+
 func TestHandler_Converse_smoke(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))

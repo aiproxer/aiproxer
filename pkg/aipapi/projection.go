@@ -88,12 +88,6 @@ type LegacyProjectionResult struct {
 	Requirements ProtocolRequirements
 }
 
-// OrderedItemProjectionTarget describes the ordered-item surface an OpenResponses-style backend accepts.
-type OrderedItemProjectionTarget struct {
-	SupportsCallExtensions bool
-	SupportedExtensions    []ExtensionRequirement
-}
-
 // DefaultLegacyProjectionTarget returns the portable intersection shared by existing legacy backends.
 func DefaultLegacyProjectionTarget(caps BackendCaps, replay ReasoningReplaySupport) LegacyProjectionTarget {
 	return LegacyProjectionTargetFromCaps(caps, replay)
@@ -122,18 +116,6 @@ func capsHas(caps BackendCaps, targetCap Capability) bool {
 	}
 	_, ok := caps[targetCap]
 	return ok
-}
-
-// DefaultOrderedItemProjectionTarget returns the default OpenResponses ordered-item constructor target.
-func DefaultOrderedItemProjectionTarget() OrderedItemProjectionTarget {
-	return OrderedItemProjectionTarget{}
-}
-
-// OrderedItemProjectionTargetFromCaps derives ordered-item constructor flags from backend capabilities.
-func OrderedItemProjectionTargetFromCaps(caps BackendCaps) OrderedItemProjectionTarget {
-	return OrderedItemProjectionTarget{
-		SupportsCallExtensions: capsHas(caps, CapabilityOpaqueExtensions),
-	}
 }
 
 // ProjectItemsToLegacyView projects an item-authority call into a legacy message-authority view.

@@ -20,7 +20,6 @@ import (
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
@@ -82,7 +81,7 @@ func TestDualPlaneTerminalInvariants_ProviderUsageMustNotEnterCustomerSettlement
 	}
 
 	call, output := clientVisibleCount(delivered.InputTokens, delivered.OutputTokens)
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: call, output: output}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: call, output: output})
 	stream := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
 			traceID:  "trace-cust-usage",
@@ -239,7 +238,7 @@ func TestDualPlaneTerminalInvariants_CompressionIngressPlanesAndDeliveredEgressO
 	ex.StreamUsage = accountingstream.New(&stubStreamCounter{
 		call:   accountingapp.CountResult{},
 		output: output,
-	}, accountingstream.Config{})
+	})
 	stream := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
 			traceID:  "trace-compress",
@@ -324,7 +323,7 @@ func TestDualPlaneTerminalInvariants_ResponseFilteringCustomerOutputFromDelivere
 	}
 
 	call, output := clientVisibleCount(delivered.InputTokens, deliveredOut)
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: call, output: output}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: call, output: output})
 	stream := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
 			traceID:  "trace-filter",
@@ -474,15 +473,15 @@ func TestDualPlaneTerminalInvariants_SequentialFailoverOperatorSettlePerIncurred
 		t.Fatalf("admit calls=%d want 2", attProv.admitCalls.Load())
 	}
 
-	failLife := ex.newAttemptAuthorityLifecycle(failState, routing.AttemptCandidate{Key: "b-fail"})
-	winLife := ex.newAttemptAuthorityLifecycle(winState, routing.AttemptCandidate{Key: "b-win"})
+	failLife := testAuthorityLifecycle(ex, failState, routing.AttemptCandidate{Key: "b-fail"})
+	winLife := testAuthorityLifecycle(ex, winState, routing.AttemptCandidate{Key: "b-win"})
 	failLife.backendAttempted.Store(true)
 	winLife.backendAttempted.Store(true)
 	usage := aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 5, OutputTokens: 5, TotalTokens: 10}
 
 	// Sequential failover terminal path: incurred failed attempt settles; winner settles.
-	failLife.finalizeIncurredOrRelease(ctx, usagelimit.ReleaseKindLosing, usage)
-	if !winLife.Settle(ctx, usagelimit.SettlementKindFinal, usage, false) {
+	failLife.finalizeAuthority(ctx, authorityDispositionLosing, usage)
+	if !winLife.Settle(ctx, authorityCompletionFinal, usage, false) {
 		t.Fatal("winner settle must apply")
 	}
 	_ = ex.settleRequestAuthority(ctx, nil)
@@ -555,8 +554,8 @@ func TestDualPlaneTerminalInvariants_ParallelLoserOperatorSettlePerIncurredAttem
 		t.Fatalf("admit winner: %v", err)
 	}
 
-	loserLife := ex.newAttemptAuthorityLifecycle(loserState, routing.AttemptCandidate{Key: "b-loser"})
-	winnerLife := ex.newAttemptAuthorityLifecycle(winnerState, routing.AttemptCandidate{Key: "b-winner"})
+	loserLife := testAuthorityLifecycle(ex, loserState, routing.AttemptCandidate{Key: "b-loser"})
+	winnerLife := testAuthorityLifecycle(ex, winnerState, routing.AttemptCandidate{Key: "b-winner"})
 	loserLife.backendAttempted.Store(true)
 	winnerLife.backendAttempted.Store(true)
 	usage := aipapi.Event{
@@ -577,7 +576,7 @@ func TestDualPlaneTerminalInvariants_ParallelLoserOperatorSettlePerIncurredAttem
 	}}
 	legs[0].observedUsage.Store(loserObserved)
 	_ = ex.releaseLosers(ctx, nil, legs)
-	if !winnerLife.Settle(ctx, usagelimit.SettlementKindFinal, usage, false) {
+	if !winnerLife.Settle(ctx, authorityCompletionFinal, usage, false) {
 		t.Fatal("winner settle must apply")
 	}
 	stream := &retryRecvStream{facts: testRecvTurnFacts(recvTurnFacts{
@@ -663,7 +662,7 @@ func TestDualPlaneTerminalInvariants_SwallowedFinalizeRetainsSeenUsage(t *testin
 	if err != nil {
 		t.Fatalf("admit: %v", err)
 	}
-	life := ex.newAttemptAuthorityLifecycle(state, routing.AttemptCandidate{Key: "b-sw"})
+	life := testAuthorityLifecycle(ex, state, routing.AttemptCandidate{Key: "b-sw"})
 	life.backendAttempted.Store(true)
 
 	stream := &retryRecvStream{
@@ -681,7 +680,7 @@ func TestDualPlaneTerminalInvariants_SwallowedFinalizeRetainsSeenUsage(t *testin
 	}
 	bindTestRuntimeOwners(stream, ex)
 	usage := stream.responsePipeline.operatorUsageForFinalize()
-	testAttemptSession(stream).authority.finalizeIncurredOrRelease(ctx, usagelimit.ReleaseKindSwallowed, usage)
+	testAttemptSession(stream).authority.finalizeAuthority(ctx, authorityDispositionSwallowed, usage)
 	stream.terminal.emitBackendEgressMeteringFactForAttempt(ctx, stream.attempt.snapshot(), metering.AttemptOutcomeFailed, metering.SurfacedNo, usage)
 
 	if attProv.settleCalls.Load() != 1 {

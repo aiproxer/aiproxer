@@ -66,7 +66,12 @@ func TestCallValidate_ItemsWithInstructionEnvelope(t *testing.T) {
 			t.Fatalf("instruction validation lost: %+v: %v", instruction, err)
 		}
 	}
-	call.Instructions[0] = aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialect("test"), Text: strings.Repeat("x", aipapi.MaxReasoningBytesPerCall)}}}}
+	fill := strings.Repeat("x", aipapi.MaxReasoningTextBytes)
+	parts := make([]aipapi.Part, 0, aipapi.MaxReasoningBytesPerCall/aipapi.MaxReasoningTextBytes)
+	for range aipapi.MaxReasoningBytesPerCall / aipapi.MaxReasoningTextBytes {
+		parts = append(parts, aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialect("test"), Text: fill}})
+	}
+	call.Instructions[0] = aipapi.Message{Role: aipapi.RoleAssistant, Parts: parts}
 	if err := call.Validate(); err != nil {
 		t.Fatal(err)
 	}

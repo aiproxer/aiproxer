@@ -44,6 +44,7 @@ type requestTerminalFacts struct {
 	conversationFilteredBaseline aipapi.Call
 	ingressCall                  aipapi.Call
 	continuationIntent           continuationIntentFacts
+	trackContinuation            bool
 }
 
 // attemptTerminalEvidence is a value snapshot of the current B-leg identity.
@@ -103,6 +104,7 @@ func (f recvTurnFacts) terminalFacts() requestTerminalFacts {
 		conversationFilteredBaseline: f.conversationFilteredBaseline,
 		ingressCall:                  f.ingressCall,
 		continuationIntent:           f.continuationIntent,
+		trackContinuation:            f.trackContinuation,
 	}
 }
 

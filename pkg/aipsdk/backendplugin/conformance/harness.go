@@ -70,6 +70,10 @@ func configure(ctx context.Context, svc backendplugin.Service, id string, opts O
 	if err != nil {
 		return nil, desc, err
 	}
+	return configureWithNegotiation(ctx, svc, id, opts, desc, neg)
+}
+
+func configureWithNegotiation(ctx context.Context, svc backendplugin.Service, id string, opts Options, desc backendplugin.PluginDescriptor, neg backendplugin.Negotiation) (backendplugin.ConfiguredInstance, backendplugin.PluginDescriptor, error) {
 	cfgYAML := opts.ConfigYAML
 	if len(cfgYAML) == 0 {
 		cfgYAML = []byte("kind: fake\n")

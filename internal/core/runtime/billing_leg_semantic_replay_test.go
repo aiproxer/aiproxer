@@ -147,16 +147,17 @@ func TestAppendCanonicalObservationsUsesSemanticReplayIdentity(t *testing.T) {
 	carrier.Subject.ProviderRequestID = carrier.Correlation.ProviderRequestID
 	carrier.Correlation.ProviderRequestID = ""
 
-	observations, conflicts, _ := appendCanonicalObservations(nil, nil, []metering.Observation{base, receipt, carrier}, usageevidence.MaxCallLegEvidenceObservations)
-	if len(observations) != 1 || len(conflicts) != 0 {
-		t.Fatalf("semantic replay observations=%d conflicts=%d, want one and none", len(observations), len(conflicts))
+	collector := newLegObservationCollector(nil)
+	collector.addObservations([]metering.Observation{base, receipt, carrier})
+	if len(collector.observations()) != 1 || len(collector.conflicts) != 0 {
+		t.Fatalf("semantic replay observations=%d conflicts=%d, want one and none", len(collector.observations()), len(collector.conflicts))
 	}
 
 	changed := base.Clone()
 	changed.Measures[0].Value = &metering.Decimal{Coefficient: "5", Scale: 0}
-	observations, conflicts, _ = appendCanonicalObservations(observations, conflicts, []metering.Observation{changed}, usageevidence.MaxCallLegEvidenceObservations)
-	if len(observations) != 1 || len(conflicts) != 1 {
-		t.Fatalf("changed measure observations=%d conflicts=%d, want one and one", len(observations), len(conflicts))
+	collector.addObservations([]metering.Observation{changed})
+	if len(collector.observations()) != 1 || len(collector.conflicts) != 1 {
+		t.Fatalf("changed measure observations=%d conflicts=%d, want one and one", len(collector.observations()), len(collector.conflicts))
 	}
 }
 

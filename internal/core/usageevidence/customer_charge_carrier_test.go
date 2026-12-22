@@ -67,3 +67,49 @@ func TestCustomerChargeCarrierFingerprintAndClone(t *testing.T) {
 		t.Fatal("Clone shares CustomerChargeApplies with the original")
 	}
 }
+
+func TestCallLegUsageRecord_SealOwnsPointerCarriers(t *testing.T) {
+	t.Parallel()
+	t.Run("customer charge applies", func(t *testing.T) {
+		t.Parallel()
+		callID := mustBillingCallID(t)
+		charge := true
+		record := testCallLegUsageRecord(callID, "b-seal-owns-customer-charge")
+		record.CustomerChargeApplies = &charge
+		sealed, err := record.Seal()
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+		charge = false
+		if sealed.CustomerChargeApplies == nil {
+			t.Fatal("sealed record dropped customer charge carrier")
+		}
+		if !*sealed.CustomerChargeApplies {
+			t.Fatalf("sealed record aliases caller CustomerChargeApplies: got %v, want true", *sealed.CustomerChargeApplies)
+		}
+		if err := validateSealedCallLegUsage(sealed); err != nil {
+			t.Fatalf("sealed record fingerprint no longer matches after caller mutation: %v", err)
+		}
+	})
+	t.Run("wire model", func(t *testing.T) {
+		t.Parallel()
+		callID := mustBillingCallID(t)
+		wire := "native-model"
+		record := testCallLegUsageRecord(callID, "b-seal-owns-wire-model")
+		record.WireModel = &wire
+		sealed, err := record.Seal()
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+		wire = "mutated-model"
+		if sealed.WireModel == nil {
+			t.Fatal("sealed record dropped wire model carrier")
+		}
+		if *sealed.WireModel != "native-model" {
+			t.Fatalf("sealed record aliases caller WireModel: got %q, want %q", *sealed.WireModel, "native-model")
+		}
+		if err := validateSealedCallLegUsage(sealed); err != nil {
+			t.Fatalf("sealed record fingerprint no longer matches after caller mutation: %v", err)
+		}
+	})
+}

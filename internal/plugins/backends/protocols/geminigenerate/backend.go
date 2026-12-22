@@ -44,7 +44,11 @@ func NewBackend(cfg Config) execbackend.Backend {
 		return newConfigErrorBackend(id, fmt.Errorf("%s: credentials: %w", id, err))
 	}
 	return execbackend.Backend{
-		Caps:                                 defaultBackendCaps(),
+		Caps:          defaultBackendCaps(),
+		ReplaySupport: ReplaySupport(),
+		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+			return GeminiThoughtReplaySupportForCall(call, ReplaySupport())
+		},
 		BackendPrefixes:                      []string{id},
 		EnforcesMaxOutputTokens:              true,
 		IgnoresAuthorityMaxOutputTokensClamp: codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams,

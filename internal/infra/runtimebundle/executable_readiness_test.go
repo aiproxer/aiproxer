@@ -20,7 +20,7 @@ func (phase55FailingUsageSource) Snapshot(context.Context) (economics.Snapshot[e
 
 func TestReadinessSeparatesExecutableSourceAndTerminal(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production.RequestRegistrations = []authority.RequestRegistration{{
 		Descriptor: phase53Req{id: "quota"}.Describe(),
@@ -61,7 +61,7 @@ func TestReadinessSeparatesExecutableSourceAndTerminal(t *testing.T) {
 
 func TestRefreshKeepsPriorExecutableOnSourceFailure(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production.RequestRegistrations = []authority.RequestRegistration{{
 		Descriptor: phase53Req{id: "quota"}.Describe(),

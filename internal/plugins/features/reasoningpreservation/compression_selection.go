@@ -34,7 +34,9 @@ func selectReasoningViews(ctx context.Context, cfg CompressionConfig, cs Compres
 	}
 	var eligibles []eligible
 	for _, c := range candidates {
-		if c.Unsupported {
+		// Lossy-echo turns are restore-only upgrades, never
+		// compression candidates.
+		if c.Classification != ClassMissing || c.Unsupported {
 			continue
 		}
 		st, ok, err := cs.GetCompressionState(ctx, partition, c.ArtifactID)

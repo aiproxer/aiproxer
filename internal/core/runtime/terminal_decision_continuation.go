@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -179,7 +181,8 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 		return false, failure("canceled before admission", err)
 	}
 
-	out, openErr := s.recovery.openContinuation(ctx, replacementOpenRequest{
+	openCtx := continuationConstraintWithSurface(ctx, b1)
+	out, openErr := s.recovery.openContinuation(openCtx, replacementOpenRequest{
 		facts:       newFacts.terminalFacts(),
 		pinnedFacts: newFacts,
 		recovery:    s.recovery.openSnapshot(),
@@ -213,6 +216,16 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 		ready.Dispose(ctx, fmt.Errorf("continuation %w", errPublicationClosed))
 		return false, failure("continuation publication closed", nil)
 	}
+	// Stamp the constraint that admitted B2 onto the published attempt, so a
+	// further semantic continuation inherits B1's pin even when B2 produced
+	// no new native evidence. The opener may already have derived the same
+	// surface; setContinuationSurface normalizes, so reapplying is idempotent.
+	if publishedAttempt := s.attempt.snapshot(); publishedAttempt != nil {
+		if constraint, ok := routing.ContinuationConstraintFromContext(openCtx); ok {
+			publishedAttempt.setContinuationSurface(continuationSurfaceWithConstraint(publishedAttempt.continuationSurfaceSnapshot(), constraint, publishedAttempt.cand))
+		}
+	}
+	notifyAttemptContinuationSurface(continuationObserverOf(s.responsePipeline), s.attempt.snapshot(), false)
 	// B2 is a continuation of the same client-facing logical response. The
 	// backend may emit a fresh response/message prefix, but those lifecycle
 	// markers are not a second response and must not reach the frontend.
@@ -242,6 +255,39 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 		return true, errors.New("continuation: prior attempt settlement unavailable")
 	}
 	return true, nil
+}
+
+// continuationConstraintWithSurface carries a provider-bound surfaced
+// attempt into the next semantic continuation's admission. The stored parent
+// constraint, when present, already pins the same candidate; this closes the
+// first-turn case where request/output evidence bound B1 but no stored parent
+// constraint exists yet.
+func continuationConstraintWithSurface(ctx context.Context, attempt *attemptSession) context.Context {
+	if attempt == nil {
+		return ctx
+	}
+	surface := attempt.continuationSurfaceSnapshot()
+	if !surface.ProviderBound {
+		return ctx
+	}
+	constraint := routing.ContinuationConstraint{}
+	if existing, ok := routing.ContinuationConstraintFromContext(ctx); ok {
+		constraint = existing
+	}
+	if !constraint.Lineage.ProviderBound {
+		constraint.Lineage.ProviderBound = true
+		if strings.TrimSpace(constraint.Lineage.ProviderID) == "" {
+			constraint.Lineage.ProviderID = strings.TrimSpace(surface.BackendID)
+		}
+		if strings.TrimSpace(constraint.Lineage.CandidateKey) == "" {
+			constraint.Lineage.CandidateKey = strings.TrimSpace(surface.CandidateKey)
+		}
+		if strings.TrimSpace(constraint.Lineage.Model) == "" {
+			constraint.Lineage.Model = strings.TrimSpace(surface.Model)
+		}
+	}
+	constraint.NativeRequirements = routing.MergeNativeRequirements(constraint.NativeRequirements, surface.NativeRequirements)
+	return routing.WithContinuationConstraint(ctx, &constraint)
 }
 
 func continuationIngress(f recvTurnFacts) aipapi.Call {

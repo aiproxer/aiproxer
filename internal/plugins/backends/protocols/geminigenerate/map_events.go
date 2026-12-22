@@ -2,6 +2,7 @@ package geminigenerate
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"iter"
@@ -193,6 +194,7 @@ func (s *genaiStream) handleResponse(resp *genai.GenerateContentResponse) error 
 		if part == nil {
 			continue
 		}
+		hasSig := len(part.ThoughtSignature) > 0
 		if part.Text != "" {
 			if !s.sawMessage {
 				s.sawMessage = true
@@ -200,11 +202,25 @@ func (s *genaiStream) handleResponse(resp *genai.GenerateContentResponse) error 
 					return err
 				}
 			}
-			if part.Thought {
+			switch {
+			case hasSig && part.Thought:
+				// Exact part instead of a delta: the collector and FE
+				// encode consume exactly one carrier per thought.
+				if err := s.pushExactThoughtPart(part.Text, part.ThoughtSignature); err != nil {
+					return err
+				}
+			case hasSig:
+				if err := s.pushExactThoughtPart("", part.ThoughtSignature); err != nil {
+					return err
+				}
+				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: part.Text}); err != nil {
+					return err
+				}
+			case part.Thought:
 				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: part.Text}); err != nil {
 					return err
 				}
-			} else {
+			default:
 				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: part.Text}); err != nil {
 					return err
 				}
@@ -212,40 +228,92 @@ func (s *genaiStream) handleResponse(resp *genai.GenerateContentResponse) error 
 			continue
 		}
 		if fc := part.FunctionCall; fc != nil {
+			if hasSig {
+				if !s.sawMessage {
+					s.sawMessage = true
+					if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
+						return err
+					}
+				}
+				if err := s.pushExactThoughtPart("", part.ThoughtSignature); err != nil {
+					return err
+				}
+			}
 			if err := s.handleFunctionCall(fc); err != nil {
 				return err
 			}
 			continue
 		}
-		if fd := part.FileData; fd != nil && strings.TrimSpace(fd.FileURI) != "" {
+		if hasSig {
 			if !s.sawMessage {
 				s.sawMessage = true
 				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
 					return err
 				}
 			}
-			uri := strings.TrimSpace(fd.FileURI)
-			mime := strings.TrimSpace(fd.MIMEType)
-			if strings.HasPrefix(strings.ToLower(mime), "image/") {
-				if err := s.pending.Push(aipapi.Event{
-					Kind:          aipapi.EventAssistantImageRef,
-					AssistantRef:  uri,
-					AssistantMIME: mime,
-				}); err != nil {
-					return err
-				}
-			} else {
-				if err := s.pending.Push(aipapi.Event{
-					Kind:          aipapi.EventAssistantFileRef,
-					AssistantRef:  uri,
-					AssistantMIME: mime,
-				}); err != nil {
-					return err
-				}
+			text := ""
+			if part.Thought {
+				text = part.Text
+			}
+			if err := s.pushExactThoughtPart(text, part.ThoughtSignature); err != nil {
+				return err
+			}
+			// No continue: a signature may ride a media part
+			// (file_data_with_signature / inline_data_with_signature);
+			// the media itself must still be emitted below.
+		}
+		if fd := part.FileData; fd != nil && strings.TrimSpace(fd.FileURI) != "" {
+			if err := s.pushAssistantMediaRef(strings.TrimSpace(fd.FileURI), strings.TrimSpace(fd.MIMEType)); err != nil {
+				return err
+			}
+		}
+		if id := part.InlineData; id != nil && len(id.Data) > 0 {
+			mime := strings.TrimSpace(id.MIMEType)
+			ref := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(id.Data)
+			if err := s.pushAssistantMediaRef(ref, mime); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+// pushAssistantMediaRef emits one assistant media ref event (image refs for
+// image MIME types, file refs otherwise), starting the message if needed.
+func (s *genaiStream) pushAssistantMediaRef(uri, mime string) error {
+	if !s.sawMessage {
+		s.sawMessage = true
+		if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
+			return err
+		}
+	}
+	kind := aipapi.EventAssistantFileRef
+	if strings.HasPrefix(strings.ToLower(mime), "image/") {
+		kind = aipapi.EventAssistantImageRef
+	}
+	return s.pending.Push(aipapi.Event{
+		Kind:          kind,
+		AssistantRef:  uri,
+		AssistantMIME: mime,
+	})
+}
+
+// pushExactThoughtPart emits one complete gemini.thought.v1 reasoning part
+// carrying the wire thoughtSignature in its Opaque carrier (a JSON string
+// holding the base64 value, mirroring the frontend decode).
+func (s *genaiStream) pushExactThoughtPart(text string, sig []byte) error {
+	raw, err := jsoncodec.Marshal(base64.StdEncoding.EncodeToString(sig))
+	if err != nil {
+		return fmt.Errorf("gemini: marshal thought signature: %w", err)
+	}
+	return s.pending.Push(aipapi.Event{
+		Kind: aipapi.EventReasoningPart,
+		Reasoning: &aipapi.ReasoningPart{
+			Dialect: aipapi.ReasoningDialectGeminiThoughtV1,
+			Text:    text,
+			Opaque:  raw,
+		},
+	})
 }
 
 func (s *genaiStream) handleFunctionCall(fc *genai.FunctionCall) error {

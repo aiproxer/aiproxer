@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -36,6 +37,10 @@ type BuildHostInput struct {
 	HandlerComposer         HandlerComposer
 	HostAdmission           hostadmission.Factory
 	Production              ProductionOptions
+	// HTTPClient overrides the shared upstream HTTP client. Nil uses the
+	// standard client. A non-nil client receives upstream provider
+	// credentials; see aipruntime.Options.HTTPClient.
+	HTTPClient *http.Client
 	// EnterpriseCapabilities declares provided capabilities; nil fails closed.
 	EnterpriseCapabilities  config.CapabilitySet
 	EnforceMultiUserCLIGate bool
@@ -99,17 +104,6 @@ func buildHost(ctx context.Context, in hostBuildInput, ops hostBuildOps, hostEnv
 	}
 	if capabilities.Has(config.CapabilityLiveLimits) && in.HostAdmission == nil {
 		return nil, fmt.Errorf("runtimebundle: live-limits capability requires a host admission factory")
-	}
-	// D0: a declared usage-limits capability requires a usable port. Typed-nil
-	// is reported as typed-nil first; the pairing refusal otherwise. This is the
-	// single chokepoint used by both pkg/aipruntime and cmd/aipstd.
-	if capabilities.Has(config.CapabilityUsageLimits) {
-		if in.Production.UsageLimits != nil && isNilUsageLimitPort(in.Production.UsageLimits) {
-			return nil, fmt.Errorf("runtimebundle: Production.UsageLimits is typed-nil")
-		}
-		if isNilUsageLimitPort(in.Production.UsageLimits) {
-			return nil, fmt.Errorf("runtimebundle: capability %q declared without an injected usage-limit port (Production.UsageLimits)", config.CapabilityUsageLimits)
-		}
 	}
 
 	// The carried observation-writer declaration is checked before the
@@ -184,7 +178,8 @@ func buildHost(ctx context.Context, in hostBuildInput, ops hostBuildOps, hostEnv
 	}
 	pInput := processBuildInput{
 		Cfg: cfg, Logger: logger, Registry: reg, HostEnv: hostEnv, Production: in.Production,
-		Tracing: ProcessTracing{Shutdown: traceShutdown, Active: traceRes.Active},
+		Tracing:    ProcessTracing{Shutdown: traceShutdown, Active: traceRes.Active},
+		HTTPClient: in.HTTPClient,
 	}
 	if discInstall != nil {
 		pInput.PluginResourcePool, pInput.PluginHost = discInstall.ResourcePool, discInstall.Host
@@ -298,6 +293,7 @@ type processBuildInput struct {
 	HostEnv            featurehost.HostEnvironment
 	Production         ProductionOptions
 	Tracing            ProcessTracing
+	HTTPClient         *http.Client
 	PluginResourcePool *backendResourcePool
 	PluginHost         *processhost.Host
 	PluginArtifacts    []*trust.VerifiedArtifact
@@ -322,7 +318,7 @@ func buildProcessServicesOp(ctx context.Context, in processBuildInput) (*Process
 		Cfg: in.Cfg, Log: in.Logger,
 		Opts: &BuildOptions{
 			PluginRegistry: in.Registry,
-			Infra:          InfraOptions{OutboundTracing: in.Tracing.Active, ProcessTracing: in.Tracing},
+			Infra:          InfraOptions{HTTPClient: in.HTTPClient, OutboundTracing: in.Tracing.Active, ProcessTracing: in.Tracing},
 			Production:     in.Production,
 			Auth:           AuthOptions{RemoteDecider: in.Production.RemoteDecider},
 		},

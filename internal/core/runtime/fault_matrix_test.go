@@ -20,7 +20,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
@@ -116,7 +115,7 @@ func TestFaultMatrix_AcquisitionAndReadiness(t *testing.T) {
 	t.Run("1_budget_acquisition_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true},
+			admitResult: testAllowDecision(),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -136,24 +135,16 @@ func TestFaultMatrix_AcquisitionAndReadiness(t *testing.T) {
 		if budget.usedNow() != 1 {
 			t.Errorf("expected budget used to remain 1, got %d", budget.usedNow())
 		}
-		// Ensure no real admit occurred
-		realAdmits := 0
-		auth.admitMu.Lock()
-		for _, in := range auth.admitInputsV {
-			if !in.EstimateOnly {
-				realAdmits++
-			}
-		}
-		auth.admitMu.Unlock()
-		if realAdmits != 0 {
-			t.Errorf("expected 0 real admits, got %d", realAdmits)
+		// Ensure no attempt admit occurred before budget acquisition.
+		if got := len(auth.admitInputs()); got != 0 {
+			t.Errorf("expected 0 attempt admits, got %d", got)
 		}
 	})
 
 	t.Run("2_bleg_allocation_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true},
+			admitResult: testAllowDecision(),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		ex.Store = &FaultStore{
@@ -203,12 +194,7 @@ func TestFaultMatrix_AcquisitionAndReadiness(t *testing.T) {
 	t.Run("4_bleg_registration_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-reg-fail",
-				ReservedAmount: authorityInputAmount(10),
-			},
+			admitResult: testReserveInputDecision("res-reg-fail", 10),
 		}
 		ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
@@ -240,12 +226,7 @@ func TestFaultMatrix_AcquisitionAndReadiness(t *testing.T) {
 	t.Run("5_backend_open_failure", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-open-fail",
-				ReservedAmount: authorityInputAmount(10),
-			},
+			admitResult: testReserveInputDecision("res-open-fail", 10),
 		}
 		ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		backend.openFn = func(ctx context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
@@ -501,12 +482,7 @@ func TestFaultMatrix_TerminalEffectAggregation(t *testing.T) {
 	}
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "res-agg",
-			ReservedAmount: authorityInputAmount(10),
-		},
+		admitResult: testReserveInputDecision("res-agg", 10),
 	}
 	ex, _, _ := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -518,10 +494,7 @@ func TestFaultMatrix_TerminalEffectAggregation(t *testing.T) {
 	obsSession := &extensions.FinalStreamObservationSession{}
 	_ = obsSession.Open(ctx, []response.StreamObserverFactory{ObserverFactory{obs: obs}}, response.StreamMeta{}, response.Services{})
 
-	authState := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(10),
-		admissionResult: auth.admitResult,
-	}
+	authState := testAuthorityStateForDecision(auth.admitResult)
 
 	session := newAttemptSession(attemptSessionInput{
 		inner:     trackingStream,
@@ -547,12 +520,12 @@ func TestFaultMatrix_TerminalEffectAggregation(t *testing.T) {
 	})
 
 	evidence := attemptEvidence{
-		Command:     sdkterminal.CommandNormalFinish,
-		ReleaseKind: usagelimit.ReleaseKindLosing,
-		LegOutcome:  usageevidence.LegOutcomeWinner,
-		Usage:       aipapi.Event{Kind: aipapi.EventUsageDelta, OutputTokens: 5},
-		TraceID:     "trace-agg",
-		ALegID:      "aleg-agg",
+		Command:              sdkterminal.CommandNormalFinish,
+		AuthorityDisposition: authorityDispositionLosing,
+		LegOutcome:           usageevidence.LegOutcomeWinner,
+		Usage:                aipapi.Event{Kind: aipapi.EventUsageDelta, OutputTokens: 5},
+		TraceID:              "trace-agg",
+		ALegID:               "aleg-agg",
 	}
 	session.bindLaunchPermit(permit)
 	if _, err := permit.Commit(trackingStream); err != nil {
@@ -628,7 +601,7 @@ func TestFaultMatrix_ConcurrentTerminalization(t *testing.T) {
 	}
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "res-conc"},
+		admitResult: testReserveRequestDecision("res-conc"),
 	}
 	ex, _, _ := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -638,10 +611,7 @@ func TestFaultMatrix_ConcurrentTerminalization(t *testing.T) {
 	obsSession := &extensions.FinalStreamObservationSession{}
 	_ = obsSession.Open(ctx, []response.StreamObserverFactory{ObserverFactory{obs: obs}}, response.StreamMeta{}, response.Services{})
 
-	authState := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(10),
-		admissionResult: auth.admitResult,
-	}
+	authState := testAuthorityStateForDecision(auth.admitResult)
 
 	session := newAttemptSession(attemptSessionInput{
 		inner:          trackingStream,
@@ -660,12 +630,12 @@ func TestFaultMatrix_ConcurrentTerminalization(t *testing.T) {
 	})
 
 	evidence := attemptEvidence{
-		Command:     sdkterminal.CommandNormalFinish,
-		ReleaseKind: usagelimit.ReleaseKindLosing,
-		LegOutcome:  usageevidence.LegOutcomeWinner,
-		Usage:       aipapi.Event{Kind: aipapi.EventUsageDelta},
-		TraceID:     "trace-conc",
-		ALegID:      "aleg-conc",
+		Command:              sdkterminal.CommandNormalFinish,
+		AuthorityDisposition: authorityDispositionLosing,
+		LegOutcome:           usageevidence.LegOutcomeWinner,
+		Usage:                aipapi.Event{Kind: aipapi.EventUsageDelta},
+		TraceID:              "trace-conc",
+		ALegID:               "aleg-conc",
 	}
 	session.bindLaunchPermit(permit)
 	if _, err := permit.Commit(trackingStream); err != nil {
@@ -720,7 +690,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 		name              string
 		intent            attemptTerminalIntent
 		command           sdkterminal.Command
-		releaseKind       usagelimit.ReleaseKind
+		releaseKind       attemptAuthorityDisposition
 		legOutcome        usageevidence.LegOutcome
 		expectedOutcome   usageevidence.LegOutcome
 		expectedObsOut    response.StreamOutcome
@@ -733,7 +703,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			name:              "success_to_terminal",
 			intent:            IntentSuccess,
 			command:           sdkterminal.CommandNormalFinish,
-			releaseKind:       usagelimit.ReleaseKindLosing,
+			releaseKind:       authorityDispositionLosing,
 			legOutcome:        usageevidence.LegOutcomeWinner,
 			expectedOutcome:   usageevidence.LegOutcomeWinner,
 			expectedObsOut:    response.OutcomeSuccessReleased,
@@ -743,7 +713,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			name:              "swallowed_failure_to_retry",
 			intent:            IntentSwallowedFailure,
 			command:           sdkterminal.CommandSwallowedAttempt,
-			releaseKind:       usagelimit.ReleaseKindSwallowed,
+			releaseKind:       authorityDispositionSwallowed,
 			legOutcome:        usageevidence.LegOutcomeSwallowed,
 			expectedOutcome:   usageevidence.LegOutcomeSwallowed,
 			expectedObsOut:    response.OutcomeReplaced,
@@ -753,7 +723,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			name:              "surfaced_failure_post_output",
 			intent:            IntentSurfacedFailure,
 			command:           sdkterminal.CommandPartialError,
-			releaseKind:       usagelimit.ReleaseKindLosing,
+			releaseKind:       authorityDispositionLosing,
 			legOutcome:        usageevidence.LegOutcomeFailed,
 			expectedOutcome:   usageevidence.LegOutcomeFailed,
 			expectedObsOut:    response.OutcomeFailed,
@@ -763,7 +733,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			name:              "cancellation_to_terminal",
 			intent:            IntentCancellation,
 			command:           sdkterminal.CommandCancel,
-			releaseKind:       usagelimit.ReleaseKindLosing,
+			releaseKind:       authorityDispositionLosing,
 			legOutcome:        usageevidence.LegOutcomeCanceled,
 			expectedOutcome:   usageevidence.LegOutcomeCanceled,
 			expectedObsOut:    response.OutcomeCancelled,
@@ -774,7 +744,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			name:              "timeout_to_terminal",
 			intent:            IntentTimeout,
 			command:           sdkterminal.CommandTimeout,
-			releaseKind:       usagelimit.ReleaseKindLosing,
+			releaseKind:       authorityDispositionLosing,
 			legOutcome:        usageevidence.LegOutcomeFailed,
 			expectedOutcome:   usageevidence.LegOutcomeFailed,
 			expectedObsOut:    response.OutcomeCancelled,
@@ -785,7 +755,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			name:              "replacement_to_old_terminalized",
 			intent:            IntentReplacement,
 			command:           sdkterminal.CommandSwallowedAttempt,
-			releaseKind:       usagelimit.ReleaseKindSwallowed,
+			releaseKind:       authorityDispositionSwallowed,
 			legOutcome:        usageevidence.LegOutcomeSwallowed,
 			expectedOutcome:   usageevidence.LegOutcomeSwallowed,
 			expectedObsOut:    response.OutcomeReplaced,
@@ -795,7 +765,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			name:              "parallel_loser_to_terminalized",
 			intent:            IntentParallelLoser,
 			command:           sdkterminal.CommandParallelLoser,
-			releaseKind:       usagelimit.ReleaseKindLosing,
+			releaseKind:       authorityDispositionLosing,
 			legOutcome:        usageevidence.LegOutcomeLoser,
 			expectedOutcome:   usageevidence.LegOutcomeLoser,
 			expectedObsOut:    response.OutcomeFailed,
@@ -818,12 +788,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			}
 
 			auth := &recordingAuthorityService{
-				admitResult: usagelimit.AdmissionResult{
-					Allowed:        true,
-					Reserved:       true,
-					ReservationID:  "res-" + tc.name,
-					ReservedAmount: authorityInputAmount(10),
-				},
+				admitResult: testReserveInputDecision("res-"+tc.name, 10),
 			}
 			ex, _, _ := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -833,10 +798,7 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			obsSession := &extensions.FinalStreamObservationSession{}
 			_ = obsSession.Open(ctx, []response.StreamObserverFactory{ObserverFactory{obs: obs}}, response.StreamMeta{}, response.Services{})
 
-			authState := attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(10),
-				admissionResult: auth.admitResult,
-			}
+			authState := testAuthorityStateForDecision(auth.admitResult)
 
 			session := newAttemptSession(attemptSessionInput{
 				inner:          trackingStream,
@@ -853,12 +815,12 @@ func TestFaultMatrix_StateTransitions(t *testing.T) {
 			})
 
 			evidence := attemptEvidence{
-				Command:     tc.command,
-				ReleaseKind: tc.releaseKind,
-				LegOutcome:  tc.legOutcome,
-				Usage:       aipapi.Event{Kind: aipapi.EventUsageDelta, OutputTokens: 2},
-				TraceID:     "trace-" + tc.name,
-				ALegID:      "aleg-" + tc.name,
+				Command:              tc.command,
+				AuthorityDisposition: tc.releaseKind,
+				LegOutcome:           tc.legOutcome,
+				Usage:                aipapi.Event{Kind: aipapi.EventUsageDelta, OutputTokens: 2},
+				TraceID:              "trace-" + tc.name,
+				ALegID:               "aleg-" + tc.name,
 			}
 			session.bindLaunchPermit(permit)
 			if _, err := permit.Commit(trackingStream); err != nil {

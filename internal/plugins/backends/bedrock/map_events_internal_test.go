@@ -65,7 +65,7 @@ func TestConverseStream_Close_unblocksRecv(t *testing.T) {
 	sdk := bedrockruntime.NewConverseStreamEventStream(func(es *bedrockruntime.ConverseStreamEventStream) {
 		es.Reader = &closingChannelReader{ch: ch}
 	})
-	es := newConverseStream(sdk, 0)
+	es := newConverseStream(sdk, 0, false)
 	recvDone := make(chan struct{})
 	go func() {
 		defer close(recvDone)
@@ -90,7 +90,7 @@ func TestConverseStream_Close_idempotent_race(t *testing.T) {
 	sdk := bedrockruntime.NewConverseStreamEventStream(func(es *bedrockruntime.ConverseStreamEventStream) {
 		es.Reader = &closingChannelReader{ch: ch}
 	})
-	es := newConverseStream(sdk, 0)
+	es := newConverseStream(sdk, 0, false)
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Go(func() {
@@ -108,7 +108,7 @@ func TestConverseStream_Recv_wrapsSDKErr(t *testing.T) {
 	sdk := bedrockruntime.NewConverseStreamEventStream(func(es *bedrockruntime.ConverseStreamEventStream) {
 		es.Reader = &mockConverseReader{ch: ch, err: root}
 	})
-	es := newConverseStream(sdk, 0)
+	es := newConverseStream(sdk, 0, false)
 	_, err := es.Recv(context.Background())
 	if err == nil {
 		t.Fatal("expected error")

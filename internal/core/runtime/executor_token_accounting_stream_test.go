@@ -47,8 +47,8 @@ func TestExecutorStreamAccountingRecordsProviderAndClientVisibleUsage(t *testing
 	if hasUsageScopePlane(usage[1], aipapi.UsagePlaneProviderBillable) {
 		t.Fatalf("final synthesized usage replayed provider_billable scope already emitted to client: %+v", usage[1])
 	}
-	if got := usage[1].UsageScopes[len(usage[1].UsageScopes)-1]; got.Accounting.Plane != aipapi.UsagePlaneClientVisible || got.OutputTokens != len("hello") {
-		t.Fatalf("final usage = %+v, want client_visible output count for visible text", got)
+	if got := usage[1].UsageScopes[len(usage[1].UsageScopes)-1]; got.Accounting.Plane != aipapi.UsagePlaneClientVisible || got.InputTokens != 3 || got.OutputTokens != 11 || got.TotalTokens != 14 {
+		t.Fatalf("final usage = %+v, want provider-reported client projection 3/11/14", got)
 	}
 	if usageEventIndex(events, aipapi.UsagePlaneClientVisible) > eventKindIndex(events, aipapi.EventResponseFinished) {
 		t.Fatalf("client_visible usage emitted after response_finished: %+v", events)
@@ -63,13 +63,14 @@ func TestExecutorStreamAccountingRecordsProviderAndClientVisibleUsage(t *testing
 // TestExecutorStreamAccountingFeedsSelectedPerspectiveToClientFrontends proves
 // the executor-to-frontend seam: the real executor output, with stream usage
 // reconstruction enabled, reaches the Chat and Responses encoders and the
-// client sees the reconstructed client-visible perspective alone.
+// client sees the authoritative provider-reported perspective alone.
 //
 // The fixture's provider reports 3 input / 11 output tokens. The local counter
-// reconstructs 2 input tokens and len("hello") output tokens for the
-// client-visible perspective. The client must observe the reconstructed
-// counters (2/5/7), never the sum of both accounting perspectives (5/16), while
-// the provider evidence keeps its original quantities for accounting consumers.
+// reconstructs 2 input tokens and len("hello") output tokens, which is only a
+// fallback when provider usage is absent. The client must observe the provider
+// counters (3/11/14), never the sum of both accounting perspectives (5/16),
+// while the provider evidence keeps its original quantities for accounting
+// consumers.
 func TestExecutorStreamAccountingFeedsSelectedPerspectiveToClientFrontends(t *testing.T) {
 	t.Parallel()
 
@@ -99,8 +100,8 @@ func TestExecutorStreamAccountingFeedsSelectedPerspectiveToClientFrontends(t *te
 			if usageEventIndex(events, aipapi.UsagePlaneClientVisible) > eventKindIndex(events, aipapi.EventResponseFinished) {
 				t.Fatalf("client_visible usage emitted after response_finished: %+v", events)
 			}
-			if want := (clientUsageCounts{input: 2, output: 5, total: 7}); got != want {
-				t.Fatalf("client usage = %+v, want the selected perspective %+v instead of the provider+client sum", got, want)
+			if want := (clientUsageCounts{input: 3, output: 11, total: 14}); got != want {
+				t.Fatalf("client usage = %+v, want the provider-reported perspective %+v instead of the provider+client sum", got, want)
 			}
 		})
 	}
@@ -300,11 +301,16 @@ func TestExecutorStreamAccountingRecordsSynthesizedClientUsage(t *testing.T) {
 	if got := (clientUsageCounts{input: int(records[0].InputTokens), output: int(records[0].OutputTokens), total: int(records[0].TotalTokens)}); got != (clientUsageCounts{input: 3, output: 11, total: 14}) {
 		t.Fatalf("first secure-session usage record = %+v, want the provider quantities 3/11/14", got)
 	}
-	if got := (clientUsageCounts{input: int(records[1].InputTokens), output: int(records[1].OutputTokens), total: int(records[1].TotalTokens)}); got != (clientUsageCounts{input: 2, output: 5, total: 7}) {
-		t.Fatalf("second secure-session usage record = %+v, want the synthesized client perspective 2/5/7", got)
+	if got := (clientUsageCounts{input: int(records[1].InputTokens), output: int(records[1].OutputTokens), total: int(records[1].TotalTokens)}); got != (clientUsageCounts{input: 3, output: 11, total: 14}) {
+		t.Fatalf("second secure-session usage record = %+v, want the provider-derived client perspective 3/11/14", got)
 	}
 }
 
+// TestExecutorStreamAccountingCountsTransformedClientVisibleOutputSeparately
+// pins the local fallback perspective: without authoritative provider usage,
+// the client-visible counts reflect the post-hook transformed output. When
+// provider usage exists, it owns the protocol projection instead
+// (TestExecutorStreamAccountingAuthoritativeProviderUsageOverridesTransformedLocalEstimate).
 func TestExecutorStreamAccountingCountsTransformedClientVisibleOutputSeparately(t *testing.T) {
 	t.Parallel()
 
@@ -314,7 +320,18 @@ func TestExecutorStreamAccountingCountsTransformedClientVisibleOutputSeparately(
 		}
 		return nil
 	})
-	ex := newStreamAccountingExecutor(t, streamAccountingOptions{ResponseHooks: []sdkhooks.ResponsePartHook{hook}})
+	localEvents := func(_ aipapi.Event) []aipapi.Event {
+		return []aipapi.Event{
+			{Kind: aipapi.EventResponseStarted},
+			{Kind: aipapi.EventMessageStarted},
+			{Kind: aipapi.EventTextDelta, Delta: "hello"},
+			{Kind: aipapi.EventResponseFinished, FinishReason: "stop"},
+		}
+	}
+	ex := newStreamAccountingExecutor(t, streamAccountingOptions{
+		ResponseHooks: []sdkhooks.ResponsePartHook{hook},
+		BackendEvents: localEvents,
+	})
 	stream, err := ex.Execute(context.Background(), accountingCall("acct-transform", "openai:gpt-test"))
 	if err != nil {
 		t.Fatal(err)
@@ -325,17 +342,41 @@ func TestExecutorStreamAccountingCountsTransformedClientVisibleOutputSeparately(
 		t.Fatalf("events did not expose transformed text only: %+v", events)
 	}
 	usage := usageEventsOf(events)
-	if len(usage) != 2 {
-		t.Fatalf("usage events = %d, want provider + client-visible usage: %+v", len(usage), events)
-	}
-	if usage[0].Accounting.Plane != aipapi.UsagePlaneProviderBillable || usage[0].InputTokens != 3 || usage[0].OutputTokens != 11 || usage[0].TotalTokens != 14 {
-		t.Fatalf("provider usage = %+v, want the original 3/11/14 retained", usage[0])
+	if len(usage) != 1 {
+		t.Fatalf("usage events = %d, want local client-visible fallback only: %+v", len(usage), events)
 	}
 	client := usage[len(usage)-1]
 	scope := client.UsageScopes[len(client.UsageScopes)-1]
 	if scope.Accounting.Plane != aipapi.UsagePlaneClientVisible || scope.InputTokens != 2 || scope.OutputTokens != 8 || scope.TotalTokens != 10 {
 		t.Fatalf("client-visible usage = %+v, want 2/8/10 for the transformed %q", client, "redacted")
 	}
+}
+
+func TestExecutorStreamAccountingAuthoritativeProviderUsageOverridesTransformedLocalEstimate(t *testing.T) {
+	t.Parallel()
+
+	hook := responseHookFunc(func(_ context.Context, ev *aipapi.Event, _ sdkhooks.PartMeta) error {
+		if ev.Kind == aipapi.EventTextDelta {
+			ev.Delta = "redacted"
+		}
+		return nil
+	})
+	ex := newStreamAccountingExecutor(t, streamAccountingOptions{ResponseHooks: []sdkhooks.ResponsePartHook{hook}})
+	stream, err := ex.Execute(context.Background(), accountingCall("acct-transform-provider", "openai:gpt-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := drainEvents(t, stream)
+	if !containsTextDelta(events, "redacted") || containsTextDelta(events, "hello") {
+		t.Fatalf("events did not expose transformed text only: %+v", events)
+	}
+	usage := usageEventsOf(events)
+	if len(usage) != 2 {
+		t.Fatalf("usage events = %d, want provider usage and client-visible projection: %+v", len(usage), events)
+	}
+	assertClientVisibleProjection(t, events, clientProjectionExpectation{
+		counters: aipapi.ScopedUsageDelta{InputTokens: 3, OutputTokens: 11, TotalTokens: 14},
+	})
 }
 
 func TestExecutorStreamAccountingStripsProviderReportedStreamCostFromProtocolUsage(t *testing.T) {
@@ -372,15 +413,15 @@ func TestExecutorStreamAccountingOutputCountTimeoutStillEmitsProviderUsageAndFin
 	events := drainEvents(t, stream)
 	usage := usageEventsOf(events)
 	if len(usage) != 2 {
-		t.Fatalf("usage events = %d, want provider usage plus the input-only client fallback: %+v", len(usage), events)
+		t.Fatalf("usage events = %d, want provider usage plus the provider-derived client projection: %+v", len(usage), events)
 	}
 	if usage[0].Accounting.Plane != aipapi.UsagePlaneProviderBillable || usage[0].InputTokens != 3 || usage[0].OutputTokens != 11 || usage[0].TotalTokens != 14 {
 		t.Fatalf("provider usage = %+v, want 3/11/14 preserved despite the output-count timeout", usage[0])
 	}
 	client := usage[1]
 	scope := client.UsageScopes[len(client.UsageScopes)-1]
-	if scope.Accounting.Plane != aipapi.UsagePlaneClientVisible || scope.InputTokens != 2 || scope.OutputTokens != 0 || scope.TotalTokens != 2 {
-		t.Fatalf("client fallback = %+v, want the input-only 2/0/2 perspective", client)
+	if scope.Accounting.Plane != aipapi.UsagePlaneClientVisible || scope.InputTokens != 3 || scope.OutputTokens != 11 || scope.TotalTokens != 14 {
+		t.Fatalf("client projection = %+v, want the provider-reported 3/11/14 perspective", client)
 	}
 	if eventKindIndex(events, aipapi.EventResponseFinished) == len(events) {
 		t.Fatalf("response_finished missing after an output-count timeout: %+v", events)
@@ -466,6 +507,8 @@ type streamAccountingOptions struct {
 	FailAfterOutputWithUsage    bool
 	EmitProviderCost            bool
 	DisableStreamUsage          bool
+	ProviderUsage               *aipapi.Event
+	BackendEvents               func(aipapi.Event) []aipapi.Event
 }
 
 func newStreamAccountingExecutor(t *testing.T, opts streamAccountingOptions) *runtime.Executor {
@@ -484,9 +527,20 @@ func newStreamAccountingExecutor(t *testing.T, opts streamAccountingOptions) *ru
 	if obs == nil {
 		obs = accountingobs.NewStats()
 	}
+	// The default provider usage is poisoned with correlation and tokenizer
+	// metadata so every test using this executor fails if provider-plane
+	// metadata leaks into a client-visible or customer-plane projection.
 	providerUsage := aipapi.Event{
 		Kind: aipapi.EventUsageDelta, InputTokens: 3, OutputTokens: 11, TotalTokens: 14,
-		Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative},
+		Accounting: aipapi.UsageAccountingMetadata{
+			Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative,
+			ProviderAccountKey: "provider-account-key", ProviderRequestID: "provider-request-id", ProviderChargeID: "provider-charge-id",
+			ServiceContext: "provider-service-context", DedupeKey: "provider-dedupe-key",
+			Tokenizer: aipapi.TokenizerRef{Type: "provider-tokenizer", ID: "tok-1", Version: "v1", Source: "provider", ModelUsed: "gpt-test"},
+		},
+	}
+	if opts.ProviderUsage != nil {
+		providerUsage = *opts.ProviderUsage
 	}
 	if opts.EmitProviderCost {
 		providerUsage.CostPresent = true
@@ -512,6 +566,9 @@ func newStreamAccountingExecutor(t *testing.T, opts streamAccountingOptions) *ru
 				{Kind: aipapi.EventUsageDelta, InputTokens: 3, OutputTokens: 4, TotalTokens: 7, Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative}},
 			}, err: &aipapi.UpstreamFailureError{Phase: aipapi.PhasePreOutput, Recoverable: true, Reason: "post-output accounting failure"}}, nil
 		}
+		if opts.BackendEvents != nil {
+			return aipapi.NewFixedEventStream(opts.BackendEvents(providerUsage)), nil
+		}
 		return aipapi.NewFixedEventStream([]aipapi.Event{
 			{Kind: aipapi.EventResponseStarted},
 			{Kind: aipapi.EventMessageStarted},
@@ -525,7 +582,7 @@ func newStreamAccountingExecutor(t *testing.T, opts streamAccountingOptions) *ru
 	ex.Bus = hooks.New(hooks.Config{ResponsePartHooks: opts.ResponseHooks})
 	ex.Rand = routing.NewSeededRng(1)
 	if !opts.DisableStreamUsage {
-		ex.StreamUsage = accountingstream.New(counter, accountingstream.Config{})
+		ex.StreamUsage = accountingstream.New(counter)
 	}
 	ex.TokenAccountingObservability = obs
 	ex.SecureSessionRecordingMandatory = false
@@ -665,6 +722,77 @@ func usageEventsOf(events []aipapi.Event) []aipapi.Event {
 		}
 	}
 	return out
+}
+
+type clientProjectionExpectation struct {
+	counters aipapi.ScopedUsageDelta
+	// providerAccounting, when non-nil, must survive verbatim on the
+	// provider plane. Counters.Accounting carries only the expected
+	// cache-inclusion flags for the client-visible projection.
+	providerAccounting *aipapi.UsageAccountingMetadata
+}
+
+// assertClientVisibleProjection checks every usage plane visible in a
+// drained stream together: the client-visible scope (counters, presence,
+// stripped provider metadata, preserved cache-inclusion flags), its
+// top-level event accounting, and — when expected — provider-plane
+// metadata retention. The migrated tests use single-scope projections, so
+// top-level counters must equal the scope counters.
+func assertClientVisibleProjection(t *testing.T, events []aipapi.Event, want clientProjectionExpectation) aipapi.ScopedUsageDelta {
+	t.Helper()
+	usage := usageEventsOf(events)
+	var clientScope *aipapi.ScopedUsageDelta
+	var clientEvent *aipapi.Event
+	var providerAccounting aipapi.UsageAccountingMetadata
+	providerFound := false
+	for i := range usage {
+		ev := &usage[i]
+		if len(ev.UsageScopes) == 0 && ev.Accounting.Plane == aipapi.UsagePlaneProviderBillable {
+			providerAccounting, providerFound = ev.Accounting, true
+		}
+		for j := range ev.UsageScopes {
+			scope := &ev.UsageScopes[j]
+			switch scope.Accounting.Plane {
+			case aipapi.UsagePlaneClientVisible:
+				clientScope, clientEvent = scope, ev
+			case aipapi.UsagePlaneProviderBillable:
+				providerAccounting, providerFound = scope.Accounting, true
+			}
+		}
+	}
+	if clientScope == nil {
+		t.Fatalf("missing client-visible projection: %+v", events)
+	}
+	if clientScope.InputTokens != want.counters.InputTokens || clientScope.OutputTokens != want.counters.OutputTokens ||
+		clientScope.CacheReadTokens != want.counters.CacheReadTokens || clientScope.CacheWriteTokens != want.counters.CacheWriteTokens ||
+		clientScope.ReasoningTokens != want.counters.ReasoningTokens || clientScope.TotalTokens != want.counters.TotalTokens ||
+		clientScope.UsagePresence != want.counters.UsagePresence {
+		t.Fatalf("client-visible scope = %+v, want counters/presence %+v", *clientScope, want.counters)
+	}
+	acct := clientScope.Accounting
+	if acct.Plane != aipapi.UsagePlaneClientVisible ||
+		acct.InputTokensExcludeCacheRead != want.counters.Accounting.InputTokensExcludeCacheRead ||
+		acct.InputTokensExcludeCacheWrite != want.counters.Accounting.InputTokensExcludeCacheWrite ||
+		acct.ProviderAccountKey != "" || acct.ProviderRequestID != "" || acct.ProviderChargeID != "" ||
+		acct.ServiceContext != "" || acct.DedupeKey != "" || acct.Tokenizer != (aipapi.TokenizerRef{}) {
+		t.Fatalf("client-visible accounting = %+v, want stripped provider metadata with cache-inclusion flags %v/%v", acct, want.counters.Accounting.InputTokensExcludeCacheRead, want.counters.Accounting.InputTokensExcludeCacheWrite)
+	}
+	if providerFound && acct.Source != providerAccounting.Source || want.providerAccounting != nil && acct.Authority != want.providerAccounting.Authority {
+		t.Fatalf("client-visible accounting = %+v, want provider-sourced source/authority", acct)
+	}
+	if clientEvent.InputTokens != want.counters.InputTokens || clientEvent.OutputTokens != want.counters.OutputTokens ||
+		clientEvent.CacheReadTokens != want.counters.CacheReadTokens || clientEvent.CacheWriteTokens != want.counters.CacheWriteTokens ||
+		clientEvent.ReasoningTokens != want.counters.ReasoningTokens || clientEvent.TotalTokens != want.counters.TotalTokens ||
+		clientEvent.UsagePresence != want.counters.UsagePresence || clientEvent.Accounting != acct ||
+		clientEvent.CostPresent || clientEvent.CostNanoUnits != 0 || clientEvent.RawUsageJSON != "" {
+		t.Fatalf("client-visible top-level event = %+v, want scope-derived counters with stripped accounting and no cost/raw usage", *clientEvent)
+	}
+	if want.providerAccounting != nil {
+		if !providerFound || providerAccounting != *want.providerAccounting {
+			t.Fatalf("provider-plane accounting = %+v (found=%v), want retained %+v", providerAccounting, providerFound, *want.providerAccounting)
+		}
+	}
+	return *clientScope
 }
 
 func usageEventIndex(events []aipapi.Event, plane aipapi.UsagePlane) int {

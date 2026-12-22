@@ -17,11 +17,9 @@ import (
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingobs "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/observability"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	tiktokenlocal "github.com/aiproxer/aiproxer/internal/infra/tokenizers/tiktoken"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
 type failingLocalCounter struct {
@@ -278,76 +276,6 @@ func TestExecutorIngressUnsupportedPartReasonClass(t *testing.T) {
 	}
 }
 
-func TestUnreservedUsagePreservesInputPresenceWithUnknownIngress(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name         string
-		event        aipapi.Event
-		inputPresent bool
-		usagePresent bool
-	}{
-		{
-			name: "output-only explicit",
-			event: aipapi.Event{
-				Kind:          aipapi.EventUsageDelta,
-				OutputTokens:  4,
-				UsagePresence: aipapi.UsagePresence{OutputTokens: true},
-			},
-			usagePresent: true,
-		},
-		{
-			name: "output-only legacy", event: aipapi.Event{Kind: aipapi.EventUsageDelta, OutputTokens: 4},
-			usagePresent: true,
-		},
-		{
-			name: "measured input zero",
-			event: aipapi.Event{
-				Kind:          aipapi.EventUsageDelta,
-				OutputTokens:  4,
-				UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true},
-			},
-			inputPresent: true, usagePresent: true,
-		},
-		{name: "no event"},
-		{name: "empty usage shell", event: emptyOperatorUsageShell(), usagePresent: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			call := *ingressCountTextCall()
-			call.ID = "unknown-input"
-			ctx, holder, err := captureFrontendIngressBeforeSubmit(t.Context(), call, scope.PrincipalScopeView{}, TestExecutor().now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec := &recordingAuthorityService{}
-			state := attemptAuthorityState{
-				admissionInput:  usagelimit.AdmissionInput{PreflightUsage: usagelimit.PreflightUsage{InputTokensUnavailable: true}},
-				admissionResult: usagelimit.AdmissionResult{UnreservedRuleIDs: []string{"input"}},
-			}
-			lifecycle := newAuthorityLifecycle(rec, nil, state, authorityCandidate())
-			ev := applyFrontendIngressInput(holder, mergeUsageEvents([]aipapi.Event{tt.event}))
-			lifecycle.ApplyAdvisoryUsage(ctx, ev)
-			got := rec.lastApplyUsage()
-			input, inputPresent := got.Usage.AmountForUnit(usagelimit.AmountUnitInputTokens)
-			total, totalPresent := got.Usage.AmountForUnit(usagelimit.AmountUnitTotalTokens)
-			if got.UsagePresent != tt.usagePresent || inputPresent != tt.inputPresent || input.Value != 0 ||
-				totalPresent != tt.inputPresent || (totalPresent && total.Value != 4) {
-				t.Fatalf("usage present=%t, input=(%v,%t), total=(%v,%t)", got.UsagePresent, input, inputPresent, total, totalPresent)
-			}
-			if tt.event.OutputTokens > 0 {
-				if output, ok := got.Usage.AmountForUnit(usagelimit.AmountUnitOutputTokens); !ok || output.Value != 4 {
-					t.Fatalf("observed output lost: (%v,%t)", output, ok)
-				}
-				fact, ok := TestExecutor().emitFrontendEgressMeteringFact(ctx, call.ID, ev)
-				if !ok || quantityComponentPresent(fact.Quantities, metering.ComponentInputToken) != tt.inputPresent {
-					t.Fatalf("unexpected frontend egress evidence: %+v, emitted=%t", fact.Quantities, ok)
-				}
-			}
-		})
-	}
-}
-
-// A count the checker marked unavailable must not become a routing size: 0+1
-// would read as a measured one-token request.
 func TestRequestSizeEstimateSkipsUnavailableCount(t *testing.T) {
 	t.Parallel()
 	ex := TestExecutor()

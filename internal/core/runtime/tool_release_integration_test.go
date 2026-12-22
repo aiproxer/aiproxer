@@ -708,7 +708,7 @@ func TestBindingRelease_RealTerminalObservationLifetime(t *testing.T) {
 				}
 				f.attempt.toolFinal, f.attempt.toolValidation = nil, nil
 				if reconstruct {
-					f.pipe.streamUsage = accountingstream.New(&pendingRealCollector{callCount: accountingapp.CountResult{InputTokens: 13, TotalTokens: 13}, outCount: accountingapp.CountResult{OutputTokens: 5, TotalTokens: 18}}, accountingstream.Config{})
+					f.pipe.streamUsage = accountingstream.New(&pendingRealCollector{callCount: accountingapp.CountResult{InputTokens: 13, TotalTokens: 13}, outCount: accountingapp.CountResult{OutputTokens: 5, TotalTokens: 18}})
 				}
 				legacy := &pendingObserver{}
 				f.attempt.finalStreamObs = &extensions.FinalStreamObservationSession{}
@@ -755,7 +755,7 @@ func TestBindingRelease_CloseBetweenUsageAndFinishCleansObserver(t *testing.T) {
 					f.attempt.controlCapture, f.attempt.controlOutcome = nil, nil
 				}
 				f.attempt.toolFinal, f.attempt.toolValidation = nil, nil
-				f.pipe.streamUsage = accountingstream.New(&pendingRealCollector{callCount: accountingapp.CountResult{InputTokens: 13, TotalTokens: 13}, outCount: accountingapp.CountResult{OutputTokens: 5, TotalTokens: 18}}, accountingstream.Config{})
+				f.pipe.streamUsage = accountingstream.New(&pendingRealCollector{callCount: accountingapp.CountResult{InputTokens: 13, TotalTokens: 13}, outCount: accountingapp.CountResult{OutputTokens: 5, TotalTokens: 18}})
 				o := &contractReleaseObserver{}
 				f.attempt.finalStreamObs = &extensions.FinalStreamObservationSession{}
 				if err := f.attempt.finalStreamObs.Open(ctx, []response.StreamObserverFactory{&contractObserverFactory{o}}, response.StreamMeta{}, response.Services{}); err != nil {
@@ -826,7 +826,7 @@ func TestBindingRelease_OrdinaryPermissionPrecedesBookkeeping(t *testing.T) {
 			f.attempt.controlCapture, f.attempt.controlOutcome = nil, nil
 			f.pipe.compaction.detector = &contractDetector{}
 			if route == "reconstructed-finish" {
-				f.pipe.streamUsage = accountingstream.New(&pendingRealCollector{outCount: accountingapp.CountResult{OutputTokens: 5, TotalTokens: 5}}, accountingstream.Config{})
+				f.pipe.streamUsage = accountingstream.New(&pendingRealCollector{outCount: accountingapp.CountResult{OutputTokens: 5, TotalTokens: 5}})
 			}
 			checked := false
 			f.pipe.compaction.preservers = []compaction.Preserver{&contractBookkeepingPreserver{contractPreserver: &contractPreserver{}, target: target, before: func(ev aipapi.Event) {

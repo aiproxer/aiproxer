@@ -27,18 +27,12 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool, measureItem fun
 			items = aipapi.NormalizedItems(call)
 		}
 	} else {
-		// Legacy-authority input reaches the item wire through the checked
-		// projection, so both authorities encode the same items. Instruction
-		// representability rejections are preserved from the established
-		// encoder contract before projection runs.
+		// Non-item-authority calls have no ordered item view to encode.
+		// Instruction representability rejections keep precedence.
 		if err := validateInstructionsRepresentable(call); err != nil {
 			return nil, err
 		}
-		projected, err := legacyItemsForEncode(call)
-		if err != nil {
-			return nil, err
-		}
-		items = projected
+		return nil, fmt.Errorf("%w: project legacy call: %v", ErrEncodeFailed, &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
 	}
 
 	var wireItems []WireItem
@@ -54,6 +48,12 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool, measureItem fun
 			wItem, err := EncodeItem(exp)
 			if err != nil {
 				return nil, fmt.Errorf("encode item[%d]: %w", i, err)
+			}
+			// Request seam only: a whitespace-only reasoning item ID is absent
+			// on the wire. EncodeItem also serves response/stream builders,
+			// which must preserve upstream IDs byte-for-byte.
+			if exp.Kind == aipapi.ItemKindReasoning && strings.TrimSpace(exp.ID) == "" {
+				wItem.ID = ""
 			}
 			if measureItem != nil {
 				encoded, err := jsoncodec.Marshal(wItem)
@@ -282,44 +282,6 @@ func validateInstructionsRepresentable(call aipapi.Call) error {
 		}
 	}
 	return nil
-}
-
-// legacyItemsForEncode derives the adapter-local ordered view for one wire
-// build from a legacy-authority call through checked entry normalization.
-// The established projection folded Instructions as leading message items
-// with one shared ID sequence; NormalizedItems after normalization
-// preserves that item order and renumbering keeps the established wire
-// IDs byte-identical for legacy inputs. The view is never retained.
-func legacyItemsForEncode(call aipapi.Call) ([]aipapi.Item, error) {
-	normalized := call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		proj := normalized
-		proj.Instructions = nil
-		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("%w: project legacy call: %v", ErrEncodeFailed, err)
-		}
-		adapted.Instructions = normalized.Instructions
-		normalized = adapted
-	}
-	if !normalized.HasItemAuthority() {
-		return nil, fmt.Errorf("%w: project legacy call: %v", ErrEncodeFailed, &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-	}
-	items := aipapi.NormalizedItems(normalized)
-	for i := range items {
-		switch items[i].Kind {
-		case aipapi.ItemKindToolCall:
-			items[i].ID = fmt.Sprintf("tool-call-%d", i)
-		case aipapi.ItemKindToolResult:
-			items[i].ID = fmt.Sprintf("tool-result-%d", i)
-		default:
-			items[i].ID = fmt.Sprintf("msg-%d", i)
-		}
-	}
-	return items, nil
 }
 
 // EncodeRequest converts a canonical aipapi.Call into WireResponseParam and marshals it to JSON bytes.

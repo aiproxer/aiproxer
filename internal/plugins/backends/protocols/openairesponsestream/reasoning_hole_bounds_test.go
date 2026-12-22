@@ -219,6 +219,9 @@ func TestMapper_reasoningDraftCountBound(t *testing.T) {
 
 func TestMapper_reasoningAssemblyByteBound(t *testing.T) {
 	t.Parallel()
+	if maxReasoningAssemblyBytes != 8<<20 {
+		t.Fatalf("stream assembly bound must stay decoupled from the per-call aggregate: got %d, want %d", maxReasoningAssemblyBytes, 8<<20)
+	}
 	m, q := newTestMapper()
 	item := mustOutputItem(t, `{"type":"reasoning","id":"rs_1","summary":[]}`)
 	if err := m.ReasoningOutputItemAdded(0, item); err != nil {
@@ -244,6 +247,30 @@ func TestMapper_reasoningAssemblyByteBound(t *testing.T) {
 	}
 	if got := len(reasoningParts(drainEvents(q))); got != 0 {
 		t.Fatalf("byte overflow must not emit, got=%d", got)
+	}
+}
+
+// Claim: an authoritative done text larger than the whole assembly
+// bound is rejected without retaining it: drafts are discarded,
+// assembly accounting resets, and a later valid assembly still works.
+// The budget is checked before the builder copy, so rejection also
+// avoids an 8 MiB allocation for text that cannot be retained
+// (verified by allocation probe at fix time; allocation counts do
+// not distinguish one large copy, so this test pins behavior).
+// Mutant: accept the replacement -> no error -> FAIL.
+func TestMapper_reasoningDoneOversizeRejectedAndDiscarded(t *testing.T) {
+	t.Parallel()
+	m, _ := newTestMapper()
+	err := m.ReasoningSummaryTextDone("rs_1", 0, 0, strings.Repeat("x", maxReasoningAssemblyBytes+1))
+	if err == nil {
+		t.Fatal("expected assembly byte overflow error for oversize done text")
+	}
+	assertAssemblyErrorContentSafe(t, err)
+	if m.reasoningAssemblyBytes != 0 || len(m.reasoningByID) != 0 {
+		t.Fatalf("oversize done must discard drafts: assemblyBytes=%d drafts=%d", m.reasoningAssemblyBytes, len(m.reasoningByID))
+	}
+	if err := m.ReasoningSummaryTextDelta("rs_2", 0, 0, "ok"); err != nil {
+		t.Fatalf("valid assembly after discard must work: %v", err)
 	}
 }
 

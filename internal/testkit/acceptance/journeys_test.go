@@ -65,7 +65,7 @@ func TestAcceptance_Routing_UnqualifiedModel_UsesAdvertisedDefaultRoute(t *testi
 		t.Fatalf("advertised default route = %q, want %q", snap.EffectiveDefaultRoute, acceptanceRoute)
 	}
 
-	status, _, body := ah.doClient(t, http.MethodPost, acceptanceChatPath, chatRequestBody("plain-model", true), nil)
+	status, _, body := ah.doClient(t, acceptanceChatPath, chatRequestBody("plain-model", true), nil)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", status, body)
 	}
@@ -109,7 +109,7 @@ func TestAcceptance_ProtocolPair_StreamedChatText_EndsWithStopAndUsage(t *testin
 	up := newUpstream(t, openAIChatScript(acceptanceNative, "Hello world", 11, 7))
 	ah := singleBackendHost(t, "openai-legacy", kindOpenAILegacyCompat, up.URL()+"/v1", acceptanceRoute, 1)
 
-	status, header, body := ah.doClient(t, http.MethodPost, acceptanceChatPath, chatRequestBody(acceptanceRoute, true), nil)
+	status, header, body := ah.doClient(t, acceptanceChatPath, chatRequestBody(acceptanceRoute, true), nil)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", status, body)
 	}
@@ -159,7 +159,7 @@ func TestAcceptance_ProtocolPair_CollectedAnthropicText_EndsWithEndTurn(t *testi
 	ah := singleBackendHost(t, "anthropic", kindOpenAILegacyCompat, up.URL()+"/v1", acceptanceRoute, 1)
 
 	body := `{"model":"` + acceptanceRoute + `","max_tokens":64,"messages":[{"role":"user","content":"` + acceptanceUserText + `"}]}`
-	status, _, respBody := ah.doClient(t, http.MethodPost, "/v1/messages", body, nil)
+	status, _, respBody := ah.doClient(t, "/v1/messages", body, nil)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", status, respBody)
 	}
@@ -211,7 +211,7 @@ func TestAcceptance_Failover_PreOutputUpstreamError_ServesFromFallbackCandidate(
 		},
 	})
 
-	status, _, body := ah.doClient(t, http.MethodPost, acceptanceChatPath, chatRequestBody("acc/chat", true), nil)
+	status, _, body := ah.doClient(t, acceptanceChatPath, chatRequestBody("acc/chat", true), nil)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200 from the fallback; body: %s", status, body)
 	}
@@ -242,7 +242,7 @@ func reloadJourneyHost(t *testing.T, providerA *upstream) *acceptanceHost {
 
 func reloadRequest(t *testing.T, ah *acceptanceHost) string {
 	t.Helper()
-	status, _, body := ah.doClient(t, http.MethodPost, acceptanceChatPath, chatRequestBody("reload:acc/chat", false), nil)
+	status, _, body := ah.doClient(t, acceptanceChatPath, chatRequestBody("reload:acc/chat", false), nil)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", status, body)
 	}
@@ -318,7 +318,7 @@ func TestAcceptance_DegradationPolicy_AnthropicTopK_DegradeServesRejectRefusesBe
 	requireDegradeServes := func(t *testing.T, ah *acceptanceHost, up *upstream) {
 		t.Helper()
 
-		status, _, body := ah.doClient(t, http.MethodPost, "/v1/messages", anthropicTopKRequestBody(), nil)
+		status, _, body := ah.doClient(t, "/v1/messages", anthropicTopKRequestBody(), nil)
 		if status != http.StatusOK {
 			t.Fatalf("status = %d, want 200 under the degrade policy; body: %s", status, body)
 		}
@@ -369,7 +369,7 @@ func TestAcceptance_DegradationPolicy_AnthropicTopK_DegradeServesRejectRefusesBe
 		up := newUpstream(t, openAIChatScript(acceptanceNative, "Hello world", 11, 7))
 		ah := degradationHost(t, up, "reject")
 
-		status, _, body := ah.doClient(t, http.MethodPost, "/v1/messages", anthropicTopKRequestBody(), nil)
+		status, _, body := ah.doClient(t, "/v1/messages", anthropicTopKRequestBody(), nil)
 		if status != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400 under the reject policy; body: %s", status, body)
 		}
@@ -437,7 +437,7 @@ func TestAcceptance_Continuity_HistoryAcrossFailoverBetweenTurns_PreservedInOrde
 	})
 
 	turnOne := []map[string]any{{"role": "user", "content": "turn one question"}}
-	status, _, body := ah.doClient(t, http.MethodPost, acceptanceChatPath, chatMessagesBody("acc/chat", turnOne), nil)
+	status, _, body := ah.doClient(t, acceptanceChatPath, chatMessagesBody("acc/chat", turnOne), nil)
 	if status != http.StatusOK {
 		t.Fatalf("turn one status = %d, want 200 from the primary; body: %s", status, body)
 	}
@@ -459,7 +459,7 @@ func TestAcceptance_Continuity_HistoryAcrossFailoverBetweenTurns_PreservedInOrde
 		{"role": "assistant", "content": "primary answer one, edited by the client"},
 		{"role": "user", "content": "turn two question"},
 	}
-	status, _, body = ah.doClient(t, http.MethodPost, acceptanceChatPath, chatMessagesBody("acc/chat", turnTwo), nil)
+	status, _, body = ah.doClient(t, acceptanceChatPath, chatMessagesBody("acc/chat", turnTwo), nil)
 	if status != http.StatusOK {
 		t.Fatalf("turn two status = %d, want 200 from the fallback; body: %s", status, body)
 	}

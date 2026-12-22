@@ -178,7 +178,7 @@ func TestWriteStreamSSE_thinkingSignatureAccumulated(t *testing.T) {
 
 func TestWriteStreamSSE_thinkingSignatureAccumulationBounded(t *testing.T) {
 	t.Parallel()
-	chunk := strings.Repeat("s", aipapi.MaxRefStringBytes/2+1)
+	chunk := strings.Repeat("s", aipapi.MaxReasoningSignatureBytes/2+1)
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
 		{Kind: aipapi.EventMessageStarted},
@@ -195,10 +195,62 @@ func TestWriteStreamSSE_thinkingSignatureAccumulationBounded(t *testing.T) {
 	rec := httptest.NewRecorder()
 	err := anthropic.WriteStreamSSE(context.Background(), rec, call, es, anthropic.EncodeOptions{MessageID: "msg_thinking_sig_bound"})
 	if err == nil {
-		t.Fatal("expected error when accumulated signature exceeds MaxRefStringBytes")
+		t.Fatal("expected error when accumulated signature exceeds MaxReasoningSignatureBytes")
 	}
 	if !strings.Contains(err.Error(), "thinking signature") {
 		t.Fatalf("expected thinking signature error, got %v", err)
+	}
+}
+
+func TestWriteStreamSSE_thinkingSignatureAccumulationAboveRefBound(t *testing.T) {
+	// Literal 8<<20 total pins the raised bound's value: reverting this
+	// encoder's cap to MaxRefStringBytes (8 KiB), or shrinking
+	// MaxReasoningSignatureBytes to it, must fail here, while the
+	// oversized counterpart (AccumulationBounded) stays symbolic.
+	t.Parallel()
+	chunk := strings.Repeat("s", (8<<20)/2)
+	es := aipapi.NewFixedEventStream([]aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventReasoningDelta, Delta: "plan"},
+		{Kind: aipapi.EventReasoningSignatureDelta, Signature: chunk},
+		{Kind: aipapi.EventReasoningSignatureDelta, Signature: chunk},
+		{Kind: aipapi.EventTextDelta, Delta: "ans"},
+		{Kind: aipapi.EventResponseFinished},
+	})
+	call := &aipapi.Call{
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
+		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
+	}
+	rec := httptest.NewRecorder()
+	if err := anthropic.WriteStreamSSE(context.Background(), rec, call, es, anthropic.EncodeOptions{MessageID: "msg_thinking_sig_big"}); err != nil {
+		t.Fatalf("accumulated 8 MiB signature must be accepted: %v", err)
+	}
+	frames := testkit.ParseRecorderSSE(rec)
+	var signatureDeltas []string
+	for _, fr := range frames {
+		if fr.Event != "content_block_delta" {
+			continue
+		}
+		var v struct {
+			Delta struct {
+				Type      string `json:"type"`
+				Signature string `json:"signature"`
+			} `json:"delta"`
+		}
+		if err := json.Unmarshal([]byte(fr.Data), &v); err != nil {
+			t.Fatal(err)
+		}
+		if v.Delta.Type == "signature_delta" {
+			signatureDeltas = append(signatureDeltas, v.Delta.Signature)
+		}
+	}
+	if len(signatureDeltas) != 1 {
+		t.Fatalf("want exactly one signature_delta, got %d", len(signatureDeltas))
+	}
+	if signatureDeltas[0] != strings.Repeat("s", 8<<20) {
+		t.Fatalf("signature_delta length %d, want %d", len(signatureDeltas[0]), 8<<20)
 	}
 }
 

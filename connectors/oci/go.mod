@@ -9,9 +9,9 @@ replace github.com/aiproxer/aiproxer => ../..
 replace github.com/aiproxer/aiproxer/connector-support/boundedbody => ../../connector-support/boundedbody
 
 require (
-	github.com/aiproxer/aiproxer v0.0.0-00010101000000-000000000000
+	github.com/aiproxer/aiproxer v0.0.0
 	github.com/aiproxer/aiproxer/connector-support/boundedbody v0.0.0-00010101000000-000000000000
-	github.com/oracle/oci-go-sdk/v65 v65.133.0
+	github.com/oracle/oci-go-sdk/v65 v65.134.0
 	google.golang.org/grpc v1.86.0
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -22,7 +22,7 @@ require (
 	github.com/gofrs/flock v0.10.0 // indirect
 	github.com/sony/gobreaker/v2 v2.4.0 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

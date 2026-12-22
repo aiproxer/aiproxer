@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -42,6 +43,7 @@ func prepareCreateTurnState(ctx context.Context, decoded *DecodedCreate, cfg cre
 	record := store != nil && (cfg.policy.Mode == aipcont.PersistenceConnection || decoded.Store)
 	var (
 		parent      aipcont.ContinuationRecord
+		parentSet   bool
 		responseID  string
 		isReserved  bool
 		recordInput []aipapi.Item
@@ -71,6 +73,7 @@ func prepareCreateTurnState(ctx context.Context, decoded *DecodedCreate, cfg cre
 			return nil, cfg.continuationError(err)
 		}
 		parent = parentRecord
+		parentSet = true
 		decoded.Call = &materialized
 		if origin := applyParentLineage(&decoded.Model, decoded.Call, &decoded.PreviousResponseID, parent); origin != routing.RouteOriginUnset {
 			decoded.RouteOrigin = origin
@@ -109,10 +112,18 @@ func prepareCreateTurnState(ctx context.Context, decoded *DecodedCreate, cfg cre
 	}
 
 	var observer aipcont.StreamObserver
+	var surface *frontendpipe.ContinuationSurfaceTracker
+	var baseLineage aipcont.Lineage
+	var baseNative []aipcont.NativeRequirement
 	if record {
 		lineage := aipcont.Lineage{
 			ProfileID: DefaultProfile, Model: decoded.Model, RouteSelector: decoded.Call.Route.Selector,
 			ResolvedModelRoute: decoded.RouteOrigin == routing.RouteOriginNamedModel,
+		}
+		var nativeRequirements []aipcont.NativeRequirement
+		requirements := aipapi.DeriveProtocolRequirements(*decoded.Call)
+		if parentSet {
+			lineage, nativeRequirements = routing.InheritContinuationLineage(lineage, parent.Lineage, parent.NativeRequirements)
 		}
 		previous := aipcont.ResponseID(decoded.PreviousResponseID)
 		depth := parent.ChainDepth + 1
@@ -120,23 +131,31 @@ func prepareCreateTurnState(ctx context.Context, decoded *DecodedCreate, cfg cre
 		if recorderFactory == nil {
 			recorderFactory = defaultContinuationRecorderFactory()
 		}
-		observer = recorderFactory.NewRecorder(store, aipcont.ContinuationRecord{
-			ID:           aipcont.ResponseID(responseID),
-			Scope:        scope,
-			PreviousID:   previous,
-			ProfileID:    DefaultProfile,
-			Lineage:      lineage,
-			InputItems:   recordInput,
-			Requirements: aipapi.DeriveProtocolRequirements(*decoded.Call),
-			Policy:       cfg.policy,
-			ChainDepth:   depth,
-		})
+		rec := aipcont.ContinuationRecord{
+			ID:                 aipcont.ResponseID(responseID),
+			Scope:              scope,
+			PreviousID:         previous,
+			ProfileID:          DefaultProfile,
+			Lineage:            lineage,
+			InputItems:         recordInput,
+			Requirements:       requirements,
+			Policy:             cfg.policy,
+			ChainDepth:         depth,
+			NativeRequirements: nativeRequirements,
+		}
+		baseLineage = rec.Lineage
+		baseNative = append([]aipcont.NativeRequirement(nil), rec.NativeRequirements...)
+		surface = &frontendpipe.ContinuationSurfaceTracker{}
+		observer = recorderFactory.NewRecorder(store, rec)
 	}
-	return &createEncodeState{
-		decoded:    decoded,
-		responseID: responseID,
-		store:      store,
-		scope:      scope,
+	state := &createEncodeState{
+		decoded:     decoded,
+		responseID:  responseID,
+		store:       store,
+		scope:       scope,
+		surface:     surface,
+		baseLineage: baseLineage,
+		baseNative:  baseNative,
 		custody: &reservationCustody{
 			store:      store,
 			scope:      scope,
@@ -144,7 +163,11 @@ func prepareCreateTurnState(ctx context.Context, decoded *DecodedCreate, cfg cre
 			observer:   observer,
 			held:       isReserved,
 		},
-	}, nil
+	}
+	if parentSet {
+		state.continuationConstraint = routing.ContinuationConstraintFor(parent.Lineage, parent.NativeRequirements)
+	}
+	return state, nil
 }
 
 func (cfg createStateConfig) continuationError(err error) error {
@@ -159,7 +182,35 @@ func (cfg createStateConfig) continuationError(err error) error {
 	}
 	return &frontendpipe.StatusError{
 		Status: http.StatusBadRequest, Type: "invalid_request_error",
-		Code: "previous_response_not_found", Message: "Previous response was not found",
+		Code: execerr.PreviousResponseNotFoundCode, Message: execerr.PreviousResponseNotFoundMessage,
+	}
+}
+
+type continuationLineageSetter interface {
+	SetLineage(aipcont.Lineage, []aipcont.NativeRequirement)
+}
+
+type continuationReasoningDialectSetter interface {
+	SetReasoningDialects([]aipapi.ReasoningDialect)
+}
+
+func (s *createEncodeState) applySurfaceTo(observer aipcont.StreamObserver) {
+	if s == nil || s.surface == nil || observer == nil {
+		return
+	}
+	revision := s.surface.Revision()
+	if s.surfaceApplied && revision == s.appliedSurfaceRevision {
+		return
+	}
+	surface, seen, revision := s.surface.SnapshotRevision()
+	s.surfaceApplied = true
+	s.appliedSurfaceRevision = revision
+	if setter, ok := observer.(continuationLineageSetter); ok {
+		lineage, native := frontendpipe.ApplyContinuationSurface(s.baseLineage, s.baseNative, surface, seen)
+		setter.SetLineage(lineage, native)
+	}
+	if setter, ok := observer.(continuationReasoningDialectSetter); ok {
+		setter.SetReasoningDialects(surface.ReasoningDialects)
 	}
 }
 
@@ -171,7 +222,8 @@ func observeCreateStream(call *aipapi.Call, state *createEncodeState, inner aipa
 	if state == nil || state.custody == nil || state.custody.observer == nil {
 		return stream
 	}
-	observed := &observedEventStream{EventStream: stream, observer: state.custody.observer}
+	observed := &observedEventStream{EventStream: stream, observer: state.custody.observer, applySurface: state.applySurfaceTo}
+	state.applySurfaceTo(state.custody.observer)
 	if candidate, ok := state.custody.observer.(continuationReservationOwner); ok && candidate.OwnsContinuationReservation() {
 		state.custody.owner = candidate
 		state.custody.held = false

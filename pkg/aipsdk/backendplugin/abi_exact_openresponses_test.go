@@ -215,3 +215,83 @@ func TestCanonicalEventConversionRejectsInvalidExactShape(t *testing.T) {
 		t.Fatal("expected invalid summary shape rejection")
 	}
 }
+
+// A PromptCacheKey that bridges to the semantic carrier at minor 6 must not
+// mask exact-OpenResponses items/call shapes in the same call: those still
+// require FeatureExactOpenResponsesFields.
+func TestRequireExactOpenResponsesABISupport_promptCacheKeyDoesNotMaskExactItems(t *testing.T) {
+	neg := backendplugin.Negotiation{
+		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
+		NegotiatedMinor: backendplugin.ProtocolMinorSemanticExtensions,
+		EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureSemanticExtensions},
+	}
+	calls := []struct {
+		name string
+		call aipapi.Call
+	}{
+		{
+			name: "inline_file_data",
+			call: aipapi.Call{PromptCacheKey: "k1", Items: []aipapi.Item{{
+				Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartFileRef, FileData: "aGVsbG8="}},
+			}}},
+		},
+		{
+			name: "extension_content_part",
+			call: aipapi.Call{PromptCacheKey: "k1", Items: []aipapi.Item{{
+				Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{
+					Kind:      aipapi.ContentPartExtension,
+					Extension: &aipapi.ExtensionContentPart{Type: "acme:input_file", Data: json.RawMessage(`{"type":"acme:input_file"}`)},
+				}},
+			}}},
+		},
+		{
+			name: "compaction_encrypted_content",
+			call: aipapi.Call{PromptCacheKey: "k1", Items: []aipapi.Item{{
+				Kind: aipapi.ItemKindCompaction, ID: "cmp-1", Status: aipapi.ItemStatusCompleted,
+				Compaction: &aipapi.CompactionItem{Dialect: "compact.v1", EncryptedContent: "gAAAAABpayload"},
+			}}},
+		},
+		{
+			name: "reasoning_exact_fields",
+			call: aipapi.Call{PromptCacheKey: "k1", Items: []aipapi.Item{{
+				Kind: aipapi.ItemKindReasoning, ID: "rs-1", Status: aipapi.ItemStatusCompleted,
+				Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
+					Dialect:        aipapi.ReasoningDialectOpenAIResponsesItemV1,
+					Summary:        json.RawMessage(`[]`),
+					SummaryPresent: true,
+				}},
+			}}},
+		},
+		{
+			name: "instruction_reasoning_exact_fields",
+			call: aipapi.Call{PromptCacheKey: "k1", Instructions: []aipapi.Message{{
+				Role: aipapi.RoleAssistant,
+				Parts: []aipapi.Part{{
+					Kind: aipapi.PartReasoning,
+					Reasoning: &aipapi.ReasoningPart{
+						Dialect:                 aipapi.ReasoningDialectOpenAIResponsesItemV1,
+						EncryptedContent:        json.RawMessage("null"),
+						EncryptedContentPresent: true,
+					},
+				}},
+			}}},
+		},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := backendplugin.RequireExactOpenResponsesABISupport(neg, tc.call)
+			if !errors.Is(err, backendplugin.ErrExactOpenResponsesUnsupported) {
+				t.Fatalf("err=%v want ErrExactOpenResponsesUnsupported", err)
+			}
+		})
+	}
+	// The PromptCacheKey-only shape still bridges to the semantic carrier.
+	if err := backendplugin.RequireExactOpenResponsesABISupport(neg, aipapi.Call{PromptCacheKey: "k1"}); err != nil {
+		t.Fatalf("prompt-cache-key-only call rejected: %v", err)
+	}
+}

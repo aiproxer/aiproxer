@@ -208,13 +208,12 @@ func recvFinishAuthorityInput(
 		expectedOrigin:   origin,
 	}
 	if pending.holds() {
-		hooks.acceptedNormal = func(ownerCtx context.Context, usage aipapi.Event, usageOK bool) error {
+		hooks.acceptedNormal = func(ownerCtx context.Context, usageOK bool) error {
 			facts := receiveRequestFacts(s)
 			return s.terminal.stagePendingCompletion(ownerCtx, origin, s.responsePipeline,
 				facts.terminalFacts(),
 				pendingPublication{
 					prepared:    pending,
-					usage:       usage,
 					usageOK:     usageOK,
 					facts:       facts,
 					recovery:    s.recovery,

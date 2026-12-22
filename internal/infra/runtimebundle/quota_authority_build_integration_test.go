@@ -18,7 +18,7 @@ func TestBuild_QuotaPolicyWiresGenerationRequestAuthority(t *testing.T) {
 	now := time.Date(2026, time.January, 3, 12, 0, 0, 0, time.UTC)
 	reset := now.Add(-time.Hour)
 	field := metering.ComponentKey{Direction: metering.DirectionNone, Component: "provider:utilization", Unit: metering.UnitPercent, SchemaID: "quota.v1"}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Accounting.Authority.Quota = &config.AccountingQuotaConfig{
 		ID: "provider-quota", Version: "2026-01", StoreID: "quota-store", TenantID: "tenant-1", ProviderAccountKey: "account-a",
 		PoolID: "primary", WindowID: "minute", ResetAt: reset.Format(time.RFC3339), Freshness: "5m",

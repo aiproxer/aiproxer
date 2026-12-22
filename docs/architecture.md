@@ -43,7 +43,7 @@ Recoverable upstream failures may trigger failover only before the first downstr
 
 - routing selector parsing, weighted failover, route hints, candidate health, max-attempt policy, and A-leg runtime routing overrides;
 - B2BUA A-leg/B-leg continuity, attempt lineage, and pre-output recovery;
-- the optional attachment points for authorize-before-upstream and the terminal usage-evidence handoff (`aipruntime.BuildWithBilling`, `Options.UsageLimits`, `Options.AdminMounts`); an unattached port stays no-op (no stream-time money);
+- the optional attachment points for authorize-before-upstream and the terminal usage-evidence handoff (`aipruntime.BuildWithBilling`, `Options.AdminMounts`, `Options.IngressAdmission`); an unattached seam stays no-op (no stream-time money);
 - secure-session authority, resume policy, and session-start audit emission;
 - capability negotiation, model catalog eligibility, and explicit mismatch failures;
 - hook and extension stage execution order, failure policy, timeout boundaries where implemented, and panic isolation;
@@ -113,7 +113,7 @@ This distribution has exactly four converged ownership surfaces:
 
 **True unpublished validation:** `runtimebundle.ValidateDistribution` (CLI `aipstd check-config`) compiles through the same generation compiler in dry-run mode and **always rolls back** — it never publishes or retains a generation (no fake check-config publication).
 
-Public `pkg/aipruntime.Runtime` is a thin facade over that one host. Supported public methods: `Build`, `Serve`, `ExecutorView`, `Ready`, `Capabilities`, `MeteringQuerier`, `ReadinessReport`, `RefreshSnapshots`, `Reload`, `ReloadStatus`, `ReloadControl`, `Close`. Public `aipruntime.Options` carries the canonical non-money registrations (`RequestRegistrations`, `AttemptRegistrations`, `ConcurrencyRegistration`) plus the optional attachment seams (`UsageLimits`, `AdminMounts`, `EnterpriseCapabilities`, `MeteringObservationSink`). A monetary host attaches exactly one explicit binding through `aipruntime.BuildWithBilling`; rating and settlement are not runtime-composition concerns. The stock composition declares no money implementation, so usage limits are enforced only through an injected port. Deleted dual-bootstrap and legacy-options paths are not part of the current architecture.
+Public `pkg/aipruntime.Runtime` is a thin facade over that one host. Supported public methods: `Build`, `Serve`, `ExecutorView`, `Ready`, `Capabilities`, `MeteringQuerier`, `ReadinessReport`, `RefreshSnapshots`, `Reload`, `ReloadStatus`, `ReloadControl`, `Close`. Public `aipruntime.Options` carries the canonical non-money registrations (`RequestRegistrations`, `AttemptRegistrations`, `ConcurrencyRegistration`) plus the optional attachment seams (`IngressAdmission`, `AdminMounts`, `EnterpriseCapabilities`, `MeteringObservationSink`). A monetary host attaches exactly one explicit binding through `aipruntime.BuildWithBilling`; rating and settlement are not runtime-composition concerns. The stock composition declares no money implementation and no Enterprise limits capability; the Enterprise limits subsystem enforces configured quantity/token limits through the request-stage ingress admission seam. Deleted dual-bootstrap and legacy-options paths are not part of the current architecture.
 
 ## Composition and startup
 

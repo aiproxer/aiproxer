@@ -71,7 +71,7 @@ func FaultOutageEgressPersist(t *testing.T) {
 	callCount, outCount := clientVisibleCount(4, 2)
 	ex := &Executor{AccountingRuntime: AccountingRuntime{MeteringRecorder: rec}}
 	ex.Now = func() time.Time { return time.Unix(7200, 0).UTC() }
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount})
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{
 		Slots: []authoritycoord.RequestSlot{{
 			ID: "phase72-outage", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,
@@ -114,7 +114,7 @@ func FaultAmbiguousSuccessOnceOnly(t *testing.T) {
 	callCount, outCount := clientVisibleCount(1, 1)
 	ex := &Executor{AccountingRuntime: AccountingRuntime{MeteringRecorder: rec}}
 	ex.Now = func() time.Time { return time.Unix(7201, 0).UTC() }
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount})
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{
 		Slots: []authoritycoord.RequestSlot{{
 			ID: "phase72-once", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,

@@ -142,7 +142,8 @@ func converseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate
 		return nil, aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: model id is required (route candidate or %s extension)", extModelJSONKey)
 	}
 
-	view, err := legacyViewForCall(*call, modelID)
+	support := ModelReplaySupport(modelID, *call)
+	view, err := legacyViewForCall(*call, modelID, support)
 	if err != nil {
 		return nil, aipapi.LegacyProjectionResult{}, err
 	}
@@ -193,30 +194,17 @@ func converseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate
 }
 
 // legacyViewForCall derives the adapter-local legacy view for one wire
-// build. The call is normalized to item authority on a local copy and
-// blob-materialized, then goes through checked projection with this
-// adapter's caps, so unrepresentable items fail before any upstream I/O.
-// The view is never retained on adapter state.
-func legacyViewForCall(call aipapi.Call, modelID string) (aipapi.LegacyProjectionResult, error) {
+// build. An item-authority call is blob-materialized and goes through
+// checked projection with this adapter's caps, so unrepresentable items
+// fail before any upstream I/O; a call without item authority returns
+// its blob-materialized instructions only. The view is never retained
+// on adapter state.
+func legacyViewForCall(call aipapi.Call, modelID string, support aipapi.ReasoningReplaySupport) (aipapi.LegacyProjectionResult, error) {
 	caps := ModelCapabilities(modelID)
 	delete(caps, aipapi.CapabilityOrderedItems)
-	target := aipapi.LegacyProjectionTargetFromCaps(caps, aipapi.ReasoningReplaySupport{})
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, support)
 	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
 	normalized := call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportedExtensions:      target.SupportedExtensions,
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: project ordered call: %w", err)
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("bedrock: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-	}
 	if !normalized.HasItemAuthority() {
 		inline, err := aipapi.MaterializeBlobs(aipapi.Call{Instructions: normalized.Instructions})
 		if err != nil {
@@ -368,6 +356,12 @@ func assistantPartsToContentBlocks(parts []aipapi.Part) ([]types.ContentBlock, e
 				continue
 			}
 			out = append(out, &types.ContentBlockMemberText{Value: p.Text})
+		case aipapi.PartReasoning:
+			block, err := reasoningPartToBedrockBlock(p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, block)
 		case aipapi.PartJSON:
 			block, err := toolUseBlockFromPart(p)
 			if err != nil {

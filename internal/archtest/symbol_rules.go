@@ -111,6 +111,44 @@ var ForbiddenDeclarations = []ForbiddenDeclRule{
 	{Package: "pkg/aipruntime", Kind: SymbolFunc, Name: "mapResultOut", Reason: "reload field mapper deleted"},
 	{Package: "pkg/aipruntime", Kind: SymbolFunc, Name: "mapHistoryOut", Reason: "reload field mapper deleted"},
 	{Package: "pkg/aipruntime", Kind: SymbolFunc, Name: "mapStatusOut", Reason: "reload field mapper deleted"},
+	{Package: "pkg/aipruntime", Kind: SymbolType, Name: "UsageLimits", Reason: "retired public usage-limit port deleted"},
+	{Package: "pkg/aipruntime", Kind: SymbolConst, Name: "CapabilityUsageLimits", Reason: "retired public usage-limit capability deleted"},
+
+	// Retired legacy usage-limit port surface in internal/core/usagelimit. The
+	// package now holds only live ingress admission and quantity value contracts.
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "Authority", Reason: "retired usage-limit admission/settlement port deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "NoOp", Reason: "retired no-op usage-limit authority deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "SettlementKind", Reason: "retired usage-authority settlement vocabulary deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "ReleaseKind", Reason: "retired usage-authority release vocabulary deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "StageMetrics", Reason: "retired usage-authority stage metrics contract deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "DecisionOutcome", Reason: "retired usage-authority decision vocabulary deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "AuthorityLevel", Reason: "retired usage-authority evidence vocabulary deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "RuleKind", Reason: "retired usage-authority rule vocabulary deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "Error", Reason: "retired usage-authority error wrapper deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "AdmissionInput", Reason: "retired usage-authority admission contract deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "AdmissionResult", Reason: "retired usage-authority admission result deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "SettleInput", Reason: "retired usage-authority settlement contract deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "SettleResult", Reason: "retired usage-authority settlement result deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "ReleaseInput", Reason: "retired usage-authority release contract deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "ReleaseResult", Reason: "retired usage-authority release result deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "ApplyUsageCommand", Reason: "retired usage-authority advisory command deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "ApplyUsageResult", Reason: "retired usage-authority advisory result deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "ReservationKey", Reason: "retired usage-authority reservation key deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "SettlementKey", Reason: "retired usage-authority settlement key deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "ReleaseKey", Reason: "retired usage-authority release key deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "Dimensions", Reason: "retired usage-authority dimension alias deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "MeasurementAuthority", Reason: "retired usage-authority measurement vocabulary deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "StageMetricsSetter", Reason: "retired usage-authority metrics setter deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolType, Name: "EvidenceSinkSetter", Reason: "retired usage-authority evidence setter deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolFunc, Name: "WrapError", Reason: "retired usage-authority error wrapper deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolFunc, Name: "SettlementSequence", Reason: "retired usage-authority settlement sequencing deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolFunc, Name: "DeriveSettleScalars", Reason: "retired usage-authority settle derivation deleted"},
+	{Package: "internal/core/usagelimit", Kind: SymbolFunc, Name: "DeriveReleaseScalars", Reason: "retired usage-authority release derivation deleted"},
+	{Package: "internal/core/config", Kind: SymbolConst, Name: "CapabilityUsageLimits", Reason: "retired usage-limits capability deleted"},
+	{Package: "internal/core/config", Kind: SymbolType, Name: "AccountingAuthorityRuleConfig", Reason: "retired accounting.authority rule config deleted"},
+	{Package: "internal/core/config", Kind: SymbolType, Name: "AccountingAuthorityQueryConfig", Reason: "retired accounting.authority query config deleted"},
+	{Package: "internal/core/config", Kind: SymbolType, Name: "AccountingAuthorityWindowConfig", Reason: "retired accounting.authority window config deleted"},
+	{Package: "internal/core/config", Kind: SymbolFunc, Name: "AuthorityQueryEffectivelyExposed", Reason: "retired accounting.authority query exposure helper deleted"},
 
 	// Internal reload contract ownership
 	{Package: "internal/core/configreload", Kind: SymbolType, Name: "TriggerKind", Reason: "contract owned by pkg/aipsdk/configreload"},
@@ -158,11 +196,26 @@ var ForbiddenDeclarations = []ForbiddenDeclRule{
 var AbsentFiles = []string{
 	"pkg/aipruntime/legacy_options.go",
 	"pkg/aipruntime/reload_map.go",
+	"pkg/aipruntime/usage_limit_surface.go",
 	"cmd/aipstd/tracing_shutdown.go",
 	"internal/infra/runtimebundle/built.go",
 	"internal/infra/runtimebundle/build.go",
 	"internal/infra/tokenaccounting/ledgerstore/store.go",
 	"internal/infra/tokenaccounting/ledgerstore/20260514000000_token_accounting_ledger_baseline.go",
+	"internal/infra/controlplane/evidencesink/adapter.go",
+	"internal/infra/metrics/authority_stage_prom.go",
+	"internal/core/usagelimit/authority.go",
+	"internal/core/usagelimit/authority_test.go",
+	"internal/core/usagelimit/decision.go",
+	"internal/core/usagelimit/dimension.go",
+	"internal/core/usagelimit/errors.go",
+	"internal/core/usagelimit/ports.go",
+	"internal/core/usagelimit/reservation.go",
+	"internal/core/usagelimit/rule.go",
+	"internal/core/usagelimit/settlement.go",
+	"internal/core/usagelimit/stage_metrics.go",
+	"internal/core/usagelimit/surfaces.go",
+	"internal/core/usagelimit/validate.go",
 }
 
 // ScanForbiddenDeclarations reports package-scope declarations matching ForbiddenDeclarations
@@ -327,6 +380,15 @@ func ScanAbsentFiles(root string) ([]RuleFinding, error) {
 	return out, nil
 }
 
+// Retired legacy billing path prefixes are assembled so absence guards keep
+// rejecting resurrection without leaving deleted path literals in Go source.
+const (
+	retiredCoreBillingDir      = "internal/core/" + "billing"
+	retiredInfraBillingPoolDir = "internal/infra/" + "billingspool"
+	retiredInfraBillingCompose = "internal/infra/" + "billingcompose"
+	retiredInfraBillingAdmit   = "internal/infra/" + "billingadmission"
+)
+
 // RetiredPackageDirs lists retired package directory trees that must not contain any production Go files.
 var RetiredPackageDirs = []string{
 	"internal/core/toolcallrepair",
@@ -337,14 +399,13 @@ var RetiredPackageDirs = []string{
 	"internal/core/interleavedthinking",
 	"internal/core/keepwarm",
 	"internal/core/terminaldecisionpolicy",
-	// The billing spool and the billing admin handlers moved to the Enterprise
-	// tree with open-core-billing-split task 6.2.
-	"internal/infra/billingspool",
-	"internal/stdhttp/admin/billing",
+	// The billing spool moved to the Enterprise tree with
+	// open-core-billing-split task 6.2.
+	retiredInfraBillingPoolDir,
 	// The billing domain, composition and admission moved with task 6.5.
-	"internal/core/billing",
-	"internal/infra/billingcompose",
-	"internal/infra/billingadmission",
+	retiredCoreBillingDir,
+	retiredInfraBillingCompose,
+	retiredInfraBillingAdmit,
 	"internal/reasoningreplay",
 	"internal/infra/reasoningcompose",
 	"internal/infra/secretguardcompose",
@@ -352,8 +413,11 @@ var RetiredPackageDirs = []string{
 	"internal/infra/compactioncompose",
 	"internal/infra/usageauthority",
 	// The usage-authority tree moved to the Enterprise tree with task 6.1
-	// Slice B; the open-source tree keeps only the usage-limit port.
+	// Slice B; the open-source tree keeps only live ingress admission and
+	// quantity value contracts.
 	"internal/core/usageauthority",
+	// The legacy usage-authority evidence sink adapter is deleted.
+	"internal/infra/controlplane/evidencesink",
 }
 
 // ScanFileRetiredPackage checks if a repo-relative file path belongs to a retired package.

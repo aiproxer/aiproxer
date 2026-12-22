@@ -1,10 +1,6 @@
 package usagelimit
 
-import (
-	"fmt"
-
-	"github.com/aiproxer/aiproxer/pkg/aipapi"
-)
+import "github.com/aiproxer/aiproxer/pkg/aipapi"
 
 type AmountUnit string
 
@@ -33,8 +29,8 @@ type Amount struct {
 	Value int64
 }
 
-// PreflightUsage carries per-unit pre-backend estimates used during admission
-// when configured rules enforce dimensions other than input tokens.
+// PreflightUsage carries per-unit pre-backend estimates and final presence used
+// by the limits subsystem.
 type PreflightUsage struct {
 	InputTokens      int64
 	OutputTokens     int64
@@ -98,8 +94,4 @@ func (p PreflightUsage) AmountForUnit(unit AmountUnit) (Amount, bool) {
 	default:
 		return Amount{}, false
 	}
-}
-
-func (a Amount) String() string {
-	return fmt.Sprintf("%d %s", a.Value, a.Unit)
 }

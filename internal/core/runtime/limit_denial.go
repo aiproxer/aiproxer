@@ -3,10 +3,8 @@ package runtime
 import (
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	compatibleadmission "github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/compatible"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 func normalizeLimitDenial(details *aipapi.LimitDenialDetails) *aipapi.LimitDenialError {
@@ -15,35 +13,6 @@ func normalizeLimitDenial(details *aipapi.LimitDenialDetails) *aipapi.LimitDenia
 	}
 	denial, _ := aipapi.NewLimitDenialError(*details)
 	return denial
-}
-
-func usageLimitDenial(result usagelimit.AdmissionResult) *aipapi.LimitDenialError {
-	if result.Allowed || result.Outcome != usagelimit.DecisionOutcomeDeny || result.Reserved ||
-		result.ReservationID != "" || len(result.Reservations) != 0 {
-		return nil
-	}
-	if result.PolicyRecord.Outcome != "" && result.PolicyRecord.Outcome != policydecision.OutcomeDeny {
-		return nil
-	}
-	reason := policydecision.AccountingReasonCode(result.PolicyRecord.ReasonCode)
-	switch reason {
-	case policydecision.AccountingReasonUnavailable, policydecision.AccountingReasonError, policydecision.AccountingReasonReservationFailed:
-		return nil
-	}
-	if denial := normalizeLimitDenial(result.LimitDenial); denial != nil {
-		return denial
-	}
-	var details aipapi.LimitDenialDetails
-	details.Class = aipapi.LimitClassCaller
-	switch reason {
-	case policydecision.AccountingReasonRateLimited:
-		details.Reason = aipapi.LimitReasonRate
-	case policydecision.AccountingReasonQuotaExceeded:
-		details.Reason = aipapi.LimitReasonQuota
-	default:
-		return nil
-	}
-	return normalizeLimitDenial(&details)
 }
 
 func coordinatorLimitDenial(err error, stage authority.Stage) *aipapi.LimitDenialError {

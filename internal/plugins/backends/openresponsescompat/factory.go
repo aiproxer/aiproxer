@@ -64,20 +64,21 @@ func BuildWithSnapshot(instanceID string, n yaml.Node, upstream *http.Client, sn
 	}
 
 	return NewBackend(BackendSpec{
-		ID:                   cfg.BackendPrefix,
-		APIKeyEnvVarRoot:     cfg.APIKeyEnvVarRoot,
-		APIKey:               primary,
-		APIKeys:              keys,
-		Credentials:          credentials,
-		QuotaSwitchThreshold: snap.QuotaSwitchRetryAfter,
-		BaseURL:              cfg.BaseURL,
-		HTTPClient:           client,
-		RequestLimits:        cfg.RequestLimits,
-		ResponseLimits:       cfg.ResponseLimits,
-		Caps:                 aipapi.NewBackendCaps(cfg.Capabilities...),
-		DialectSupport:       dialectSupportFromConfig(cfg),
-		Inventory:            base.ModelInventory,
-		Codec:                codec,
+		ID:                         cfg.BackendPrefix,
+		APIKeyEnvVarRoot:           cfg.APIKeyEnvVarRoot,
+		APIKey:                     primary,
+		APIKeys:                    keys,
+		Credentials:                credentials,
+		QuotaSwitchThreshold:       snap.QuotaSwitchRetryAfter,
+		BaseURL:                    cfg.BaseURL,
+		HTTPClient:                 client,
+		RequestLimits:              cfg.RequestLimits,
+		ResponseLimits:             cfg.ResponseLimits,
+		Caps:                       aipapi.NewBackendCaps(cfg.Capabilities...),
+		AllowIDLessReasoningBridge: cfg.AllowIDLessReasoningBridge,
+		DialectSupport:             dialectSupportFromConfig(cfg),
+		Inventory:                  base.ModelInventory,
+		Codec:                      codec,
 	}), nil
 }
 

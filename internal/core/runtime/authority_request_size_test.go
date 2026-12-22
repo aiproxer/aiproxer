@@ -10,7 +10,6 @@ import (
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 )
 
 func TestExecutorAuthorityRequestSizeEstimateHasNoAdmissionSideEffects(t *testing.T) {
@@ -24,11 +23,11 @@ func TestExecutorAuthorityRequestSizeEstimateHasNoAdmissionSideEffects(t *testin
 	if err != nil {
 		t.Fatalf("create a-leg: %v", err)
 	}
-	auth := &recordingAuthorityService{status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady}}
+	auth := &recordingAuthorityService{}
 	ex := TestExecutor()
 	ex.Store = store
 	ex.Bus = hooks.New(hooks.Config{})
-	ex.UsageAuthority = auth
+	installTestAttemptAuthority(ex, auth)
 	ex.Preflight = accountingpreflight.NewChecker(authorityAdmissionCountFunc(func(context.Context, accountingapp.CountCallInput) (accountingapp.CountResult, error) {
 		return accountingapp.CountResult{InputTokens: 3, TotalTokens: 3}, nil
 	}), accountingpreflight.Config{Enabled: true, Mode: accountingpreflight.ModeAdvisory})

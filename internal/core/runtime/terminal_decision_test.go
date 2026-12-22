@@ -19,13 +19,11 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview/sdkadapter"
 	schedulekit "github.com/aiproxer/aiproxer/internal/testkit/terminaldecision"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/steering"
@@ -811,16 +809,10 @@ func waitTerminalGoroutines(wg *sync.WaitGroup) {
 func newAuthorityTerminalDecisionAttempt(t *testing.T) (*attemptSession, *recordingAuthorityService) {
 	t.Helper()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "terminal-decision-reservation",
-			ReservedAmount: authorityInputAmount(7),
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("terminal-decision-reservation", 7),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
-	lifecycle := testAuthorityLifecycle(ex, attemptAuthorityState{
-		admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult,
-	}, authorityCandidate())
+	lifecycle := testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())
 	return newAttemptSession(attemptSessionInput{
 		bleg: b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, cand: authorityCandidate(), authority: lifecycle,
 	}), auth

@@ -71,6 +71,16 @@ func contentItems(messages []aipapi.Message) ([]aipapi.Item, error) {
 					content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: part.FileRef, FileMIME: part.FileMIME, FileName: part.FileName})
 				case aipapi.PartJSON:
 					content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(part.Content), Annotation: &aipapi.AnnotationPart{Type: "json_content", Data: part.Content}})
+				case aipapi.PartReasoning:
+					cp := aipapi.ContentPart{Kind: aipapi.ContentPartReasoning}
+					if part.Reasoning != nil {
+						rp := *part.Reasoning
+						if rp.Opaque != nil {
+							rp.Opaque = append(jsoncodec.RawMessage(nil), rp.Opaque...)
+						}
+						cp.Reasoning = &rp
+					}
+					content = append(content, cp)
 				}
 			}
 		}
@@ -137,6 +147,16 @@ func validateContentMessages(messages []aipapi.Message) error {
 				}
 			case aipapi.PartJSON:
 				err = boundValidationError(i, j, ".Content", len(part.Content), aipapi.MaxPartJSONBytes, "content exceeds")
+			case aipapi.PartReasoning:
+				if part.Reasoning != nil {
+					err = boundValidationError(i, j, ".Reasoning.Text", len(part.Reasoning.Text), aipapi.MaxReasoningTextBytes, "text exceeds")
+					if err == nil {
+						err = boundValidationError(i, j, ".Reasoning.Opaque", len(part.Reasoning.Opaque), aipapi.MaxReasoningOpaqueBytes, "opaque exceeds")
+					}
+					if err == nil {
+						err = boundValidationError(i, j, ".Reasoning.Signature", len(part.Reasoning.Signature), aipapi.MaxReasoningSignatureBytes, "signature exceeds")
+					}
+				}
 			case aipapi.PartToolResult:
 				err = boundValidationError(i, j, ".ToolCallID", len(part.ToolCallID), aipapi.MaxRefStringBytes, "exceeds")
 				if err == nil {

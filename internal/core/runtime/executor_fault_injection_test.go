@@ -10,7 +10,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -89,17 +88,7 @@ func TestExecutorFault_AffinityStoreError(t *testing.T) {
 func TestExecutorFault_SetWeightedFirstConsumedError(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "res-1",
-			ReservedAmount: authorityInputAmount(7),
-			Reservations: []usagelimit.AdmissionReservation{{
-				RuleID:         "rule-1",
-				ReservationID:  "res-1",
-				ReservedAmount: authorityInputAmount(7),
-			}},
-		},
+		admitResult: testReserveRuleDecision("res-1", "rule-1", 7),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	ex.Store = &errorStore{
@@ -152,18 +141,8 @@ func TestExecutorFault_UsageAuthorityAdmitError(t *testing.T) {
 func TestExecutorFault_UsageAuthorityReleaseError(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "res-1",
-			ReservedAmount: authorityInputAmount(7),
-			Reservations: []usagelimit.AdmissionReservation{{
-				RuleID:         "rule-1",
-				ReservationID:  "res-1",
-				ReservedAmount: authorityInputAmount(7),
-			}},
-		},
-		releaseErr: errors.New("injected release error"),
+		admitResult: testReserveRuleDecision("res-1", "rule-1", 7),
+		releaseErr:  errors.New("injected release error"),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -185,7 +164,7 @@ func TestExecutorFault_UsageAuthorityReleaseError(t *testing.T) {
 		t.Fatalf("expected successful open: %v", err)
 	}
 
-	out.ready.session.authority.Release(ctx, usagelimit.ReleaseKindAdmissionFailure)
+	out.ready.session.authority.Release(ctx)
 
 	if got := auth.releaseCalls.Load(); got != 1 {
 		t.Errorf("expected 1 release call, got %d", got)
@@ -195,18 +174,8 @@ func TestExecutorFault_UsageAuthorityReleaseError(t *testing.T) {
 func TestExecutorFault_UsageAuthoritySettleError(t *testing.T) {
 	ctx := context.Background()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "res-1",
-			ReservedAmount: authorityInputAmount(7),
-			Reservations: []usagelimit.AdmissionReservation{{
-				RuleID:         "rule-1",
-				ReservationID:  "res-1",
-				ReservedAmount: authorityInputAmount(7),
-			}},
-		},
-		settleErr: errors.New("injected settle error"),
+		admitResult: testReserveRuleDecision("res-1", "rule-1", 7),
+		settleErr:   errors.New("injected settle error"),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -228,7 +197,7 @@ func TestExecutorFault_UsageAuthoritySettleError(t *testing.T) {
 		t.Fatalf("expected successful open: %v", err)
 	}
 
-	out.ready.session.authority.Settle(ctx, usagelimit.SettlementKindFinal, aipapi.Event{}, false)
+	out.ready.session.authority.Settle(ctx, authorityCompletionFinal, aipapi.Event{}, false)
 
 	if got := auth.settleCalls.Load(); got != 1 {
 		t.Errorf("expected 1 settle call, got %d", got)

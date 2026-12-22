@@ -86,6 +86,9 @@ func newInterleavedContinuationStream(thinker *retryRecvStream, turn Interleaved
 	if turn != nil && turn.Visible() {
 		s.surfaceVisible = true
 	}
+	if !s.surfaceVisible && thinker != nil && thinker.responsePipeline != nil {
+		thinker.responsePipeline.continuationSuppressed = true
+	}
 	return s
 }
 
@@ -96,6 +99,9 @@ func newHiddenInterleavedStream(thinker *retryRecvStream, turn InterleavedTurn, 
 func newVisibleInterleavedStream(thinker *retryRecvStream, turn InterleavedTurn, state interleavedstate.State) *interleavedContinuationStream {
 	s := newHiddenInterleavedStream(thinker, turn, state)
 	s.surfaceVisible = true
+	if thinker != nil && thinker.responsePipeline != nil {
+		thinker.responsePipeline.continuationSuppressed = false
+	}
 	return s
 }
 

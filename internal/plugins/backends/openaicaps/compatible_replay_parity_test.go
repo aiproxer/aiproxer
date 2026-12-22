@@ -79,8 +79,22 @@ func TestResolveCompatibleReplaySupport_chatAndResponsesDialects(t *testing.T) {
 	model := "deepseek-r1"
 	prefixes := []string{"openrouter"}
 	chat := openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorChat, model, prefixes)
-	if len(chat.Dialects) != 1 || chat.Dialects[0] != aipapi.ReasoningDialectOpenAIChatTextV1 {
-		t.Fatalf("chat dialects=%v", chat.Dialects)
+	// #3402: an eligible chat model declares the native chat dialect plus
+	// the plaintext-bridgeable foreign dialects (per-call narrowing in
+	// ChatReplaySupportForCall withholds them for unbridgeable calls).
+	wantChat := []aipapi.ReasoningDialect{
+		aipapi.ReasoningDialectOpenAIChatTextV1,
+		aipapi.ReasoningDialectOpenAIResponsesItemV1,
+		aipapi.ReasoningDialectOpenResponsesItemV1,
+		aipapi.ReasoningDialectAnthropicThinkingV1,
+	}
+	if len(chat.Dialects) != len(wantChat) {
+		t.Fatalf("chat dialects=%v, want %v", chat.Dialects, wantChat)
+	}
+	for i, d := range wantChat {
+		if chat.Dialects[i] != d {
+			t.Fatalf("chat dialects=%v, want %v", chat.Dialects, wantChat)
+		}
 	}
 	resp := openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorResponses, model, prefixes)
 	if len(resp.Dialects) != 2 || resp.Dialects[0] != aipapi.ReasoningDialectOpenAIResponsesItemV1 || resp.Dialects[1] != aipapi.ReasoningDialectOpenResponsesItemV1 {

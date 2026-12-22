@@ -24,7 +24,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
 	corestate "github.com/aiproxer/aiproxer/internal/core/state"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
@@ -194,8 +193,8 @@ func TestDualPlaneMatrix_SequentialFailoverIncurredSettlesViaOpen(t *testing.T) 
 	if out.ready.session.authority.control != nil {
 		authState = out.ready.session.authority.control.state
 	}
-	life := ex.newAttemptAuthorityLifecycle(authState, out.ready.Candidate())
-	if !life.Settle(ctx, usagelimit.SettlementKindFinal, aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 3, OutputTokens: 2, TotalTokens: 5}, false) {
+	life := testAuthorityLifecycle(ex, authState, out.ready.Candidate())
+	if !life.Settle(ctx, authorityCompletionFinal, aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 3, OutputTokens: 2, TotalTokens: 5}, false) {
 		t.Fatal("winner settle must apply")
 	}
 	_ = ex.settleRequestAuthority(ctx, nil)
@@ -300,12 +299,12 @@ func TestDualPlaneMatrix_ParallelLoserIncurredSettlesViaRace(t *testing.T) {
 	if out.ready.session.authority.control != nil {
 		authState = out.ready.session.authority.control.state
 	}
-	life := ex.newAttemptAuthorityLifecycle(authState, out.ready.Candidate())
+	life := testAuthorityLifecycle(ex, authState, out.ready.Candidate())
 	usage := aipapi.Event{
 		Kind: aipapi.EventUsageDelta, InputTokens: 4, OutputTokens: 6, TotalTokens: 10,
 		CostNanoUnits: 99, Currency: "USD", CostPresent: true, CostSource: string(aipapi.UsageSourceProviderReported),
 	}
-	if !life.Settle(ctx, usagelimit.SettlementKindFinal, usage, false) {
+	if !life.Settle(ctx, authorityCompletionFinal, usage, false) {
 		t.Fatal("winner settle must apply")
 	}
 	f := openReq.reqFacts.recvTurnFacts
@@ -397,7 +396,7 @@ func TestDualPlaneMatrix_NoRetryAfterClientVisibleOutput(t *testing.T) {
 			traceID:  "trace-no-retry",
 		}),
 		recovery:         &recoveryController{budget: budget, sel: mustParseSelector(t, "backend-1:model-1|backend-2:model-2"), session: &routing.SessionRoutingState{}, excluded: map[string]struct{}{}, rng: routing.NewSeededRng(1)},
-		attempt:          testAttemptSlot(out.ready.BLeg(), out.ready.Candidate(), ex.newAttemptAuthorityLifecycle(authState, out.ready.Candidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(out.ready.BLeg(), out.ready.Candidate(), testAuthorityLifecycle(ex, authState, out.ready.Candidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: newResponsePipeline(),
 	}
 	bindTestRuntimeOwners(rs, ex)
@@ -456,7 +455,7 @@ func TestDualPlaneMatrix_CancellationSettlesIncurredAttempt(t *testing.T) {
 	rs := &retryRecvStream{
 		facts:    testRecvTurnFacts(f),
 		recovery: &recoveryController{budget: budget, sel: mustParseSelector(t, "backend-1:model-1"), session: &routing.SessionRoutingState{}, excluded: map[string]struct{}{}, rng: routing.NewSeededRng(1)},
-		attempt:  testAttemptSlot(out.ready.BLeg(), out.ready.Candidate(), ex.newAttemptAuthorityLifecycle(authState, out.ready.Candidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:  testAttemptSlot(out.ready.BLeg(), out.ready.Candidate(), testAuthorityLifecycle(ex, authState, out.ready.Candidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 	}
 	bindTestRuntimeOwners(rs, ex)
 	testStoreInner(rs, out.ready.session.inner)
@@ -511,7 +510,7 @@ func TestDualPlaneMatrix_FilteringProviderVsDeliveredViaExecute(t *testing.T) {
 	ex.Now = func() time.Time { return time.Unix(400, 0).UTC() }
 	ex.Rand = routing.NewSeededRng(1)
 	callCount, outCount := clientVisibleCount(5, len("filtered"))
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount})
 	attachDualPlaneMatrixCoordinators(ex, att, req)
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
@@ -628,7 +627,7 @@ func TestDualPlaneMatrix_AuxiliaryCallParentScopeSeparatesPlanes(t *testing.T) {
 	ex.MeteringRecorder = rec
 	ex.Now = func() time.Time { return time.Unix(2000, 0).UTC() }
 	callCount, outCount := clientVisibleCount(2, len("aux-out"))
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount})
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
 			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
@@ -841,7 +840,7 @@ func TestMeteringCheckpoints_CompressionPlanesSettleFromOwnEvidence(t *testing.T
 	rs := &retryRecvStream{
 		facts:            testRecvTurnFacts(f),
 		recovery:         &recoveryController{budget: budget, sel: mustParseSelector(t, "backend-1:model-1"), session: &routing.SessionRoutingState{}, excluded: map[string]struct{}{}, rng: routing.NewSeededRng(1)},
-		attempt:          testAttemptSlot(out.ready.BLeg(), out.ready.Candidate(), ex.newAttemptAuthorityLifecycle(authState, out.ready.Candidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(out.ready.BLeg(), out.ready.Candidate(), testAuthorityLifecycle(ex, authState, out.ready.Candidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: &responsePipeline{customer: newCustomerEvidenceAccumulator()},
 	}
 	bindTestRuntimeOwners(rs, ex)

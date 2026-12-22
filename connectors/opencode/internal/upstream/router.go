@@ -3,6 +3,7 @@ package upstream
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/connector-support/openaicompat"
@@ -15,6 +16,7 @@ type Router struct {
 	baseURL string
 	apiKey  string
 	hc      *http.Client
+	logger  *slog.Logger
 }
 
 func NewRouter(kind catalog.BackendKind, baseURL, apiKey string, hc *http.Client) *Router {
@@ -26,6 +28,7 @@ func NewRouter(kind catalog.BackendKind, baseURL, apiKey string, hc *http.Client
 		baseURL: baseURL,
 		apiKey:  apiKey,
 		hc:      hc,
+		logger:  slog.Default(),
 	}
 }
 
@@ -48,9 +51,9 @@ func (r *Router) OpenWithKey(ctx context.Context, call aipapi.Call, resolved cat
 	}
 	switch resolved.Flavor {
 	case catalog.FlavorAnthropicMessages:
-		return openAnthropic(ctx, hc, baseURL, apiKey, call, resolved.WireModel)
+		return openAnthropic(ctx, hc, baseURL, apiKey, call, resolved.WireModel, r.logger)
 	case catalog.FlavorGoogleGemini:
-		return openGemini(ctx, hc, baseURL, apiKey, call, resolved.WireModel)
+		return openGemini(ctx, hc, baseURL, apiKey, call, resolved.WireModel, r.logger)
 	case catalog.FlavorOpenAIResponses:
 		return r.openAIClientFor(hc, baseURL, apiKey).Open(ctx, call, resolved.WireModel, openaicompat.FlavorResponses)
 	default:

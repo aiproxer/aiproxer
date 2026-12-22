@@ -182,10 +182,7 @@ func (s *MemoryStore) appendLocked(ev cp.Event) (cp.RecordResult, int) {
 // the cap at a time makes the O(cap) rebuild O(1) amortized per append. It
 // returns the number of dropped events. Caller holds s.mu.
 func (s *MemoryStore) evictOldestLocked() int {
-	keep := s.cfg.MaxRetainedEvents / 2
-	if keep < 1 {
-		keep = 1
-	}
+	keep := max(s.cfg.MaxRetainedEvents/2, 1)
 	evict := len(s.events) - keep
 	copy(s.events, s.events[evict:])
 	clear(s.events[keep:len(s.events)])

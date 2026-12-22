@@ -10,11 +10,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	aipworkspace "github.com/aiproxer/aiproxer/pkg/aipsdk/workspace"
@@ -29,21 +26,14 @@ import (
 // TestExecutor_RegisterBLegFailureDoesNotDoubleCancelStream) so the backend opens
 // (out.opened=true, authority carried in out.authority) and the subsequent
 // RegisterBLeg fails with ErrALegCanceled. The freshly-admitted reservation must
-// then be released with ReleaseKindSwallowed, mirroring the swallowed-authority
+// then be released with swallowed disposition, mirroring the swallowed-authority
 // release sites in executor_recv_loop.go.
 func TestOpenInitialAttempt_RegisterBLegFailureReleasesAuthority(t *testing.T) {
 	t.Parallel()
 
 	const reservationID = "reservation-bleg-leak"
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  reservationID,
-			ReservedAmount: authorityInputAmount(12),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision(reservationID, 12),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -117,8 +107,8 @@ func TestOpenInitialAttempt_RegisterBLegFailureReleasesAuthority(t *testing.T) {
 	if !errors.Is(err, leglifecycle.ErrALegCanceled) {
 		t.Fatalf("openInitialAttempt err = %v, want ErrALegCanceled", err)
 	}
-	if auth.admitCalls.Load() != 3 {
-		t.Fatalf("admit calls = %d, want 3 (estimate-only precheck + clamp preview + authoritative admit)", auth.admitCalls.Load())
+	if auth.admitCalls.Load() != 1 {
+		t.Fatalf("admit calls = %d, want 1 (authoritative attempt admit)", auth.admitCalls.Load())
 	}
 	if auth.releaseCalls.Load() != 0 {
 		t.Fatalf("release calls = %d, want 0 (incurred out.authority must settle when RegisterBLeg fails)", auth.releaseCalls.Load())
@@ -127,10 +117,10 @@ func TestOpenInitialAttempt_RegisterBLegFailureReleasesAuthority(t *testing.T) {
 		t.Fatalf("settle calls = %d, want 1 (out.authority must settle when RegisterBLeg fails)", auth.settleCalls.Load())
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != reservationID {
-		t.Fatalf("settle reservation ID = %q, want %q", settle.ReservationID, reservationID)
+	if testSettlementReservationID(settle) != reservationID {
+		t.Fatalf("settle reservation ID = %q, want %q", testSettlementReservationID(settle), reservationID)
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed", settle.Kind)
 	}
 }

@@ -124,7 +124,7 @@ func TestRestoreMissingReasoning_atomicNoPartialOnValidationFailure(t *testing.T
 		turnArtifact("art-ok", anchor, placedReasoning(0,
 			reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "ok-thought", "", nil))),
 		turnArtifact("art-bad", anchorFor(t, aipapi.TextPart("other turn")), placedReasoning(0,
-			reasoningPart(aipapi.ReasoningDialectAnthropicThinkingV1, "needs-signature", "", nil))),
+			reasoningPart(aipapi.ReasoningDialectAnthropicThinkingV1, "needs-signature", "needs-signature", nil))),
 	}
 	call := itemsCallOf(t,
 		assistantMsg(visible...),

@@ -21,9 +21,7 @@ func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 	}
 	want := []growthFile{
 		{"internal/infra/runtimebundle/admin_mounts.go", 0},
-		{"internal/infra/runtimebundle/authority_queries.go", 0},
 		{"internal/infra/runtimebundle/compile_generation.go", 439},
-		{"internal/stdhttp/admin/controlplane/accounting_authority.go", 187},
 		{"internal/stdhttp/admin/controlplane/adapt.go", 45},
 		{"internal/stdhttp/contract/http_input.go", 250},
 		{"internal/stdhttp/handler.go", 109},
@@ -119,19 +117,18 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 	t.Parallel()
 	spec := growthSpec(t, "Open-core admin seam growth")
 	newFile := spec.files[0] // admin_mounts.go, frozen baseline 0
-	shrunk := spec.files[2]  // compile_generation.go, frozen baseline 439
+	shrunk := spec.files[1]  // compile_generation.go, frozen baseline 439
 	for _, tc := range []struct {
-		name             string
-		newLines         int // lines written to the baseline-0 allowlist file; -1 keeps it absent
-		compileLines     int // lines written to the 439-line allowlist file; -1 keeps it absent
-		accountingAbsent bool
-		claimed          bool
-		want             int
-		pass             bool
+		name         string
+		newLines     int // lines written to the baseline-0 allowlist file; -1 keeps it absent
+		compileLines int // lines written to the 439-line allowlist file; -1 keeps it absent
+		claimed      bool
+		want         int
+		pass         bool
 	}{
 		{name: "all allowlist files at baseline", newLines: 0, compileLines: 439, pass: true},
 		{name: "absent baseline absorbs growth", newLines: 600, compileLines: -1, want: 161, pass: true},
-		{name: "absent baselines clamp below zero", newLines: 100, compileLines: -1, accountingAbsent: true, pass: true},
+		{name: "absent baselines clamp below zero", newLines: 100, compileLines: -1, pass: true},
 		{name: "in-seam shrinkage reduces the net", newLines: 150, compileLines: 339, want: 50, pass: true},
 		{name: "growth only", newLines: 17, compileLines: 439, want: 17, pass: true},
 		{name: "claimed elsewhere", newLines: 17, compileLines: 439, claimed: true, pass: true},
@@ -167,11 +164,6 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 				}
 			} else if err := os.WriteFile(compilePath, []byte(strings.Repeat("line\n", tc.compileLines)), 0o600); err != nil {
 				t.Fatal(err)
-			}
-			if tc.accountingAbsent {
-				if err := os.Remove(filepath.Join(root, filepath.FromSlash(spec.files[3].path))); err != nil {
-					t.Fatal(err)
-				}
 			}
 			// Arbitrary unlisted production and test additions receive no credit.
 			for _, name := range []string{"unlisted.go", "admin_mounts_test.go"} {

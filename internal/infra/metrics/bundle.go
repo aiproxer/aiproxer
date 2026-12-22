@@ -7,7 +7,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	accountingobs "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/observability"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/usage"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -23,7 +22,6 @@ type Bundle struct {
 	// ExtensionStages is non-nil when metrics are enabled; used for extension pipeline histograms/counters.
 	ExtensionStages         *ExtensionStageProm
 	SecretGuard             *SecretGuardProm
-	AuthorityStages         *AuthorityStageProm
 	Upstream                *UpstreamProm
 	TokenAccounting         *TokenAccountingProm
 	PostgresPool            *PostgresPoolProm
@@ -72,7 +70,6 @@ func NewBundle(cfg *config.Config, poolStats func() []sql.DBStats, selfDefenseEn
 	ss := RegisterSecureSessionProm(r)
 	ext := RegisterExtensionStageProm(r)
 	sg := RegisterSecretGuardProm(r)
-	auth := RegisterAuthorityStageProm(r)
 	up := RegisterUpstreamProm(r, exemplars)
 	tok := RegisterTokenAccountingProm(r)
 	pg := RegisterPostgresPoolProm(r, poolStats)
@@ -89,7 +86,6 @@ func NewBundle(cfg *config.Config, poolStats func() []sql.DBStats, selfDefenseEn
 		SecureSession:             ss,
 		ExtensionStages:           ext,
 		SecretGuard:               sg,
-		AuthorityStages:           auth,
 		Upstream:                  up,
 		TokenAccounting:           tok,
 		PostgresPool:              pg,
@@ -151,14 +147,6 @@ func (b *Bundle) SecretGuardDecisionSink() extensions.SecretGuardDecisionMetrics
 		return nil
 	}
 	return NewSecretGuardDecisionSink(b.SecretGuard)
-}
-
-// AuthorityStageSink returns usage-authority stage metrics (req 16.5).
-func (b *Bundle) AuthorityStageSink() usagelimit.StageMetrics {
-	if b == nil {
-		return nil
-	}
-	return NewAuthorityStageSink(b.AuthorityStages)
 }
 
 // SecureSessionMetricsSink returns a [runtime.SecureSessionMetrics] backed by this bundle, or nil when b is nil.

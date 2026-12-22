@@ -21,7 +21,7 @@ func TestBuildFailedBuildClosesPostgresPoolRegistry(t *testing.T) {
 	t.Parallel()
 
 	var opened *bun.DB
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Database = config.DatabaseConfig{
 		ConnectionMode: config.DatabaseConnectionModeTransactionPool,
 		SchemaMode:     config.DatabaseSchemaModeVerifyOnly,

@@ -18,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/legacyview"
 )
 
 type Client struct {
@@ -113,57 +114,6 @@ type cohereChatResponse struct {
 	FinishReason string `json:"finish_reason"`
 }
 
-// legacyViewForCall derives the adapter-local legacy view for one wire
-// The call is normalized to item authority on a local copy, then goes
-// through checked projection, so unrepresentable items are rejected
-// before any upstream I/O. The view is never retained.
-func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
-	// Cohere replays chat-text reasoning as tool_plan (see
-	// buildAssistantMessage); the projection target must admit that
-	// dialect so the connector mapping — not the projector — owns the
-	// signature/opaque fail-closed verdicts.
-	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}})
-	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
-	normalized := call
-	// Cohere maps a nameless required choice to REQUIRED
-	// (cohereToolChoiceValue on the original call), but canonical
-	// validation requires ToolChoice.Name for required mode and the
-	// projection enforces it via Validate. The legacy view carries no
-	// tool choice, so normalize the local copy to any-equivalent to let
-	// projection represent the conversation.
-	if normalized.ToolChoice.Mode == aipapi.ToolChoiceRequired && strings.TrimSpace(normalized.ToolChoice.Name) == "" {
-		normalized.ToolChoice.Mode = aipapi.ToolChoiceAny
-	}
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportedExtensions:      target.SupportedExtensions,
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", err)
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-	}
-	if !normalized.HasItemAuthority() {
-		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
-	}
-	if len(normalized.SemanticExtensions) > 0 {
-		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", err)
-		}
-		normalized.SemanticExtensions = nil
-	}
-	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
-	if err != nil {
-		return aipapi.LegacyProjectionResult{}, fmt.Errorf("cohere: project ordered call: %w", err)
-	}
-	return view, nil
-}
-
 func sanitizeSecret(s, secret string) string {
 	if secret == "" {
 		return s
@@ -198,7 +148,19 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		return nil, err
 	}
 
-	view, err := legacyViewForCall(call)
+	// Cohere maps a nameless required choice to REQUIRED
+	// (cohereToolChoiceValue above), but canonical validation requires
+	// ToolChoice.Name for required mode and the projection enforces it
+	// via Validate. The legacy view carries no tool choice, so normalize
+	// the local copy to any-equivalent to let projection represent the
+	// conversation. The projection target admits the chat-text reasoning
+	// dialect so the connector mapping (buildAssistantMessage), not the
+	// projector, owns the signature/opaque fail-closed verdicts.
+	normalized := call
+	if normalized.ToolChoice.Mode == aipapi.ToolChoiceRequired && strings.TrimSpace(normalized.ToolChoice.Name) == "" {
+		normalized.ToolChoice.Mode = aipapi.ToolChoiceAny
+	}
+	view, err := legacyview.ForCall("cohere", normalized, legacyview.Target(aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}))
 	if err != nil {
 		return nil, err
 	}

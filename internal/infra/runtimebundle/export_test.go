@@ -140,15 +140,6 @@ func CompileCandidate(ctx context.Context, in GenerationCompileInput) (*Candidat
 		return opts != nil && (!opts.FeaturePlanes.IsZero() || opts.FeatureLifecycles != nil)
 	}
 	if prebuilt(in.CandidateOpts) || (ps != nil && prebuilt(ps.opts)) {
-		if ps != nil && !ps.Closed() {
-			candidate := in.Candidate
-			if candidate == nil {
-				candidate = ps.cfg
-			}
-			if err := validateRequiredAuthorityEvidenceWiring(candidate, ps.UsageAuthority); err != nil {
-				return nil, err
-			}
-		}
 		return compileCandidate(ctx, in)
 	}
 	compiled, _, err := compileGenerationCandidate(ctx, in, false)

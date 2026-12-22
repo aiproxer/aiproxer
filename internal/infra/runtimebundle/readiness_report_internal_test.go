@@ -111,6 +111,36 @@ func TestBuildReadinessReportService_billingSpoolReadiness(t *testing.T) {
 	}
 }
 
+// A sink that declares no spool (CapabilityDisabled) must produce the
+// canonical disabled row: enforcement scope disabled and no store
+// backing, never the advisory/injected row of a live spool probe.
+// The billingbinding adapter always implements the probe, so this is
+// the row spool-less production hosts actually report.
+func TestBuildReadinessReportService_billingSpoolDisabledReportsCanonicalDisabledRow(t *testing.T) {
+	t.Parallel()
+	sink := &readinessBillingSpoolSink{state: controlplane.CapabilityDisabled, reason: controlplane.ReasonDisabled}
+	svc := buildReadinessReportService(readinessReportBuildInput{
+		Production: ProductionOptions{BillingTerminalUsageSink: sink},
+	})
+	report, err := svc.Report(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := mustReadinessRow(t, report, controlplane.ReadinessComponentBillingSpool)
+	if row.State != controlplane.CapabilityDisabled {
+		t.Fatalf("state=%q want disabled", row.State)
+	}
+	if row.Reason != controlplane.ReasonDisabled {
+		t.Fatalf("reason=%q want disabled", row.Reason)
+	}
+	if row.EnforcementScope != controlplane.EnforcementScopeDisabled {
+		t.Fatalf("scope=%q want disabled", row.EnforcementScope)
+	}
+	if row.StoreBacking != "" {
+		t.Fatalf("store_backing=%q want empty for a disabled component", row.StoreBacking)
+	}
+}
+
 type readinessBillingSpoolSink struct {
 	state  controlplane.CapabilityState
 	reason controlplane.ReasonCode

@@ -426,10 +426,10 @@ func scanSource(path string, source []byte) ([]CartesianDebtFinding, error) {
 						continue
 					}
 					dims := append(expressionDimensions(x.Values[i]), strings.ToLower(name.Name))
-					if len(dims) >= 2 && hasDimensionPair(dims, "frontend", "profile", "provider") {
+					if len(dims) >= 2 && hasFrontendPairWith(dims, "profile", "provider") {
 						add(DebtFrontendProfilePairs, name.Name+" materializes frontend/profile dimensions")
 					}
-					if len(dims) >= 2 && hasDimensionPair(dims, "frontend", "backend") {
+					if len(dims) >= 2 && hasFrontendPairWith(dims, "backend") {
 						add(DebtFrontendBackendPairs, name.Name+" materializes frontend/backend dimensions")
 					}
 					if containsTerm(name.Name, "sentinel") && (containsTerm(name.Name, "count", "member", "pair") || len(dims) > 0) {
@@ -443,10 +443,10 @@ func scanSource(path string, source []byte) ([]CartesianDebtFinding, error) {
 				}
 				if name == "make" && len(x.Args) >= 3 {
 					dims := expressionDimensions(x.Args[2])
-					if hasDimensionPair(dims, "frontend", "profile", "provider") {
+					if hasFrontendPairWith(dims, "profile", "provider") {
 						add(DebtFrontendProfilePairs, "make capacity multiplies frontend and profile dimensions")
 					}
-					if hasDimensionPair(dims, "frontend", "backend") {
+					if hasFrontendPairWith(dims, "backend") {
 						add(DebtFrontendBackendPairs, "make capacity multiplies frontend and backend dimensions")
 					}
 				}
@@ -476,10 +476,10 @@ func scanSource(path string, source []byte) ([]CartesianDebtFinding, error) {
 				if collection == "AllCells" {
 					add(DebtFrontendBackendPairs, "range over AllCells")
 				}
-				if hasDimensionPair(expressionDimensions(x.X), "frontend", "profile", "provider") {
+				if hasFrontendPairWith(expressionDimensions(x.X), "profile", "provider") {
 					add(DebtFrontendProfilePairs, "range over frontend/profile collection")
 				}
-				if hasDimensionPair(expressionDimensions(x.X), "frontend", "backend") {
+				if hasFrontendPairWith(expressionDimensions(x.X), "backend") {
 					add(DebtFrontendBackendPairs, "range over frontend/backend collection")
 				}
 				if len(ranges) > 0 {
@@ -501,7 +501,7 @@ func scanSource(path string, source []byte) ([]CartesianDebtFinding, error) {
 				visit(x.Body, next)
 				return false
 			case *ast.ForStmt:
-				if hasDimensionPair(expressionDimensions(x.Cond), "frontend", "profile", "provider") || hasDimensionPair(expressionDimensions(x.Cond), "frontend", "backend") {
+				if hasFrontendPairWith(expressionDimensions(x.Cond), "profile", "provider") || hasFrontendPairWith(expressionDimensions(x.Cond), "backend") {
 					add(DebtNestedPairMaterializer, "indexed loop spans frontend/backend or profile dimensions")
 				}
 			case *ast.GoStmt:
@@ -550,10 +550,13 @@ func expressionDimensions(expr ast.Expr) []string {
 	return dims
 }
 
-func hasDimensionPair(dims []string, first string, rest ...string) bool {
+// hasFrontendPairWith reports whether dims contains a frontend dimension
+// paired with any of the given dimensions (the frontend axis is fixed;
+// callers name only the other side of the pair).
+func hasFrontendPairWith(dims []string, rest ...string) bool {
 	hasFirst := false
 	for _, dim := range dims {
-		if containsTerm(dim, first) {
+		if containsTerm(dim, "frontend") {
 			hasFirst = true
 		}
 		for _, other := range rest {

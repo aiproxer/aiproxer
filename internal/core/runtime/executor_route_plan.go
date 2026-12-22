@@ -15,6 +15,13 @@ type candidateFailureHistory struct {
 	CapabilityReject aipapi.NegotiationResult
 	TransportReject  aipapi.TransportNegotiationResult
 	AdmissionErr     error
+	// ContinuationRejection is an admission pin/native-lineage rejection.
+	// It is reported as the terminal cause only when the route contained no
+	// candidate matching the stored constraint and no more specific failure was
+	// recorded; otherwise it must not mask the backend or request failure that
+	// made the route fail.
+	ContinuationRejection error
+	ContinuationMatched   bool
 	// SwallowedCapabilityReject is the last swallowed Open failure that
 	// matches aipapi.ErrCapabilityReject. Unlike transient swallowed
 	// failures, a capability mismatch names a request the candidate cannot
@@ -33,6 +40,67 @@ type candidateFailureHistory struct {
 	ParallelFailure          error
 	AffinityReset            string
 	progress                 *recoveryController
+}
+
+func (h *candidateFailureHistory) noteAdmissionError(err error) {
+	if h == nil || err == nil {
+		return
+	}
+	if routing.IsContinuationRejection(err) {
+		h.ContinuationRejection = err
+		return
+	}
+	h.AdmissionErr = err
+}
+
+func (h *candidateFailureHistory) noteContinuationMatch(ctx context.Context, candidate routing.AttemptCandidate) {
+	if h == nil {
+		return
+	}
+	constraint, ok := routing.ContinuationConstraintFromContext(ctx)
+	if !ok || routing.CheckContinuationCandidate(constraint, candidate) != nil {
+		return
+	}
+	h.ContinuationMatched = true
+}
+
+func selectorMatchesSkippedCandidate(sel *routing.Selector, skipped func(routing.Primary) bool, constraint routing.ContinuationConstraint) bool {
+	if sel == nil {
+		return false
+	}
+	matches := func(p routing.Primary) bool {
+		return skipped(p) &&
+			routing.CheckContinuationCandidate(constraint, routing.AttemptCandidate{Primary: p, Key: p.String()}) == nil
+	}
+	for _, alt := range sel.Alternatives {
+		switch {
+		case alt.Primary != nil:
+			if matches(*alt.Primary) {
+				return true
+			}
+		case alt.Parallel != nil:
+			for _, branch := range alt.Parallel.Branches {
+				if matches(branch.Target) {
+					return true
+				}
+			}
+		case alt.Weighted != nil:
+			for _, branch := range alt.Weighted.Branches {
+				if branch.Parallel != nil {
+					for _, leg := range branch.Parallel.Branches {
+						if matches(leg.Target) {
+							return true
+						}
+					}
+					continue
+				}
+				if matches(branch.Target) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (h *candidateFailureHistory) FinalError(base error) error {
@@ -68,6 +136,13 @@ func (h *candidateFailureHistory) FinalError(base error) error {
 		// candidate can serve explains the route failure better than a
 		// backend fault observed on the way there.
 		return h.SwallowedUpstreamFailure
+	case h.ContinuationRejection != nil && !h.ContinuationMatched:
+		// An unmatched continuation rejection outranks the parallel-race
+		// summary: when no candidate matched the stored constraint, the
+		// synthetic parallel failure only restates that pin-rejected arms
+		// never opened. A matched candidate keeps the failure precedence
+		// below, so a real matching-provider failure is never masked.
+		return h.ContinuationRejection
 	case h.ParallelFailure != nil:
 		return h.ParallelFailure
 	default:

@@ -9,14 +9,24 @@ import (
 
 func TestModelCapabilities(t *testing.T) {
 	t.Parallel()
-	// Construct expected capabilities for gemini-1.0-pro (no vision/documents)
-	expected10ProCaps := aipapi.NewBackendCaps()
-	for c := range defaultBackendCaps() {
-		if c == aipapi.CapabilityVision || c == aipapi.CapabilityDocuments {
-			continue
+	without := func(drop ...aipapi.Capability) aipapi.BackendCaps {
+		out := aipapi.NewBackendCaps()
+	outer:
+		for c := range defaultBackendCaps() {
+			for _, d := range drop {
+				if c == d {
+					continue outer
+				}
+			}
+			out[c] = struct{}{}
 		}
-		expected10ProCaps[c] = struct{}{}
+		return out
 	}
+	// Pre-thinking model families do not claim reasoning replay (thought
+	// signatures are a Gemini 2.5+ / flash-thinking surface); 1.0-pro text
+	// models additionally lack vision/documents.
+	expected10ProCaps := without(aipapi.CapabilityVision, aipapi.CapabilityDocuments, aipapi.CapabilityReasoningReplay)
+	expectedNoReplayCaps := without(aipapi.CapabilityReasoningReplay)
 
 	tests := []struct {
 		name     string
@@ -34,9 +44,34 @@ func TestModelCapabilities(t *testing.T) {
 			expected: defaultBackendCaps(),
 		},
 		{
-			name:     "gemini-1.5-pro",
-			model:    "gemini-1.5-pro",
+			name:     "gemini-2.5-flash",
+			model:    "gemini-2.5-flash",
 			expected: defaultBackendCaps(),
+		},
+		{
+			name:     "gemini-2.0-flash-thinking-exp",
+			model:    "gemini-2.0-flash-thinking-exp-01",
+			expected: defaultBackendCaps(),
+		},
+		{
+			name:     "gemini-1.5-pro (no replay)",
+			model:    "gemini-1.5-pro",
+			expected: expectedNoReplayCaps,
+		},
+		{
+			name:     "gemini-1.5-flash (no replay)",
+			model:    "gemini-1.5-flash",
+			expected: expectedNoReplayCaps,
+		},
+		{
+			name:     "gemini-2.0-flash (no replay)",
+			model:    "gemini-2.0-flash",
+			expected: expectedNoReplayCaps,
+		},
+		{
+			name:     "gemini-2.0-flash-lite (no replay)",
+			model:    "gemini-2.0-flash-lite",
+			expected: expectedNoReplayCaps,
 		},
 		{
 			name:     "gemini-1.0-pro (no vision/documents)",
@@ -44,14 +79,24 @@ func TestModelCapabilities(t *testing.T) {
 			expected: expected10ProCaps,
 		},
 		{
-			name:     "gemini-1.0-pro-vision",
+			name:     "gemini-1.0-pro-vision (no replay)",
 			model:    "gemini-1.0-pro-vision",
-			expected: defaultBackendCaps(),
+			expected: expectedNoReplayCaps,
 		},
 		{
 			name:     "uppercase gemini-1.0-pro",
 			model:    "GEMINI-1.0-PRO",
 			expected: expected10ProCaps,
+		},
+		{
+			name:     "prefixed gemini-2.0-flash (no replay)",
+			model:    "publishers/google/models/gemini-2.0-flash",
+			expected: expectedNoReplayCaps,
+		},
+		{
+			name:     "prefixed gemini-2.5-flash",
+			model:    "publishers/google/models/gemini-2.5-flash",
+			expected: defaultBackendCaps(),
 		},
 	}
 

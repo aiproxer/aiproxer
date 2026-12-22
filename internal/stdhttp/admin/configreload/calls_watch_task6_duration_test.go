@@ -108,9 +108,7 @@ func TestWatchLifecycle_SlowReaderIsolatedByWriteDeadline(t *testing.T) {
 
 	stopMut := make(chan struct{})
 	var mutDone sync.WaitGroup
-	mutDone.Add(1)
-	go func() {
-		defer mutDone.Done()
+	mutDone.Go(func() {
 		for n := 0; ; n++ {
 			select {
 			case <-stopMut:
@@ -126,7 +124,7 @@ func TestWatchLifecycle_SlowReaderIsolatedByWriteDeadline(t *testing.T) {
 			}
 			obs.End()
 		}
-	}()
+	})
 	defer func() {
 		close(stopMut)
 		mutDone.Wait()

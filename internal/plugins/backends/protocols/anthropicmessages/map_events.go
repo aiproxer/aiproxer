@@ -415,53 +415,47 @@ func (s *msgStream) ensureFrameStarted() error {
 	return nil
 }
 
+type anthropicUsageFrame struct {
+	input, output, cacheRead, cacheWrite, reasoning                                    int64
+	inputPresent, outputPresent, cacheReadPresent, cacheWritePresent, reasoningPresent bool
+	raw                                                                                string
+	wire                                                                               any
+}
+
 func usageFromMessageDelta(v anthropic.MessageDeltaEvent) *aipapi.Event {
 	u := v.Usage
-	in, inputPresent := anthropicUsageCount(u.InputTokens, u.JSON.InputTokens.Valid())
-	out, outputPresent := anthropicUsageCount(u.OutputTokens, u.JSON.OutputTokens.Valid())
-	cacheRead, cacheReadPresent := anthropicUsageCount(u.CacheReadInputTokens, u.JSON.CacheReadInputTokens.Valid())
-	cacheWrite, cacheWritePresent := anthropicUsageCount(u.CacheCreationInputTokens, u.JSON.CacheCreationInputTokens.Valid())
-	reasoning, reasoningPresent := anthropicUsageCount(u.OutputTokensDetails.ThinkingTokens, u.OutputTokensDetails.JSON.ThinkingTokens.Valid())
-	presence := aipapi.UsagePresence{
-		InputTokens: inputPresent, OutputTokens: outputPresent,
-		CacheReadTokens: cacheReadPresent, CacheWriteTokens: cacheWritePresent,
-		ReasoningTokens: reasoningPresent,
-	}
-	if !presence.Any() {
-		return nil
-	}
-	total, totalPresent := anthropicSafeTotal(in, out)
-	if inputPresent && outputPresent && totalPresent {
-		presence.TotalTokens = true
-	}
-	ev := aipapi.Event{
-		Kind:        aipapi.EventUsageDelta,
-		InputTokens: in, OutputTokens: out, CacheReadTokens: cacheRead,
-		CacheWriteTokens: cacheWrite, TotalTokens: total, ReasoningTokens: reasoning,
-		UsagePresence: presence,
-		RawUsageJSON:  rawUsageJSON(u.RawJSON(), u),
-		// Anthropic reports input_tokens outside the cache-read and the
-		// cache-creation subsets, so both relations are declared with the
-		// counters they qualify.
-		Accounting: aipapi.UsageAccountingMetadata{
-			Plane:                        aipapi.UsagePlaneProviderBillable,
-			Source:                       aipapi.UsageSourceProviderReported,
-			Authority:                    aipapi.UsageAuthorityAuthoritative,
-			DedupeKey:                    "anthropic.messages:stream",
-			InputTokensExcludeCacheRead:  true,
-			InputTokensExcludeCacheWrite: true,
-		},
-	}
-	return &ev
+	return anthropicUsageEvent(anthropicUsageFrame{
+		input: u.InputTokens, inputPresent: u.JSON.InputTokens.Valid(),
+		output: u.OutputTokens, outputPresent: u.JSON.OutputTokens.Valid(),
+		cacheRead: u.CacheReadInputTokens, cacheReadPresent: u.JSON.CacheReadInputTokens.Valid(),
+		cacheWrite: u.CacheCreationInputTokens, cacheWritePresent: u.JSON.CacheCreationInputTokens.Valid(),
+		reasoning: u.OutputTokensDetails.ThinkingTokens, reasoningPresent: u.OutputTokensDetails.JSON.ThinkingTokens.Valid(),
+		raw: u.RawJSON(), wire: u,
+	}, "", "")
 }
 
 func usageFromMessageStart(v anthropic.MessageStartEvent) *aipapi.Event {
 	u := v.Message.Usage
-	in, inputPresent := anthropicUsageCount(u.InputTokens, u.JSON.InputTokens.Valid())
-	out, outputPresent := anthropicUsageCount(u.OutputTokens, u.JSON.OutputTokens.Valid())
-	cacheRead, cacheReadPresent := anthropicUsageCount(u.CacheReadInputTokens, u.JSON.CacheReadInputTokens.Valid())
-	cacheWrite, cacheWritePresent := anthropicUsageCount(u.CacheCreationInputTokens, u.JSON.CacheCreationInputTokens.Valid())
-	reasoning, reasoningPresent := anthropicUsageCount(u.OutputTokensDetails.ThinkingTokens, u.OutputTokensDetails.JSON.ThinkingTokens.Valid())
+	return anthropicUsageEvent(anthropicUsageFrame{
+		input: u.InputTokens, inputPresent: u.JSON.InputTokens.Valid(),
+		output: u.OutputTokens, outputPresent: u.JSON.OutputTokens.Valid(),
+		cacheRead: u.CacheReadInputTokens, cacheReadPresent: u.JSON.CacheReadInputTokens.Valid(),
+		cacheWrite: u.CacheCreationInputTokens, cacheWritePresent: u.JSON.CacheCreationInputTokens.Valid(),
+		reasoning: u.OutputTokensDetails.ThinkingTokens, reasoningPresent: u.OutputTokensDetails.JSON.ThinkingTokens.Valid(),
+		raw: u.RawJSON(), wire: u,
+	}, strings.TrimSpace(v.Message.ID), strings.TrimSpace(string(u.ServiceTier)))
+}
+
+// anthropicUsageEvent maps either partial usage frame. Anthropic reports
+// input_tokens outside the cache-read and cache-creation subsets, so both
+// relations are declared with the counters that qualify them. TotalTokens is
+// only synthesized when both input and output presence are established.
+func anthropicUsageEvent(frame anthropicUsageFrame, providerRequestID, serviceContext string) *aipapi.Event {
+	in, inputPresent := anthropicUsageCount(frame.input, frame.inputPresent)
+	out, outputPresent := anthropicUsageCount(frame.output, frame.outputPresent)
+	cacheRead, cacheReadPresent := anthropicUsageCount(frame.cacheRead, frame.cacheReadPresent)
+	cacheWrite, cacheWritePresent := anthropicUsageCount(frame.cacheWrite, frame.cacheWritePresent)
+	reasoning, reasoningPresent := anthropicUsageCount(frame.reasoning, frame.reasoningPresent)
 	presence := aipapi.UsagePresence{
 		InputTokens: inputPresent, OutputTokens: outputPresent,
 		CacheReadTokens: cacheReadPresent, CacheWriteTokens: cacheWritePresent,
@@ -473,15 +467,15 @@ func usageFromMessageStart(v anthropic.MessageStartEvent) *aipapi.Event {
 	total, totalPresent := anthropicSafeTotal(in, out)
 	if inputPresent && outputPresent && totalPresent {
 		presence.TotalTokens = true
+	} else {
+		total = 0
 	}
 	return &aipapi.Event{
 		Kind:        aipapi.EventUsageDelta,
 		InputTokens: in, OutputTokens: out, CacheReadTokens: cacheRead,
 		CacheWriteTokens: cacheWrite, ReasoningTokens: reasoning, TotalTokens: total,
 		UsagePresence: presence,
-		RawUsageJSON:  rawUsageJSON(u.RawJSON(), u),
-		// Same fully exclusive input shape as the delta frame: the provider
-		// counts cached reads and cache creation outside input_tokens.
+		RawUsageJSON:  rawUsageJSON(frame.raw, frame.wire),
 		Accounting: aipapi.UsageAccountingMetadata{
 			Plane:                        aipapi.UsagePlaneProviderBillable,
 			Source:                       aipapi.UsageSourceProviderReported,
@@ -489,8 +483,8 @@ func usageFromMessageStart(v anthropic.MessageStartEvent) *aipapi.Event {
 			DedupeKey:                    "anthropic.messages:stream",
 			InputTokensExcludeCacheRead:  true,
 			InputTokensExcludeCacheWrite: true,
-			ProviderRequestID:            strings.TrimSpace(v.Message.ID),
-			ServiceContext:               strings.TrimSpace(string(u.ServiceTier)),
+			ProviderRequestID:            providerRequestID,
+			ServiceContext:               serviceContext,
 		},
 	}
 }
@@ -523,8 +517,8 @@ func (s *msgStream) addAnthropicProviderEvidence(ev aipapi.Event, usage any) {
 // carries only output: emitting only delta frames would drop start-only
 // quantities from the canonical stream, while emitting full cumulative
 // snapshots would double count under additive collectors. Projecting only
-// advanced fields (unseen presence, or a changed value such as the explicit
-// zero output counter streams open with) keeps every reported quantity
+// advanced fields (unseen presence, or the advance over the previously
+// projected cumulative value) keeps every reported quantity
 // visible without recounting repeats. Exact repeats stay on the host-only V2
 // evidence path, which merges snapshots instead of summing them. The stable
 // stream accounting key is preserved on increments so core coalescing still
@@ -536,32 +530,84 @@ func (s *msgStream) projectClientUsage(frame aipapi.Event) *aipapi.Event {
 	inc := frame
 	stripped := false
 	// A field is projected only when the wire frame advances it: unseen
-	// presence, or a changed value. Anthropic opens streams with explicit
+	// presence, or the advance over the projected cumulative value. Anthropic opens streams with explicit
 	// zero counters (for example output_tokens:0 at start), so presence
 	// alone cannot prove a later frame is a repeat; value equality can.
-	strip := func(framePresent bool, frameValue int, projectedPresent bool, projectedValue int, value *int, present *bool) {
+	// Additive counters project only the advance over the already-projected
+	// cumulative snapshot: emitting the new absolute value would count the
+	// earlier quantity again under additive collectors. A non-advancing
+	// frame (exact repeat, or a decreased snapshot) projects nothing for
+	// that field; a negative increment would violate the envelope contract.
+	projectAdvance := func(framePresent bool, frameValue int, projectedPresent bool, projectedValue int, value *int, present *bool) {
+		if !framePresent || !projectedPresent {
+			return
+		}
+		if frameValue <= projectedValue {
+			*value = 0
+			*present = false
+		} else {
+			*value = frameValue - projectedValue
+		}
+		stripped = true
+	}
+	stripRepeat := func(framePresent bool, frameValue int, projectedPresent bool, projectedValue int, value *int, present *bool) {
 		if framePresent && projectedPresent && frameValue == projectedValue {
 			*value = 0
 			*present = false
 			stripped = true
 		}
 	}
-	strip(frame.UsagePresence.InputTokens, frame.InputTokens, s.clientUsage.UsagePresence.InputTokens, s.clientUsage.InputTokens, &inc.InputTokens, &inc.UsagePresence.InputTokens)
-	strip(frame.UsagePresence.OutputTokens, frame.OutputTokens, s.clientUsage.UsagePresence.OutputTokens, s.clientUsage.OutputTokens, &inc.OutputTokens, &inc.UsagePresence.OutputTokens)
-	strip(frame.UsagePresence.CacheReadTokens, frame.CacheReadTokens, s.clientUsage.UsagePresence.CacheReadTokens, s.clientUsage.CacheReadTokens, &inc.CacheReadTokens, &inc.UsagePresence.CacheReadTokens)
-	strip(frame.UsagePresence.CacheWriteTokens, frame.CacheWriteTokens, s.clientUsage.UsagePresence.CacheWriteTokens, s.clientUsage.CacheWriteTokens, &inc.CacheWriteTokens, &inc.UsagePresence.CacheWriteTokens)
-	strip(frame.UsagePresence.ReasoningTokens, frame.ReasoningTokens, s.clientUsage.UsagePresence.ReasoningTokens, s.clientUsage.ReasoningTokens, &inc.ReasoningTokens, &inc.UsagePresence.ReasoningTokens)
-	strip(frame.UsagePresence.TotalTokens, frame.TotalTokens, s.clientUsage.UsagePresence.TotalTokens, s.clientUsage.TotalTokens, &inc.TotalTokens, &inc.UsagePresence.TotalTokens)
+	projectAdvance(frame.UsagePresence.InputTokens, frame.InputTokens, s.clientUsage.UsagePresence.InputTokens, s.clientUsage.InputTokens, &inc.InputTokens, &inc.UsagePresence.InputTokens)
+	projectAdvance(frame.UsagePresence.OutputTokens, frame.OutputTokens, s.clientUsage.UsagePresence.OutputTokens, s.clientUsage.OutputTokens, &inc.OutputTokens, &inc.UsagePresence.OutputTokens)
+	projectAdvance(frame.UsagePresence.CacheReadTokens, frame.CacheReadTokens, s.clientUsage.UsagePresence.CacheReadTokens, s.clientUsage.CacheReadTokens, &inc.CacheReadTokens, &inc.UsagePresence.CacheReadTokens)
+	projectAdvance(frame.UsagePresence.CacheWriteTokens, frame.CacheWriteTokens, s.clientUsage.UsagePresence.CacheWriteTokens, s.clientUsage.CacheWriteTokens, &inc.CacheWriteTokens, &inc.UsagePresence.CacheWriteTokens)
+	projectAdvance(frame.UsagePresence.ReasoningTokens, frame.ReasoningTokens, s.clientUsage.UsagePresence.ReasoningTokens, s.clientUsage.ReasoningTokens, &inc.ReasoningTokens, &inc.UsagePresence.ReasoningTokens)
+	// TotalTokens is not additive: the merged-snapshot total below replaces
+	// it wholesale, so only exact repeats are stripped here.
+	stripRepeat(frame.UsagePresence.TotalTokens, frame.TotalTokens, s.clientUsage.UsagePresence.TotalTokens, s.clientUsage.TotalTokens, &inc.TotalTokens, &inc.UsagePresence.TotalTokens)
 	if stripped {
 		// The wire raw JSON describes the full frame, not the incremental
 		// subset; retaining it would misdescribe the emitted event.
 		inc.RawUsageJSON = ""
 	}
 	if s.clientUsageSeen {
-		s.clientUsage = mergeAnthropicUsageSnapshot(s.clientUsage, frame)
+		projected := mergeAnthropicUsageSnapshot(s.clientUsage, frame)
+		// The client projection is a high-water mark, unlike the provider
+		// evidence snapshot above (which tracks the latest frame): projected
+		// increments are additive and cannot go negative, so a decreased
+		// snapshot must not lower the watermark a later advance is measured
+		// from, or the regressed range would be projected a second time.
+		restoreDecreased := func(previousPresent bool, previousValue int, nextPresent bool, nextValue int, projectedValue *int) {
+			if previousPresent && nextPresent && nextValue < previousValue {
+				*projectedValue = previousValue
+			}
+		}
+		restoreDecreased(s.clientUsage.UsagePresence.InputTokens, s.clientUsage.InputTokens, frame.UsagePresence.InputTokens, frame.InputTokens, &projected.InputTokens)
+		restoreDecreased(s.clientUsage.UsagePresence.OutputTokens, s.clientUsage.OutputTokens, frame.UsagePresence.OutputTokens, frame.OutputTokens, &projected.OutputTokens)
+		restoreDecreased(s.clientUsage.UsagePresence.CacheReadTokens, s.clientUsage.CacheReadTokens, frame.UsagePresence.CacheReadTokens, frame.CacheReadTokens, &projected.CacheReadTokens)
+		restoreDecreased(s.clientUsage.UsagePresence.CacheWriteTokens, s.clientUsage.CacheWriteTokens, frame.UsagePresence.CacheWriteTokens, frame.CacheWriteTokens, &projected.CacheWriteTokens)
+		restoreDecreased(s.clientUsage.UsagePresence.ReasoningTokens, s.clientUsage.ReasoningTokens, frame.UsagePresence.ReasoningTokens, frame.ReasoningTokens, &projected.ReasoningTokens)
+		if projected.UsagePresence.InputTokens && projected.UsagePresence.OutputTokens {
+			if total, ok := anthropicSafeTotal(projected.InputTokens, projected.OutputTokens); ok {
+				projected.TotalTokens = total
+				projected.UsagePresence.TotalTokens = true
+			}
+		}
+		s.clientUsage = projected
 	} else {
 		s.clientUsage = frame
 		s.clientUsageSeen = true
+	}
+	// The increment carries the merged-snapshot total when it advances any
+	// counter: an output-only delta still advances the inclusive total, and
+	// leaving the increment's total absent would strand the collected total
+	// at the stale snapshot from the start frame. A pure-repeat increment
+	// (no surviving presence) stays empty and is dropped below.
+	if inc.UsagePresence.Any() && s.clientUsage.UsagePresence.InputTokens && s.clientUsage.UsagePresence.OutputTokens {
+		if total, ok := anthropicSafeTotal(s.clientUsage.InputTokens, s.clientUsage.OutputTokens); ok {
+			inc.TotalTokens = total
+			inc.UsagePresence.TotalTokens = true
+		}
 	}
 	// TotalTokens is derived from input+output, not an independent quantity: a
 	// frame contributing only a total carries no new quantitative information
@@ -593,6 +639,16 @@ func mergeAnthropicUsageSnapshot(previous, next aipapi.Event) aipapi.Event {
 	copyCounter(next.UsagePresence.CacheWriteTokens, next.CacheWriteTokens, &out.CacheWriteTokens, &out.UsagePresence.CacheWriteTokens)
 	copyCounter(next.UsagePresence.ReasoningTokens, next.ReasoningTokens, &out.ReasoningTokens, &out.UsagePresence.ReasoningTokens)
 	copyCounter(next.UsagePresence.TotalTokens, next.TotalTokens, &out.TotalTokens, &out.UsagePresence.TotalTokens)
+	// The merged snapshot owns the total: a later output-only frame carries
+	// no total of its own, so copying frame counters alone would leave the
+	// snapshot total at the earlier frame's partial sum. Recompute it from
+	// the merged input+output whenever both are established.
+	if out.UsagePresence.InputTokens && out.UsagePresence.OutputTokens {
+		if total, ok := anthropicSafeTotal(out.InputTokens, out.OutputTokens); ok {
+			out.TotalTokens = total
+			out.UsagePresence.TotalTokens = true
+		}
+	}
 	if strings.TrimSpace(next.Accounting.ProviderRequestID) != "" {
 		out.Accounting.ProviderRequestID = strings.TrimSpace(next.Accounting.ProviderRequestID)
 	}

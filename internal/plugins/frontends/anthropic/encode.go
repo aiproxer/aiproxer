@@ -373,7 +373,9 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 	nextBlockIdx := 0
 	textBlockIdx := -1
 	thinkingBlockIdx := -1
-	thinkingSignature := ""
+	// Accumulate signature deltas in a builder: += on a string copies the
+	// whole prefix per chunk, quadratic at the 8 MiB signature bound.
+	var thinkingSignature strings.Builder
 	toolBlockIdx := make(map[string]int)
 	sawTool := false
 	// Per-stream delta scratch, reused across events: FlushSSEEventJSON
@@ -443,16 +445,16 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 			return nil
 		}
 		idx := thinkingBlockIdx
-		if thinkingSignature != "" {
+		if thinkingSignature.Len() > 0 {
 			d := anthropicSSEDeltaSignature{
 				Type:  "content_block_delta",
 				Index: idx,
-				Delta: anthropicSSESignatureDeltaInner{Type: "signature_delta", Signature: thinkingSignature},
+				Delta: anthropicSSESignatureDeltaInner{Type: "signature_delta", Signature: thinkingSignature.String()},
 			}
 			if err := stream.FlushSSEEventJSON(w, fl, "content_block_delta", &d); err != nil {
 				return err
 			}
-			thinkingSignature = ""
+			thinkingSignature.Reset()
 		}
 		cbStop := anthropicSSEContentBlockStop{Type: "content_block_stop", Index: idx}
 		thinkingBlockIdx = -1
@@ -532,6 +534,13 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 				return false, err
 			}
 		case aipapi.EventReasoningDelta:
+			// A buffered signature terminates the current thinking block;
+			// new reasoning text opens the next block with its own stop.
+			if thinkingSignature.Len() > 0 {
+				if err := closeThinkingBlock(); err != nil {
+					return false, err
+				}
+			}
 			if err := openThinkingBlock(); err != nil {
 				return false, err
 			}
@@ -546,10 +555,10 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 			if err := openThinkingBlock(); err != nil {
 				return false, err
 			}
-			if len(thinkingSignature)+len(ev.Signature) > aipapi.MaxRefStringBytes {
-				return false, fmt.Errorf("anthropic: thinking signature exceeds %d byte limit", aipapi.MaxRefStringBytes)
+			if len(ev.Signature) > aipapi.MaxReasoningSignatureBytes-thinkingSignature.Len() {
+				return false, fmt.Errorf("anthropic: thinking signature exceeds %d byte limit", aipapi.MaxReasoningSignatureBytes)
 			}
-			thinkingSignature += ev.Signature
+			thinkingSignature.WriteString(ev.Signature)
 		case aipapi.EventReasoningOpaqueDelta:
 			if err := closeThinkingBlock(); err != nil {
 				return false, err

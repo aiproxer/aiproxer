@@ -533,7 +533,7 @@ func TestOmitPublication_PrivateCancellationAfterUsageWithdrawsNoFinish(t *testi
 	turn.pipe.streamUsage = accountingstream.New(&pendingRealCollector{
 		callCount: accountingapp.CountResult{InputTokens: 13, TotalTokens: 13},
 		outCount:  accountingapp.CountResult{OutputTokens: 5, TotalTokens: 18},
-	}, accountingstream.Config{})
+	})
 
 	var released []aipapi.Event
 	sawUsage := false
@@ -599,7 +599,16 @@ func omitPubProviderUsage() aipapi.Event {
 	return aipapi.Event{
 		Kind: aipapi.EventUsageDelta, InputTokens: 100, OutputTokens: 50, TotalTokens: 150,
 		UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true, TotalTokens: true},
-		Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative},
+		CostNanoUnits: 99, Currency: "USD", CostSource: string(aipapi.UsageSourceProviderReported), CostPresent: true,
+		RawUsageJSON: `{"provider":"usage"}`,
+		Accounting: aipapi.UsageAccountingMetadata{
+			Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative,
+			ProviderAccountKey: "provider-account-key", ProviderRequestID: "provider-request-id", ProviderChargeID: "provider-charge-id",
+			ServiceContext: "provider-service-context", DedupeKey: "provider-dedupe-key",
+			Tokenizer:                    aipapi.TokenizerRef{Type: "provider-tokenizer", ID: "tok-1", Version: "v1", Source: "provider", ModelUsed: "gpt-test"},
+			InputTokensExcludeCacheRead:  true,
+			InputTokensExcludeCacheWrite: true,
+		},
 	}
 }
 
@@ -653,6 +662,13 @@ func TestOmitPublication_UsageProviderPreservedSynthesizedExcludesOmitted(t *tes
 				}
 			}
 			// Synthesized customer reconstruction only ever saw the kept call.
+			// Settlement reconstructs customer usage only when a frontend-
+			// ingress holder can consume the egress fact, so on the ordinary
+			// route drive that reconstruction explicitly with ingress present.
+			if !private {
+				ctx := withMeteringHolder(context.Background(), frontendIngressHolderForInput(t, nil))
+				_ = turn.pipe.resolveCustomerUsageForTerminal(ctx, turn.pipe.lastAuthorityUsageSnapshot(), requestTerminalFacts{})
+			}
 			counter.mu.Lock()
 			lastIDs, lastBytes := append([]string(nil), counter.lastIDs...), counter.lastBytes
 			counter.mu.Unlock()
@@ -664,25 +680,65 @@ func TestOmitPublication_UsageProviderPreservedSynthesizedExcludesOmitted(t *tes
 			if lastBytes != len(omitPubKeptArgs) {
 				t.Fatalf("customer reconstruction args bytes=%d want kept-only %d (ids=%v)", lastBytes, len(omitPubKeptArgs), lastIDs)
 			}
-			// Exactly one synthesized client usage (input 13 from CountCall)
-			// carries kept-only output; the provider delta (100/50) is separate.
-			synthesized := 0
-			for _, ev := range released {
-				if ev.Kind == aipapi.EventUsageDelta && ev.InputTokens == 13 {
-					synthesized++
-					if ev.OutputTokens != len(omitPubKeptArgs) {
-						t.Fatalf("synthesized usage output=%d want kept-only %d", ev.OutputTokens, len(omitPubKeptArgs))
+			// Exactly one synthesized client usage carries provider-reported
+			// quantities on the ordinary route (100/50) instead of the local
+			// reconstruction (13/kept-only); the provider delta is separate. The
+			// private gated route still refreshes its customer preview from the
+			// accepted candidate content.
+			if !private {
+				synthesized := 0
+				for _, ev := range released {
+					if ev.Kind == aipapi.EventUsageDelta && ev.Accounting.Plane == aipapi.UsagePlaneClientVisible {
+						synthesized++
+						if ev.InputTokens != 100 || ev.OutputTokens != 50 {
+							t.Fatalf("synthesized client usage=%d/%d want provider 100/50", ev.InputTokens, ev.OutputTokens)
+						}
 					}
 				}
-			}
-			if synthesized != 1 {
-				t.Fatalf("synthesized client usage count=%d want 1 (%v)", synthesized, pendingRealLabels(released))
+				if synthesized != 1 {
+					t.Fatalf("synthesized client usage count=%d want 1 (%v)", synthesized, pendingRealLabels(released))
+				}
+			} else {
+				synthesized := 0
+				for _, ev := range released {
+					if ev.Kind == aipapi.EventUsageDelta && ev.InputTokens == 13 {
+						synthesized++
+						if ev.OutputTokens != len(omitPubKeptArgs) {
+							t.Fatalf("synthesized usage output=%d want kept-only %d", ev.OutputTokens, len(omitPubKeptArgs))
+						}
+					}
+				}
+				if synthesized != 1 {
+					t.Fatalf("synthesized client usage count=%d want 1 (%v)", synthesized, pendingRealLabels(released))
+				}
 			}
 			if got := omitPubFinishes(released); len(got) != 1 {
 				t.Fatalf("finishes=%d want 1 (%v)", len(got), pendingRealLabels(released))
 			}
 		})
 	}
+}
+
+func TestOmitPublication_CustomerUsageFallbackNeverImportsProviderUsage(t *testing.T) {
+	t.Parallel()
+
+	policy := &omitReleasePolicy{}
+	counter := &omitUsageCounter{}
+	events := []aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}}
+	events = append(events, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "kept"})
+	events = append(events, omitPubProviderUsage(), aipapi.Event{Kind: aipapi.EventResponseFinished, FinishReason: "stop"})
+	turn := newOmitPubTurn(t, events, nil, policy, counter)
+	turn.attempt.controlCapture, turn.attempt.controlOutcome = nil, nil
+
+	if _, err := turn.drain(t); !errors.Is(err, io.EOF) {
+		t.Fatalf("usage drain err=%v", err)
+	}
+	turn.pipe.bindCustomerUsage(func(context.Context, string, []aipapi.Event) aipapi.Event {
+		return aipapi.Event{}
+	})
+	customer := turn.pipe.resolveCustomerUsageForTerminal(context.Background(), turn.pipe.lastAuthorityUsageSnapshot(), requestTerminalFacts{})
+	assertEmptyCustomerShell(t, customer)
+	assertRuntimeCustomerPlaneClean(t, customer)
 }
 
 // A blank turn left by omission is policy-denied, but the provider usage the

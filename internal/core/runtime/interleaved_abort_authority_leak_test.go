@@ -21,12 +21,9 @@ import (
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/completion"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
@@ -46,20 +43,13 @@ import (
 // This stages that exact window: the executor open succeeds and reserves
 // "reservation-executor-abort", then handoffAborted returns io.EOF (the combined stream is
 // marked finished) before any Recv, routing into the abort branch. The executor-leg
-// reservation must be released with ReleaseKindSwallowed (no client-facing output was
+// reservation must be released with swallowed disposition (no client-facing output was
 // produced before the abort), matching the sibling L1/L8 release sites.
 func TestInterleavedAbortExecutorHandoff_ReleasesExecutorLegAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-executor-abort",
-			ReservedAmount: authorityInputAmount(9),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-executor-abort", 9),
 	}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 	_ = ex
@@ -89,10 +79,10 @@ func TestInterleavedAbortExecutorHandoff_ReleasesExecutorLegAuthority(t *testing
 		t.Fatalf("settle calls = %d, want %d (executor-leg reservation must settle on abort, not leak)", got, want)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "reservation-executor-abort" {
-		t.Fatalf("settled reservation ID = %q, want reservation-executor-abort (the executor-leg reservation)", settle.ReservationID)
+	if testSettlementReservationID(settle) != "reservation-executor-abort" {
+		t.Fatalf("settled reservation ID = %q, want reservation-executor-abort (the executor-leg reservation)", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed (no client-facing output was produced before the abort)", settle.Kind)
 	}
 }
@@ -101,22 +91,12 @@ func TestInterleavedThinkerError_FinalizesAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-thinker-error",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-thinker-error", 5),
 	}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 	installTestTurnTerminal(from)
 	from.terminal.setInterleavedThinker()
-	testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}, testAttemptSession(from).cand)
+	testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), testAttemptSession(from).cand)
 
 	testStoreInner(from, aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventError, ErrorCode: "thinker_failed", ErrorMessage: "thinker-failed"},
@@ -138,22 +118,12 @@ func TestInterleavedThinkerEOF_Truncated_NoContinuation(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-thinker-truncated",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-thinker-truncated", 5),
 	}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 	installTestTurnTerminal(from)
 	from.terminal.setInterleavedThinker()
-	testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}, testAttemptSession(from).cand)
+	testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), testAttemptSession(from).cand)
 
 	// Truncated thinker EOF: no response_finished, so the request accounting claim stays false.
 	testStoreInner(from, aipapi.NewFixedEventStream(nil))
@@ -186,22 +156,12 @@ func TestInterleavedThinkerCancel_FinalizesAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-thinker-cancel",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-thinker-cancel", 5),
 	}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 	installTestTurnTerminal(from)
 	from.terminal.setInterleavedThinker()
-	testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}, testAttemptSession(from).cand)
+	testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), testAttemptSession(from).cand)
 	testStoreInner(from, aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
 	}))
@@ -218,28 +178,12 @@ func TestInterleavedThinkerResponseFinished_OpensContinuation(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-executor-continue",
-			ReservedAmount: authorityInputAmount(9),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-executor-continue", 9),
 	}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 	installTestTurnTerminal(from)
 	from.terminal.setInterleavedThinker()
-	testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-		admissionInput: testAuthorityAdmissionInput(5),
-		admissionResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-thinker-ok",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-	}, testAttemptSession(from).cand)
+	testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(testReserveInputDecision("reservation-thinker-ok", 5)), testAttemptSession(from).cand)
 	testStoreInner(from, aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseFinished},
 	}))
@@ -311,14 +255,7 @@ func setupInterleavedAssignedExecutorGate(t *testing.T) (
 	t.Helper()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-executor-assigned",
-			ReservedAmount: authorityInputAmount(9),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-executor-assigned", 9),
 	}
 	capture := &abortJoinCapture{}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
@@ -352,16 +289,7 @@ func setupInterleavedAssignedExecutorGate(t *testing.T) (
 	installTestTurnTerminal(from)
 	from.terminal.setInterleavedThinker()
 	installTestTurnTerminal(from)
-	testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-		admissionInput: testAuthorityAdmissionInput(5),
-		admissionResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-thinker-assigned",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-	}, testAttemptSession(from).cand)
+	testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(testReserveInputDecision("reservation-thinker-assigned", 5)), testAttemptSession(from).cand)
 	testStoreInner(from, aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseFinished},
 	}))
@@ -513,13 +441,7 @@ func TestInterleavedLifecycle_ExactSingleExecution_AbortCancelClose(t *testing.T
 	t.Run("thinker_close_exact_once", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-thinker-close",
-				ReservedAmount: authorityInputAmount(5),
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("res-thinker-close", 5),
 		}
 		capture := &abortJoinCapture{}
 		ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
@@ -536,10 +458,7 @@ func TestInterleavedLifecycle_ExactSingleExecution_AbortCancelClose(t *testing.T
 		installTestTurnTerminal(from)
 		from.terminal.setInterleavedThinker()
 		bindTurnTerminalRuntime(from.terminal, ex)
-		testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(5),
-			admissionResult: auth.admitResult,
-		}, testAttemptSession(from).cand)
+		testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), testAttemptSession(from).cand)
 
 		s := newHiddenInterleavedStream(from, nil, interleavedstate.State{})
 		if err := s.Close(); err != nil {
@@ -561,13 +480,7 @@ func TestInterleavedLifecycle_ExactSingleExecution_AbortCancelClose(t *testing.T
 	t.Run("thinker_cancel_exact_once", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-thinker-cancel",
-				ReservedAmount: authorityInputAmount(5),
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("res-thinker-cancel", 5),
 		}
 		capture := &abortJoinCapture{}
 		ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
@@ -584,10 +497,7 @@ func TestInterleavedLifecycle_ExactSingleExecution_AbortCancelClose(t *testing.T
 		installTestTurnTerminal(from)
 		from.terminal.setInterleavedThinker()
 		bindTurnTerminalRuntime(from.terminal, ex)
-		testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(5),
-			admissionResult: auth.admitResult,
-		}, testAttemptSession(from).cand)
+		testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), testAttemptSession(from).cand)
 
 		s := newHiddenInterleavedStream(from, nil, interleavedstate.State{})
 		_ = s.Cancel(context.Background(), aipapi.CancelCause{Kind: aipapi.CancelClientGone})
@@ -607,13 +517,7 @@ func TestInterleavedLifecycle_ExactSingleExecution_AbortCancelClose(t *testing.T
 	t.Run("abort_executor_handoff_exact_once", func(t *testing.T) {
 		t.Parallel()
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-exec-abort",
-				ReservedAmount: authorityInputAmount(9),
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("res-exec-abort", 9),
 		}
 		capture := &abortJoinCapture{}
 		ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
@@ -630,15 +534,7 @@ func TestInterleavedLifecycle_ExactSingleExecution_AbortCancelClose(t *testing.T
 		installTestTurnTerminal(from)
 		from.terminal.setInterleavedThinker()
 		bindTurnTerminalRuntime(from.terminal, ex)
-		testAttemptSession(from).authority = ex.newAttemptAuthorityLifecycle(attemptAuthorityState{
-			admissionInput: testAuthorityAdmissionInput(5),
-			admissionResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "res-thinker-ok",
-				ReservedAmount: authorityInputAmount(5),
-			},
-		}, testAttemptSession(from).cand)
+		testAttemptSession(from).authority = testAuthorityLifecycle(ex, testAuthorityStateForDecision(testReserveInputDecision("res-thinker-ok", 5)), testAttemptSession(from).cand)
 		testStoreInner(from, aipapi.NewFixedEventStream([]aipapi.Event{
 			{Kind: aipapi.EventResponseFinished},
 		}))
@@ -763,7 +659,7 @@ func TestExecutorConfiguredUsageRetainsSharedBaselines(t *testing.T) {
 			counter := &payloadLifetimeCounter{blob: blob}
 			ex, _, _ := newAuthorityRuntimeTestExecutor(t, nil)
 			ex.Bus = hooks.New(hooks.Config{SubmitHooks: []sdkhooks.SubmitHook{inlinePayloadSubmitHook{}}})
-			ex.StreamUsage = accountingstream.New(counter, accountingstream.Config{})
+			ex.StreamUsage = accountingstream.New(counter)
 			backend := ex.Backends["backend-1"]
 			backend.Open = func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				return testExecutorTextStream("answer"), nil

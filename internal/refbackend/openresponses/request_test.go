@@ -179,7 +179,7 @@ func TestCheckExpected_Assertions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := fakeRequest("POST", "/v1/responses", "application/json", "Bearer sk")
+	r := fakeRequest("/v1/responses", "Bearer sk")
 
 	exp := ExpectedRequest{
 		Method: "POST", PathSuffix: "/responses", ContentType: "application/json",
@@ -211,7 +211,7 @@ func TestCheckCompactExpected_Assertions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := fakeRequest("POST", "/responses/compact", "application/json", "Bearer sk")
+	r := fakeRequest("/responses/compact", "Bearer sk")
 	exp := ExpectedRequest{
 		Method: "POST", PathSuffix: "/responses/compact", ContentType: "application/json",
 		Model: "m", MinInputItems: 1, MaxInputItems: 1,

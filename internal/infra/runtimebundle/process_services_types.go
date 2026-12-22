@@ -88,7 +88,6 @@ type ProcessServices struct {
 	CandidateHealth       policy.CandidateHealth
 	ExtensionState        aipstate.Store
 	MeteringRecorder      metering.Recorder
-	UsageAuthority        usagelimit.Authority
 	ingressAdmission      usagelimit.IngressAdmission
 	Concurrency           *concurrencyapp.Service
 	SnapshotGeneration    *snapshotgen.Publisher

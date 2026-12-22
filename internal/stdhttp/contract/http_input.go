@@ -60,7 +60,6 @@ type HTTPSecurityInput struct {
 	KeepaliveWheel       *stream.TimerWheel
 	IdentityBlocks       *coreauth.BlockSet
 	SecureSessionStore   ssessiondiag.Store
-	UsageAuthority       cpadmin.AccountingAuthorityQueries
 	ConcurrencyAuthority cpadmin.ConcurrencyAuthorityQueries
 	GeoIP                GeoIPSecurityInput
 	SelfDefense          SelfDefenseSecurityInput

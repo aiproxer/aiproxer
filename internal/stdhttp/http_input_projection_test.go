@@ -53,7 +53,6 @@ func TestStandardHTTPInput_mapsInventoryFieldsOnce(t *testing.T) {
 	cpQueries := &controlplane.QueryService{}
 	readiness := &controlplane.ReadinessReportService{}
 	tokenAdmin := &accountingapp.Service{}
-	usage := authorityReadyFake()
 	concurrency := &concurrencyapp.Service{}
 	adminMounts := []AdminMount{{Path: "/admin/probe", Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}}
 	catalog := &modelcatalog.CatalogRuntime{}
@@ -77,7 +76,6 @@ func TestStandardHTTPInput_mapsInventoryFieldsOnce(t *testing.T) {
 		Core: HTTPCoreInput{Executor: exec},
 		Security: HTTPSecurityInput{
 			HTTPAuthProviders:    httpcontract.CloneHTTPAuthProviders(providers),
-			UsageAuthority:       usage,
 			ConcurrencyAuthority: cpadmin.AdaptConcurrencyAuthorityQueries(concurrency),
 		},
 		Operations: HTTPOperationsInput{
@@ -109,7 +107,7 @@ func TestStandardHTTPInput_mapsInventoryFieldsOnce(t *testing.T) {
 		t.Fatal("Core.Executor not projected")
 	}
 	// Security
-	if len(got.Security.HTTPAuthProviders) != 1 || got.Security.UsageAuthority != usage || got.Security.ConcurrencyAuthority != concurrency {
+	if len(got.Security.HTTPAuthProviders) != 1 || got.Security.ConcurrencyAuthority != concurrency {
 		t.Fatalf("Security projection incomplete: %+v", got.Security)
 	}
 	if got.Security.SecureSessionStore != nil {
@@ -434,7 +432,7 @@ func TestNoLegacyBuiltCompatibilitySymbols(t *testing.T) {
 			switch fd.Name.Name {
 			case "mountMetrics", "mountDiagnostics", "mountModelCatalogDiagnostics",
 				"mountModelInventoryDiagnostics", "mountSecureSessionDiagnostics",
-				"mountAccountingAdmin", "mountControlPlaneQuery", "mountAccountingAuthorityQuery",
+				"mountAccountingAdmin", "mountControlPlaneQuery",
 				"MountBundledFrontends", "mountALegCancel",
 				"stackHTTPHandler", "prepareStandardHandler", "ComposeStandardHTTP":
 			default:
@@ -592,33 +590,14 @@ func TestStandardHTTPInput_typedNilAuthoritiesLeaveOptionalRoutesDisabled(t *tes
 	if got.Security.ConcurrencyAuthority != nil {
 		t.Fatal("typed-nil authorities must remain nil after projection")
 	}
-	// The accounting-authority projection moved to the runtimebundle adapter
-	// (task 4.2); a nil UsageAuthority must leave the routes unmounted.
-	// Config that would mount authority routes if UsageAuthority were non-nil.
-	cfg := &config.Config{
-		Diagnostics: config.DiagnosticsConfig{SharedSecret: "test-secret"},
-		Accounting: config.AccountingConfig{
-			Authority: config.AccountingAuthorityConfig{
-				Enabled: true,
-				Query: config.AccountingAuthorityQueryConfig{
-					Enabled:    true,
-					PathPrefix: "/authority",
-				},
-			},
-		},
-	}
-	mux := http.NewServeMux()
-	mountAccountingAuthorityQuery(accountingAuthorityQueryMount{
-		LogCtx:     context.Background(),
-		Mux:        mux,
-		Cfg:        cfg,
-		Log:        nil,
-		Security:   got.Security,
-		Operations: got.Operations,
+	h := cpadmin.NewConcurrencyAuthorityHandler(cpadmin.ConcurrencyOptions{
+		Service: got.Security.ConcurrencyAuthority,
 	})
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/authority/status", nil))
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("status=%d want 404 (route unmounted for nil authority)", rr.Code)
+	for _, path := range []string{"/leases/status", "/leases", "/leases/capacity"} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("%s status=%d want 404 (route unmounted for nil authority)", path, rr.Code)
+		}
 	}
 }

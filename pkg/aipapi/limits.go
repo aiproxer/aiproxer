@@ -48,12 +48,26 @@ const (
 	MaxEventDiagMessageBytes = 4 << 20           // WarningMessage, ErrorMessage per event
 	MaxEventCodeFieldBytes   = MaxRefStringBytes // WarningCode, ErrorCode when non-empty
 
-	MaxReasoningDialectBytes    = MaxRefStringBytes
-	MaxReasoningTextBytes       = MaxPartTextBytes
-	MaxReasoningSignatureBytes  = MaxRefStringBytes
+	MaxReasoningDialectBytes = MaxRefStringBytes
+	MaxReasoningTextBytes    = MaxPartTextBytes
+	// Signatures are provider-minted opaque tokens (like EncryptedContent),
+	// not ref strings: align with the opaque carrier cap so a standard-
+	// compliant provider signature is never rejected by a tighter local bound.
+	MaxReasoningSignatureBytes  = MaxPartJSONBytes
 	MaxReasoningOpaqueBytes     = MaxPartJSONBytes
 	MaxReasoningPartsPerMessage = MaxPartsPerMessage
-	MaxReasoningBytesPerCall    = MaxPartTextBytes
+	// The aggregate bounds summed canonical reasoning carriers
+	// (ReasoningPayloadBytes). For single-carrier reasoning (Chat text,
+	// Anthropic thinking+signature) those carriers are the wire bytes, so
+	// 32 MiB aligns with the frontends' default request-body cap
+	// (reqbody.DefaultMaxBytes): a tighter reasoning-only aggregate would
+	// reject long sessions the transport already admits. Bridged
+	// Responses forms can dual-carry text plus a synthesized opaque
+	// envelope, charging up to roughly twice the wire reasoning bytes,
+	// so their lossless-admission threshold is lower; raising the
+	// aggregate to compensate would raise single-carrier memory
+	// retention without carrier deduplication.
+	MaxReasoningBytesPerCall = 32 << 20
 
 	MaxItems                  = 4_096
 	MaxItemKindBytes          = 64

@@ -40,10 +40,7 @@ type deadlineWriter struct {
 }
 
 func newDeadlineWriter(w http.ResponseWriter, timeout time.Duration) *deadlineWriter {
-	refresh := timeout / 4
-	if refresh > time.Second {
-		refresh = time.Second
-	}
+	refresh := min(timeout/4, time.Second)
 	return &deadlineWriter{
 		ResponseWriter: w,
 		rc:             http.NewResponseController(w),

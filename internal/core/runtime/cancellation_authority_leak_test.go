@@ -7,10 +7,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // TestPersistCancellationBillingUsageAuthorityLeak locks in the fix for the
@@ -26,7 +23,7 @@ import (
 //
 // The fix settles the reservation with the observed usage (Cancellation kind) when
 // usageObserved is true, no-ops when the reservation is already settled, and releases
-// with ReleaseKindLosing when the settle fails (mirroring finalizeResponseFinishedAuthority).
+// with losing disposition when the settle fails (mirroring finalizeResponseFinishedAuthority).
 func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 	t.Parallel()
 
@@ -62,10 +59,7 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 				traceID: "trace-cancel-usage-leak",
 				aLegID:  aLegID,
 			}),
-			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-cancel-usage-leak", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(7),
-				admissionResult: auth.admitResult,
-			}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-cancel-usage-leak", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 			responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{usageDelta}},
 		}
 		// Simulate handleRecvSuccess having processed the EventUsageDelta: this flips
@@ -81,15 +75,8 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 	// error (nil settleErr means settle succeeds).
 	cancelAfterUsageAuth := func(settleErr error) *recordingAuthorityService {
 		return &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  reservationID,
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			settleErr: settleErr,
-			status:    controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision(reservationID, 7),
+			settleErr:   settleErr,
 		}
 	}
 
@@ -104,17 +91,17 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 			t.Fatalf("settle calls = %d, want 1 (cancel after usage must settle the reservation, not leak)", auth.settleCalls.Load())
 		}
 		got := auth.lastSettle()
-		if got.Kind != usagelimit.SettlementKindCancellation {
+		if got.Kind != "cancellation" {
 			t.Fatalf("settle kind = %q, want cancellation", got.Kind)
 		}
 		if !got.ClientCanceled {
 			t.Fatal("expected client canceled settlement")
 		}
-		if got.ReservationID != reservationID {
-			t.Fatalf("settle reservation ID = %q, want %q", got.ReservationID, reservationID)
+		if testSettlementReservationID(got) != reservationID {
+			t.Fatalf("settle reservation ID = %q, want %q", testSettlementReservationID(got), reservationID)
 		}
-		if got.FinalUsage.Value != 5 {
-			t.Fatalf("final usage = %d, want 5 (observed usage delta input tokens, not the admission estimate)", got.FinalUsage.Value)
+		if testSettlementFinalQuantity(got).Value != 5 {
+			t.Fatalf("final usage = %d, want 5 (observed usage delta input tokens, not the admission estimate)", testSettlementFinalQuantity(got).Value)
 		}
 		if auth.releaseCalls.Load() != 0 {
 			t.Fatalf("release calls = %d, want 0 (successful settle must not release)", auth.releaseCalls.Load())
@@ -134,18 +121,15 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 		if auth.settleCalls.Load() != 1 {
 			t.Fatalf("settle calls = %d, want 1 (single failed cancellation settle)", auth.settleCalls.Load())
 		}
-		if got := auth.lastSettle(); got.Kind != usagelimit.SettlementKindCancellation {
+		if got := auth.lastSettle(); got.Kind != "cancellation" {
 			t.Fatalf("settle kind = %q, want cancellation", got.Kind)
 		}
 		if auth.releaseCalls.Load() != 1 {
 			t.Fatalf("release calls = %d, want 1 (reservation must be released when settle failed, not leaked)", auth.releaseCalls.Load())
 		}
 		rel := auth.lastRelease()
-		if rel.Kind != usagelimit.ReleaseKindLosing {
-			t.Fatalf("release kind = %q, want %q", rel.Kind, usagelimit.ReleaseKindLosing)
-		}
-		if rel.ReservationID != reservationID {
-			t.Fatalf("release reservation ID = %q, want %q", rel.ReservationID, reservationID)
+		if testReleaseReservationID(rel) != reservationID {
+			t.Fatalf("release reservation ID = %q, want %q", testReleaseReservationID(rel), reservationID)
 		}
 		if !testAttemptSession(rs).authority.Settled() {
 			t.Fatal("expected authoritySettled=true after fallback release so later handlers cannot double-release")
@@ -164,32 +148,14 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 
 		rs.terminal.persistCancellationBilling(context.Background(), rs.attempt.snapshot(), "client canceled", rs.facts.terminalFacts(), rs.responsePipeline)
 
-		// With authoritative usage available (usageObserved=true) and the reservation
-		// already settled, the cancellation path calls ReconcileAuthoritative instead
-		// of no-op double-settling. The reconcile sends a Final/Authoritative settle
-		// with authoritative Sequence so the store applies an authoritative adjustment,
-		// not a replay of the prior settle.
-		if auth.settleCalls.Load() != 1 {
-			t.Fatalf("settle calls = %d, want 1 (authoritative reconcile on already-settled reservation)", auth.settleCalls.Load())
-		}
-		got := auth.lastSettle()
-		if got.Kind != usagelimit.SettlementKindFinal {
-			t.Fatalf("reconcile settle kind = %q, want final", got.Kind)
-		}
-		if got.Authority != usagelimit.AuthorityLevelAuthoritative {
-			t.Fatalf("reconcile settle authority = %q, want authoritative", got.Authority)
-		}
-		if got.ClientCanceled {
-			t.Fatal("reconcile settle must not carry client canceled (it is an authoritative adjustment)")
-		}
-		if got.ReservationID != reservationID {
-			t.Fatalf("reconcile settle reservation ID = %q, want %q unchanged", got.ReservationID, reservationID)
-		}
-		if got.Sequence != usagelimit.SettlementSequence(usagelimit.SettlementKindFinal, usagelimit.AuthorityLevelAuthoritative) {
-			t.Fatalf("reconcile settle sequence = %d, want authoritative final sequence", got.Sequence)
+		// The built-in usage-authority service is retired; without it the
+		// authoritative reconcile is a no-op. The prior settlement remains terminal
+		// and the cancellation path must not double-settle or release.
+		if auth.settleCalls.Load() != 0 {
+			t.Fatalf("settle calls = %d, want 0 (no built-in authoritative reconcile)", auth.settleCalls.Load())
 		}
 		if auth.releaseCalls.Load() != 0 {
-			t.Fatalf("release calls = %d, want 0 (reconcile must not release)", auth.releaseCalls.Load())
+			t.Fatalf("release calls = %d, want 0", auth.releaseCalls.Load())
 		}
 		if !testAttemptSession(rs).authority.Settled() {
 			t.Fatal("expected authoritySettled to remain true")
@@ -216,14 +182,14 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 			t.Fatalf("settle calls = %d, want 1 (canceled ctx must not prevent settlement)", auth.settleCalls.Load())
 		}
 		got := auth.lastSettle()
-		if got.Kind != usagelimit.SettlementKindCancellation {
+		if got.Kind != "cancellation" {
 			t.Fatalf("settle kind = %q, want cancellation", got.Kind)
 		}
 		if !got.ClientCanceled {
 			t.Fatal("expected client canceled settlement")
 		}
-		if got.FinalUsage.Value != 5 {
-			t.Fatalf("final usage = %d, want 5 (observed usage, not admission estimate)", got.FinalUsage.Value)
+		if testSettlementFinalQuantity(got).Value != 5 {
+			t.Fatalf("final usage = %d, want 5 (observed usage, not admission estimate)", testSettlementFinalQuantity(got).Value)
 		}
 		if auth.releaseCalls.Load() != 0 {
 			t.Fatalf("release calls = %d, want 0 (successful settle must not release)", auth.releaseCalls.Load())
@@ -251,10 +217,6 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 		if auth.releaseCalls.Load() != 1 {
 			t.Fatalf("release calls = %d, want 1 (losing release must run despite canceled ctx, not leak)", auth.releaseCalls.Load())
 		}
-		rel := auth.lastRelease()
-		if rel.Kind != usagelimit.ReleaseKindLosing {
-			t.Fatalf("release kind = %q, want %q", rel.Kind, usagelimit.ReleaseKindLosing)
-		}
 		if !testAttemptSession(rs).authority.Settled() {
 			t.Fatal("expected authoritySettled=true after fallback release despite canceled ctx")
 		}
@@ -266,16 +228,9 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 		// not cancellation), the lifecycle must NOT mark settled so a later
 		// non-canceled finalize can retry (requirement 10.4).
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  reservationID,
-				ReservedAmount: authorityInputAmount(7),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			settleErr:  errors.New("store unavailable"),
-			releaseErr: errors.New("store unavailable"),
-			status:     controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision(reservationID, 7),
+			settleErr:   errors.New("store unavailable"),
+			releaseErr:  errors.New("store unavailable"),
 		}
 		ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 		rs := &retryRecvStream{
@@ -287,10 +242,7 @@ func TestPersistCancellationBillingUsageAuthorityLeak(t *testing.T) {
 				traceID: "trace-store-unavailable",
 				aLegID:  aLegID,
 			}),
-			attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-store-unavailable", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-				admissionInput:  testAuthorityAdmissionInput(7),
-				admissionResult: auth.admitResult,
-			}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+			attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-store-unavailable", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 			responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{usageDelta}},
 		}
 		testAttemptSession(rs).accounting.observeUsage(usageDelta)

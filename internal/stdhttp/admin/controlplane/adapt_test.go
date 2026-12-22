@@ -9,10 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/controlplane"
 )
 
-// The accounting-authority typed-nil projection moved with its adapter to
-// runtimebundle (task 4.2): OSS stdhttp no longer names the concrete
-// usage-authority service. These tests retain the typed-nil contracts of the
-// adapters that stay in this package.
+// These tests retain the typed-nil contracts of the adapters in this package.
 
 func TestAdaptConcurrencyAuthorityQueries_typedNilIsNil(t *testing.T) {
 	t.Parallel()

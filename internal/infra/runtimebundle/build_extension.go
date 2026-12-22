@@ -37,7 +37,7 @@ func buildExtensionRuntime(bctx buildContext, nowFn func() time.Time, execRunner
 }
 
 // assemblePolicyObserverChain builds the policydecision observer chain shared by
-// the runtime snapshot and the usage-authority evidence sink. The control-plane
+// the runtime snapshot and the control-plane policy observer projection. The control-plane
 // policy observer adapter is prepended (when enabled) so authority decisions
 // project into the control-plane ledger as CategoryPolicy events alongside
 // operator-supplied observers. Returns NoopObserver when neither is configured.

@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -67,23 +66,6 @@ func (q *dispatchReadiness) Report(context.Context) (cp.ReadinessReport, error) 
 	return cp.ReadinessReport{}, nil
 }
 
-type dispatchAccounting struct{ calls []any }
-
-func (q *dispatchAccounting) Status(context.Context) (cp.AccountingAuthorityStatus, error) {
-	q.calls = append(q.calls, "status")
-	return cp.AccountingAuthorityStatus{}, nil
-}
-
-func (q *dispatchAccounting) Limits(_ context.Context, v cp.AccountingLimitStatusQuery) (LimitStatusResult, error) {
-	q.calls = append(q.calls, v)
-	return LimitStatusResult{State: QueryStateReady}, nil
-}
-
-func (q *dispatchAccounting) Decisions(_ context.Context, v cp.AccountingDecisionQuery) (DecisionHistoryResult, error) {
-	q.calls = append(q.calls, v)
-	return DecisionHistoryResult{State: QueryStateReady}, nil
-}
-
 type dispatchConcurrency struct{ calls []string }
 
 func (q *dispatchConcurrency) ReadinessDomain(context.Context) (concurrencydomain.Readiness, error) {
@@ -112,13 +94,11 @@ func (q *dispatchLeases) QueryLeases(_ context.Context, v authority.LeaseQuery) 
 
 func TestQueryDispatch_Precedence(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		q, a, ready, svc, leases := &dispatchQueries{}, &dispatchAccounting{}, &dispatchReadiness{}, &dispatchConcurrency{}, &dispatchLeases{}
+		q, ready, svc, leases := &dispatchQueries{}, &dispatchReadiness{}, &dispatchConcurrency{}, &dispatchLeases{}
 		var opts Options
-		var ao AuthorityOptions
 		var co ConcurrencyOptions
 		if enabled {
 			opts = Options{Queries: q, ReadinessReport: ready}
-			ao.Queries = a
 			co.Provider = leases
 			co.Service = svc
 		}
@@ -127,7 +107,6 @@ func TestQueryDispatch_Precedence(t *testing.T) {
 			paths []string
 		}{
 			{NewHandler(opts), []string{"/", "/status", "/readiness", "/sessions", "/attempts", "/usage", "/usage/aggregate", "/policy-audit", "/events"}},
-			{NewAccountingAuthorityHandler(ao), []string{"/", "/status", "/limits", "/decision-history"}},
 			{NewConcurrencyAuthorityHandler(co), []string{"/leases/status", "/leases", "/leases/capacity"}},
 		} {
 			for _, path := range family.paths {
@@ -151,18 +130,17 @@ func TestQueryDispatch_Precedence(t *testing.T) {
 				}
 			}
 		}
-		wantQ, wantA, wantReady, wantSvc, wantLeases := 0, 0, 0, 0, 0
+		wantQ, wantReady, wantSvc, wantLeases := 0, 0, 0, 0
 		if enabled {
 			wantQ = 7
-			wantA = 3
 			wantReady = 1
 			wantSvc = 2
 			wantLeases = 1
 		}
-		if len(q.calls) != wantQ || len(a.calls) != wantA || ready.calls != wantReady || len(svc.calls) != wantSvc || len(leases.calls) != wantLeases {
-			t.Fatalf("unexpected calls: %v %v %v %v %v", q.calls, a.calls, ready.calls, svc.calls, leases.calls)
+		if len(q.calls) != wantQ || ready.calls != wantReady || len(svc.calls) != wantSvc || len(leases.calls) != wantLeases {
+			t.Fatalf("unexpected calls: %v %v %v %v", q.calls, ready.calls, svc.calls, leases.calls)
 		}
-		for _, h := range []http.Handler{NewHandler(opts), NewAccountingAuthorityHandler(ao)} {
+		for _, h := range []http.Handler{NewHandler(opts), NewConcurrencyAuthorityHandler(co)} {
 			for _, method := range []string{"GET", "HEAD", "POST"} {
 				rr := httptest.NewRecorder()
 				h.ServeHTTP(rr, httptest.NewRequest(method, "/unknown", nil))
@@ -246,38 +224,6 @@ func TestQueryDispatch_PageArguments(t *testing.T) {
 			if rr.Code != want || len(q.calls) != before+delta {
 				t.Fatalf("%s limit=%q: %d calls=%d", row.path, limit, rr.Code, len(q.calls)-before)
 			}
-		}
-	}
-	for _, path := range []string{"/limits", "/decision-history"} {
-		q := &dispatchAccounting{}
-		h := NewAccountingAuthorityHandler(AuthorityOptions{Queries: q, DefaultPageSize: 3, MaxPageSize: 7})
-		for _, limit := range []string{"", "0", "7", "8", "-1", "bad"} {
-			rr := httptest.NewRecorder()
-			h.ServeHTTP(rr, httptest.NewRequest("GET", path+"?limit="+limit+"&rule_id=+rule+&cursor=+next+&visibility=custom&backend_id=be&model=m&session_id=session", nil))
-			if limit == "8" || limit == "-1" || limit == "bad" {
-				code := "invalid_query"
-				if limit == "8" {
-					code = "too_broad"
-				}
-				if rr.Code != 400 || rr.Body.String() != fmt.Sprintf("{\"error\":%q}\n", code) {
-					t.Fatalf("authority %s %s: %d %s", path, limit, rr.Code, rr.Body.String())
-				}
-				continue
-			}
-			n := 3
-			if limit == "7" {
-				n = 7
-			}
-			var want any = cp.AccountingLimitStatusQuery{Common: common, RuleID: "rule", Limit: n, Cursor: cursor, Visibility: vis}
-			if path == "/decision-history" {
-				want = cp.AccountingDecisionQuery{Common: common, RuleID: "rule", Limit: n, Cursor: cursor, Visibility: vis}
-			}
-			if rr.Code != 200 || !reflect.DeepEqual(q.calls[len(q.calls)-1], want) {
-				t.Fatalf("authority %s: %d %+v want=%+v", path, rr.Code, q.calls, want)
-			}
-		}
-		if len(q.calls) != 3 {
-			t.Fatalf("authority calls=%d", len(q.calls))
 		}
 	}
 	leases := &dispatchLeases{}

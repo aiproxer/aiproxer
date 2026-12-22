@@ -14,7 +14,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
@@ -111,7 +110,7 @@ func (tx *attemptTx) rejectClampedThinking(ctx context.Context, projected genera
 		admitRes: aipapi.CandidateAdmissionResult{Kind: aipapi.NegotiationReject, ProjectionError: err},
 		facts:    facts,
 	}, "post_output_clamp", tx.failures)
-	tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+	tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, nil, "")
 	return true
 }
 

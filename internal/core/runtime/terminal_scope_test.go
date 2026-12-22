@@ -174,7 +174,7 @@ func TestSessionCloseTerminalizationPreservesFrozenScope(t *testing.T) {
 		gotCall = id
 		return nil
 	}
-	if err := sess.terminalizeForClose("", "", ""); err != nil {
+	if err := sess.terminalizeForClose("", authorityDispositionUnset, ""); err != nil {
 		t.Fatal(err)
 	}
 	if gotCtx == nil {

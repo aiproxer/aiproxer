@@ -7,7 +7,7 @@ optional attachment seams:
 - `RequestRegistrations`
 - `AttemptRegistrations`
 - `ConcurrencyRegistration`
-- `UsageLimits`
+- `IngressAdmission`
 - `AdminMounts`
 - `EnterpriseCapabilities`
 - `MeteringObservationSink`
@@ -43,5 +43,7 @@ the pricing/rate snapshots and the durable money ports at the binding boundary
 instead. Configuration decides whether an attachment exists: every port a host
 does not attach keeps its no-op default. The stock command is the transitional
 case — it still composes the in-tree money path and declares the billing
-capability until that path is relocated, while usage limits are already
-enforced only through an injected port.
+capability until that path is relocated. The retired usage-limit port is gone;
+live request/token limits come from the Enterprise limits subsystem configured
+through `enterprise_limits`, while `IngressAdmission` carries request-stage
+admission into the runtime.

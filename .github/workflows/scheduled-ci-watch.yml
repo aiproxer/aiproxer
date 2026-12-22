@@ -50,9 +50,10 @@ jobs:
             if [[ "$state" != passing ]]; then overall=1; fi
           done <<'LANES'
           enterprise-scheduled-daily.yml 36 24
-          enterprise-scheduled-weekly.yml 204 6
+          enterprise-scheduled-weekly.yml 204 2
           enterprise-scheduled-monthly.yml 804 4
           oss-export-daily.yml 36 1
+          dependabot-sync-enterprise.yml 3 1
           LANES
           echo 'Fresh successful execution is not certification of the current private main tip. Each lane pins trusted main at its own start.' >> "$GITHUB_STEP_SUMMARY"
           exit "$overall"

@@ -13,10 +13,7 @@ import (
 )
 
 func paddedJSONBody(prefix, suffix string, total int) string {
-	pad := total - len(prefix) - len(suffix)
-	if pad < 0 {
-		pad = 0
-	}
+	pad := max(total-len(prefix)-len(suffix), 0)
 	return prefix + strings.Repeat("a", pad) + suffix
 }
 
@@ -91,10 +88,7 @@ func (r *countingBodyReader) Read(p []byte) (int, error) {
 	if r.left == 0 {
 		return 0, io.EOF
 	}
-	n := int64(len(p))
-	if n > r.left {
-		n = r.left
-	}
+	n := min(int64(len(p)), r.left)
 	r.left -= n
 	r.consumed += n
 	return int(n), nil

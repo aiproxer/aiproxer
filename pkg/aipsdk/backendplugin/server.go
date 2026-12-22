@@ -40,6 +40,7 @@ type GRPCServer struct {
 	negotiations   map[string]pendingNegotiation
 	negotiationSeq uint64
 	instances      map[string]*trackedInstance
+	configuring    map[string]struct{}
 }
 
 // pendingNegotiationTTL bounds how long a minted negotiation token stays
@@ -76,6 +77,7 @@ func NewGRPCServer(offer ProtocolOffer, svc Service) *GRPCServer {
 		status:       HealthResponse{Serving: true},
 		negotiations: make(map[string]pendingNegotiation),
 		instances:    make(map[string]*trackedInstance),
+		configuring:  make(map[string]struct{}),
 	}
 	s.leaseCond = sync.NewCond(&s.mu)
 	return s
@@ -193,9 +195,25 @@ func (s *GRPCServer) Configure(ctx context.Context, req *backendpluginv1.Configu
 		s.mu.Unlock()
 		return nil, status.Error(codes.AlreadyExists, ErrInstanceExists.Error())
 	}
+	if _, busy := s.configuring[instanceID]; busy {
+		s.mu.Unlock()
+		return nil, status.Error(codes.AlreadyExists, ErrInstanceExists.Error())
+	}
 	delete(s.negotiations, token)
+	if s.configuring == nil {
+		s.configuring = make(map[string]struct{})
+	}
+	s.configuring[instanceID] = struct{}{}
 	s.mu.Unlock()
 
+	reserving := true
+	defer func() {
+		if reserving {
+			s.mu.Lock()
+			delete(s.configuring, instanceID)
+			s.mu.Unlock()
+		}
+	}()
 	cfg, err := ConfigureRequestFromProto(req, neg)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -207,6 +225,8 @@ func (s *GRPCServer) Configure(ctx context.Context, req *backendpluginv1.Configu
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.configuring, instanceID)
+	reserving = false
 	if _, exists := s.instances[cfg.InstanceID]; exists {
 		_ = inst.Close(ctx)
 		return nil, status.Error(codes.AlreadyExists, ErrInstanceExists.Error())

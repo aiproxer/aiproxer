@@ -57,10 +57,10 @@ func attachAuthorityCoordinators(rt *runtime.AccountingRuntime, prod ProductionO
 		desc := prod.ConcurrencyRegistration.Descriptor
 		concurrencyDesc = &desc
 	}
-	if rt.UsageAuthority == nil && rt.ConcurrencyProvider == nil && !prod.HasAuthorityOverrides() {
+	if rt.ConcurrencyProvider == nil && !prod.HasAuthorityOverrides() {
 		return nil
 	}
-	req, att := runtime.BuildAuthorityCoordinators(rt.UsageAuthority, rt.ConcurrencyProvider)
+	req, att := runtime.BuildAuthorityCoordinators(rt.ConcurrencyProvider)
 	if req == nil && (len(prod.RequestRegistrations) > 0 || rt.ConcurrencyProvider != nil) {
 		req = &authoritycoord.RequestCoordinator{Concurrency: rt.ConcurrencyProvider}
 	}

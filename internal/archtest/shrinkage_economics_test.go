@@ -108,7 +108,6 @@ func TestShrinkage_UsageEconomicsAllowanceAcceptancePredicate(t *testing.T) {
 			"internal/infra/runtimebundle/observation_economic_bridge.go",
 			"internal/infra/runtimebundle/operator_reports.go",
 			"internal/infra/runtimebundle/shadow_v2_compose.go",
-			"internal/stdhttp/admin/billing/operator.go",
 			"pkg/aipruntime/billing.go",
 			"internal/infra/runtimebundle/process_billing.go",
 		},
@@ -160,7 +159,7 @@ func TestShrinkage_UsageEconomicsAllowanceAcceptancePredicate(t *testing.T) {
 func TestShrinkage_UsageEconomicsOverlapGuardCatchesClaimedPath(t *testing.T) {
 	t.Parallel()
 	clean := map[string]string{"internal/infra/runtimebundle/process_services.go": "Connector"}
-	if msg := growthAllowlistOverlap(growthSpec(t, "Usage economics").files[:7], clean); msg != "" {
+	if msg := growthAllowlistOverlap(growthSpec(t, "Usage economics").files[:6], clean); msg != "" {
 		t.Fatalf("disjoint allowlist must pass, got %q", msg)
 	}
 	conflict := map[string]string{

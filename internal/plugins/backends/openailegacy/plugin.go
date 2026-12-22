@@ -21,6 +21,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/chatreasoning"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
@@ -83,13 +84,20 @@ func New(cfg Config) execbackend.Backend {
 	official := openaicaps.IsOfficialEndpoint(cfg.BaseURL)
 	logprobsModels := slices.Clone(cfg.LogprobsModels)
 	nativeProtocol, nativeEndpoint, nativeOrigin := "", "", ""
-	// The ordered Chat consumer accepts bare reasoning items only in the
-	// Chat text dialect (see orderedChatGroup), so declare that item
-	// dialect. Model gating stays with reasoning replay support: without
-	// it the reasoning-dialect obligation still rejects or strips.
-	dialectSupport := aipapi.DialectSupport{
-		ItemDialects: []aipapi.DialectRequirement{{Kind: "item", Dialect: string(aipapi.ReasoningDialectOpenAIChatTextV1)}},
+	// The ordered Chat consumer accepts bare reasoning items in the
+	// Chat text dialect natively and in the plaintext-bridgeable
+	// foreign dialects after the shared bridge runs in ParamsForCall
+	// (see orderedChatGroup), so declare those item dialects. The
+	// declaration is the coarse half of admission: model gating and
+	// per-call bridgeability stay with reasoning replay support
+	// (ChatReplaySupportForCall), whose dialects must also match for a
+	// lossless verdict — without them the reasoning-dialect obligation
+	// still rejects or strips. Capsule dialects are never declared.
+	itemDialects := []aipapi.DialectRequirement{{Kind: "item", Dialect: string(aipapi.ReasoningDialectOpenAIChatTextV1)}}
+	for _, d := range chatreasoning.BridgeableDialects() {
+		itemDialects = append(itemDialects, aipapi.DialectRequirement{Kind: "item", Dialect: string(d)})
 	}
+	dialectSupport := aipapi.DialectSupport{ItemDialects: itemDialects}
 	if official {
 		nativeProtocol, nativeEndpoint, nativeOrigin = "openai", "/v1/chat/completions", DefaultBaseURL
 		dialectSupport.ExtensionTypes = []aipapi.ExtensionRequirement{{Namespace: "call", Type: openaicontrols.ResponsesStore}}
@@ -141,7 +149,7 @@ func New(cfg Config) execbackend.Backend {
 			return support
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
-			return openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorChat, resolveModel(cand, call), prefixes)
+			return openaicaps.ChatReplaySupportForCall(call, openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorChat, resolveModel(cand, call), prefixes))
 		},
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if ctx == nil {

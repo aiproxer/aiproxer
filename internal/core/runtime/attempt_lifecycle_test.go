@@ -17,10 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 type nonCooperativeAttemptStream struct {
@@ -218,14 +215,7 @@ func (s *closeReplacementRaceStream) Close() error {
 // cleaned up as an ephemeral attempt.
 func TestRetryRecvStreamCloseDuringReplacementOpenDoesNotPublishAttempt(t *testing.T) {
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "replacement-reservation",
-			ReservedAmount: authorityInputAmount(8),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("replacement-reservation", 8),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	budget := &attemptBudget{max: 3}
@@ -253,12 +243,7 @@ func TestRetryRecvStreamCloseDuringReplacementOpenDoesNotPublishAttempt(t *testi
 		return replacementStream, nil
 	}
 
-	oldAdmission := auth.admitResult
-	oldAdmission.ReservationID = "old-reservation"
-	oldAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(8),
-		admissionResult: oldAdmission,
-	}
+	oldAuthority := testAuthorityStateForDecision(testDecisionWithHandle(auth.admitResult, "old-reservation"))
 	terminal := newTurnTerminal()
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
@@ -364,7 +349,7 @@ func TestRetryRecvStreamCloseDuringReplacementOpenDoesNotPublishAttempt(t *testi
 	}
 	containsSettle := func(id string) bool {
 		for _, input := range settles {
-			if input.ReservationID == id {
+			if testSettlementReservationID(input) == id {
 				return true
 			}
 		}
@@ -372,7 +357,7 @@ func TestRetryRecvStreamCloseDuringReplacementOpenDoesNotPublishAttempt(t *testi
 	}
 	containsRelease := func(id string) bool {
 		for _, input := range releases {
-			if input.ReservationID == id {
+			if testReleaseReservationID(input) == id {
 				return true
 			}
 		}
@@ -387,14 +372,7 @@ func TestRetryRecvStreamCloseDuringReplacementOpenDoesNotPublishAttempt(t *testi
 
 func TestRetryRecvStreamCloseDuringReplacementOpen_AppendsReplacementLegExactlyOnce(t *testing.T) {
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "replacement-reservation",
-			ReservedAmount: authorityInputAmount(8),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("replacement-reservation", 8),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	wireDummyBilling(ex)
@@ -434,12 +412,7 @@ func TestRetryRecvStreamCloseDuringReplacementOpen_AppendsReplacementLegExactlyO
 		return replacementStream, nil
 	}
 
-	oldAdmission := auth.admitResult
-	oldAdmission.ReservationID = "old-reservation"
-	oldAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(8),
-		admissionResult: oldAdmission,
-	}
+	oldAuthority := testAuthorityStateForDecision(testDecisionWithHandle(auth.admitResult, "old-reservation"))
 	terminal := newTurnTerminal()
 	bindTurnTerminalRuntime(terminal, ex)
 	callID, err := usageevidence.NewBillingCallID()

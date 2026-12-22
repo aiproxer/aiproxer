@@ -25,7 +25,7 @@ func TestBuildCreateSkeleton_ItemLengthErrorKeepsIdentity2886(t *testing.T) {
 		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "answer"}},
 	}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}}
-	_, err := buildCreateSkeleton("my-or", testSpec(), call, cand, false, func([]byte) (int, error) {
+	_, err := buildCreateSkeleton(context.Background(), "my-or", testSpec(), call, cand, false, func([]byte) (int, error) {
 		return 0, context.Canceled
 	})
 	if err == nil {

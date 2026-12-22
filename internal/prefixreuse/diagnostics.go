@@ -68,10 +68,7 @@ func (s *Store) probeScope(ctx context.Context, in ProbeInput, probe ScopeProbe)
 	}
 	start := s.cfg.Now()
 	proof, ok := probe(ctx, in)
-	duration := s.cfg.Now().Sub(start)
-	if duration < 0 {
-		duration = 0
-	}
+	duration := max(s.cfg.Now().Sub(start), 0)
 	s.cfg.ObserveProbe(duration)
 	return proof, ok
 }

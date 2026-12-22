@@ -25,7 +25,6 @@ func EvaluateEconomicControlReady(report ReadinessReport) (bool, string) {
 		ReadinessComponentRequestCoordinator,
 		ReadinessComponentAttemptCoordinator,
 		ReadinessComponentConcurrencyAuthority,
-		ReadinessComponentUsageAuthority,
 		ReadinessComponentMeteringJournal,
 		ReadinessComponentTerminalRecovery,
 	}

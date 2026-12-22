@@ -375,7 +375,7 @@ func backendUpstreamErrorCell(familyID string) func(t *testing.T) {
 				TransportMode: aipapi.TransportModeStreaming,
 			},
 		}
-		events, openErr := driveBackendTerminal(t, familyID, srv, probe, call)
+		events, openErr := driveBackendTerminal(t, familyID, srv, call)
 		if probe.RequestCount() != 1 {
 			t.Fatalf("%s upstream_error: upstream calls=%d, want 1", familyID, probe.RequestCount())
 		}
@@ -427,7 +427,7 @@ func backendUsageCell(familyID string) func(t *testing.T) {
 				TransportMode: aipapi.TransportModeNonStreaming,
 			},
 		}
-		events, openErr := driveBackendTerminal(t, familyID, srv, probe, call)
+		events, openErr := driveBackendTerminal(t, familyID, srv, call)
 		if openErr != nil {
 			t.Fatalf("%s usage_reported: open: %v", familyID, openErr)
 		}
@@ -469,7 +469,7 @@ func backendOpenResponsesCompatErrorCell(t *testing.T) {
 		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeNonStreaming},
 	}
-	events, openErr := driveBackendTerminal(t, standardplugins.CustomOpenResponsesCompatibleID, srv, probe, call)
+	events, openErr := driveBackendTerminal(t, standardplugins.CustomOpenResponsesCompatibleID, srv, call)
 	if probe.RequestCount() != 1 {
 		t.Fatalf("custom-openresponses-compatible upstream_error: upstream calls=%d, want 1", probe.RequestCount())
 	}
@@ -492,7 +492,7 @@ func backendOpenResponsesCompatUsageCell(t *testing.T) {
 		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeNonStreaming},
 	}
-	events, openErr := driveBackendTerminal(t, standardplugins.CustomOpenResponsesCompatibleID, srv, probe, call)
+	events, openErr := driveBackendTerminal(t, standardplugins.CustomOpenResponsesCompatibleID, srv, call)
 	if openErr != nil {
 		t.Fatalf("custom-openresponses-compatible usage_reported: open: %v", openErr)
 	}
@@ -527,7 +527,7 @@ func backendSystemOneErrorCell(t *testing.T) {
 	}, Invocation: aipapi.Invocation{
 		Operation: aipapi.OperationDecisionEvaluate, DeliveryMode: aipapi.DeliveryModeNonStreaming, TransportMode: aipapi.TransportModeNonStreaming,
 	}}
-	events, openErr := driveBackendTerminal(t, standardplugins.CustomSystemOneCompatibleID, srv, probe, call)
+	events, openErr := driveBackendTerminal(t, standardplugins.CustomSystemOneCompatibleID, srv, call)
 	if probe.RequestCount() != 1 {
 		t.Fatalf("custom-systemone-compatible upstream_error: upstream calls=%d, want 1", probe.RequestCount())
 	}
@@ -557,7 +557,7 @@ func backendSystemOneUsageCell(t *testing.T) {
 	}, Invocation: aipapi.Invocation{
 		Operation: aipapi.OperationDecisionEvaluate, DeliveryMode: aipapi.DeliveryModeNonStreaming, TransportMode: aipapi.TransportModeNonStreaming,
 	}}
-	events, openErr := driveBackendTerminal(t, standardplugins.CustomSystemOneCompatibleID, srv, probe, call)
+	events, openErr := driveBackendTerminal(t, standardplugins.CustomSystemOneCompatibleID, srv, call)
 	if openErr != nil {
 		t.Fatalf("custom-systemone-compatible usage_reported: open: %v", openErr)
 	}
@@ -608,7 +608,7 @@ func backendTerminalAlways500(kind string) http.Handler {
 	})
 }
 
-func driveBackendTerminal(t *testing.T, familyID string, srv *httptest.Server, probe *standardProbe, call aipapi.Call) ([]aipapi.Event, error) {
+func driveBackendTerminal(t *testing.T, familyID string, srv *httptest.Server, call aipapi.Call) ([]aipapi.Event, error) {
 	t.Helper()
 	keys := standardplugins.UpstreamAPIKeys{OpenAI: []string{"test-openai"}, Anthropic: []string{"test-anthropic"}, Gemini: []string{"test-gemini"}, AlibabaTokenPlan: []string{"test-alibaba"}}
 	reg := pluginreg.NewRegistry()
@@ -700,7 +700,7 @@ func backendLimitCell(familyID string) func(t *testing.T) {
 				TransportMode: aipapi.TransportModeNonStreaming,
 			},
 		}
-		events, openErr := driveBackendTerminal(t, familyID, srv, probe, call)
+		events, openErr := driveBackendTerminal(t, familyID, srv, call)
 		if openErr != nil {
 			t.Fatalf("%s output_limit: open: %v", familyID, openErr)
 		}
@@ -829,7 +829,7 @@ func driveBackendTerminalCall(t *testing.T, familyID string, withTools bool) []a
 	if withTools {
 		call.Tools = []aipapi.ToolDef{{Name: "weather", Parameters: []byte(`{"type":"object"}`)}}
 	}
-	events, openErr := driveBackendTerminal(t, familyID, srv, probe, call)
+	events, openErr := driveBackendTerminal(t, familyID, srv, call)
 	if openErr != nil {
 		t.Fatalf("%s: open: %v", familyID, openErr)
 	}
@@ -885,7 +885,7 @@ func backendRefusalCell(familyID string) func(t *testing.T) {
 				TransportMode: aipapi.TransportModeNonStreaming,
 			},
 		}
-		events, openErr := driveBackendTerminal(t, familyID, srv, probe, call)
+		events, openErr := driveBackendTerminal(t, familyID, srv, call)
 		if openErr != nil {
 			t.Fatalf("%s content_filter: open: %v", familyID, openErr)
 		}
@@ -1023,7 +1023,7 @@ func backendEmptyCell(familyID string) func(t *testing.T) {
 					TransportMode: mode,
 				},
 			}
-			events, openErr := driveBackendTerminal(t, familyID, srv, probe, call)
+			events, openErr := driveBackendTerminal(t, familyID, srv, call)
 			if openErr != nil {
 				t.Fatalf("%s empty_turn %s: open: %v", familyID, mode, openErr)
 			}

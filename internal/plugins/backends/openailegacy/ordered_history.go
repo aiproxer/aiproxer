@@ -48,7 +48,18 @@ func buildOrderedChatMessages(call *aipapi.Call) ([]openai.ChatCompletionMessage
 		if err != nil {
 			return nil, fmt.Errorf("openailegacy: Items[%d]: %w", i, err)
 		}
-		if isBareReasoningGroup(group) {
+		if isBareReasoningGroup(group) || (group[0].MessageEnvelope == nil && isReasoningOnlyAssistantMessage(message, calls)) {
+			// An unenveloped reasoning-only assistant group (for
+			// example a Responses reasoning input item decoded by
+			// the frontend as an embedded reasoning-only assistant
+			// message) defers exactly like a bare reasoning item:
+			// its parts fold onto the following assistant turn
+			// below, emit as their own turn before a non-assistant
+			// group, or stay their own turn at the tail. Mixed
+			// groups never reach this branch. Envelope-grouped
+			// reasoning-only turns keep their own turn: the
+			// envelope is original-message provenance, not a
+			// bare item awaiting its assistant turn.
 			pendingReasoning = append(pendingReasoning, message.Parts...)
 			i += count
 			continue
@@ -60,8 +71,9 @@ func buildOrderedChatMessages(call *aipapi.Call) ([]openai.ChatCompletionMessage
 			// on that turn's assistant message (strict thinking-mode
 			// backends require reasoning_content on the tool-calling
 			// message itself), so fold instead of inventing a separate
-			// reasoning-only turn. Envelope-grouped client messages are
-			// already single groups and never reach this path.
+			// reasoning-only turn. Envelope-grouped reasoning-only
+			// turns never defer into pendingReasoning, so they
+			// never reach this fold as the folded side.
 			message.Parts = append(append([]aipapi.Part{}, pendingReasoning...), message.Parts...)
 			pendingReasoning = nil
 		} else if err := emitPendingReasoning(); err != nil {
@@ -92,6 +104,18 @@ func buildOrderedChatMessages(call *aipapi.Call) ([]openai.ChatCompletionMessage
 
 func isBareReasoningGroup(group []aipapi.Item) bool {
 	return len(group) == 1 && group[0].Kind == aipapi.ItemKindReasoning && group[0].MessageEnvelope == nil
+}
+
+func isReasoningOnlyAssistantMessage(message aipapi.Message, calls []openai.ChatCompletionMessageToolCallUnionParam) bool {
+	if message.Role != aipapi.RoleAssistant || message.Name != nil || len(calls) != 0 || len(message.Parts) == 0 {
+		return false
+	}
+	for _, part := range message.Parts {
+		if part.Kind != aipapi.PartReasoning {
+			return false
+		}
+	}
+	return true
 }
 
 func orderedChatGroup(group []aipapi.Item) (aipapi.Message, []openai.ChatCompletionMessageToolCallUnionParam, error) {

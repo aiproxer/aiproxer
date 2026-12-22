@@ -216,25 +216,34 @@ func TestBridgeOpenResponsesReasoningPart_IDExceedsLimit2886(t *testing.T) {
 
 // Claim: when the bridged call's total reasoning payload would exceed
 // MaxReasoningBytesPerCall (each part individually within limits), the
-// call-level bridge fails so admission and execution agree.
+// call-level bridge fails so admission and execution agree. Each part
+// is text-only: Text = MaxReasoningTextBytes-4096 fits the per-part
+// text cap, the input total is 4x that (< MaxReasoningBytesPerCall),
+// and the synthesized summary envelope is Text+framing, within the
+// 4096 margin under MaxReasoningOpaqueBytes. The bridged payload per
+// item is Text plus that opaque envelope plus ID/status carriers
+// (~16MiB), so the bridged total exceeds the per-call aggregate.
 // Source: Call.Validate totals ReasoningPayloadBytes across the call;
 // bridging adds envelope framing the input payload did not carry (#2886).
-// Mutant: check only per-part limits -> two 4.5MiB parts bridge cleanly,
-// admission claims lossless, bridged Validate fails the per-call total
-// -> FAIL.
+// Mutant: check only per-part limits -> four near-cap text parts bridge
+// cleanly, admission claims lossless, bridged Validate fails the
+// per-call total -> FAIL.
 func TestBridgeOpenResponsesReasoningCall_TotalReasoningBytes2886(t *testing.T) {
 	t.Parallel()
+	text := strings.Repeat("t", aipapi.MaxReasoningTextBytes-4096)
 	mk := func(id string) aipapi.Item {
 		return aipapi.Item{
 			Kind: aipapi.ItemKindReasoning, ID: id, Status: aipapi.ItemStatusCompleted,
 			Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
-				Dialect:        aipapi.ReasoningDialectOpenResponsesItemV1,
-				Summary:        bigSummary2886(4_500_000),
-				SummaryPresent: true,
+				Dialect: aipapi.ReasoningDialectOpenResponsesItemV1,
+				Text:    text,
 			}},
 		}
 	}
-	call := aipapi.Call{Items: []aipapi.Item{mk("rs_1"), mk("rs_2")}}
+	call := aipapi.Call{Items: []aipapi.Item{mk("rs_1"), mk("rs_2"), mk("rs_3"), mk("rs_4")}}
+	if err := call.Validate(); err != nil {
+		t.Fatalf("fixture input call must itself validate: %v", err)
+	}
 	if _, err := openairesponsesitem.BridgeOpenResponsesReasoningCall(call); err == nil {
 		t.Fatal("bridged total over MaxReasoningBytesPerCall must be unbridgeable")
 	}

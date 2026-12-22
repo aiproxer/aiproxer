@@ -15,7 +15,7 @@ import (
 
 func TestBuild_RequestRegistration_NoIndexGeneratedIDs(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{
 		RequestRegistrations: []authority.RequestRegistration{{
@@ -60,7 +60,7 @@ func TestBuild_RequestRegistration_NoIndexGeneratedIDs(t *testing.T) {
 
 func TestBuild_RejectsDuplicateRegistrationIDs(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	desc := authority.ProviderDescriptor{
 		ID:   "dup",
@@ -85,7 +85,7 @@ func TestBuild_RejectsDuplicateRegistrationIDs(t *testing.T) {
 
 func TestBuild_RegistrationReadinessProviderIDs(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{
 		RequestRegistrations: []authority.RequestRegistration{{
@@ -127,7 +127,7 @@ func TestBuild_RegistrationReadinessProviderIDs(t *testing.T) {
 
 func TestBuild_AttemptAndConcurrencyRegistrations(t *testing.T) {
 	t.Parallel()
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "shared-provider-id"})
 	if err != nil {
@@ -218,7 +218,7 @@ func TestBuild_CanonicalRegistrationBoundary_NoLegacyFields(t *testing.T) {
 	t.Parallel()
 	// ProductionOptions is canonical-only after Task 8.2; legacy provider/rater
 	// fields are not constructible here. Prove registration-only wiring still works.
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Production = runtimebundle.ProductionOptions{
 		RequestRegistrations: []authority.RequestRegistration{{

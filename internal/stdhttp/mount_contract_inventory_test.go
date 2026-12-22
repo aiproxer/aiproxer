@@ -69,11 +69,6 @@ var mountContractInventory = []mountInventoryRow{
 		Lifecycle: "none", BehaviorTests: []string{"TestControlPlaneQuery_MountedWhenEnabledAndProtected"},
 	},
 	{
-		Helper: "mountAccountingAuthorityQuery", File: "mount_admin.go", Input: "accountingAuthorityQueryMount",
-		BuiltFields: []string{"UsageAuthority", "ConcurrencyAuthority", "Executor"}, DesiredGroups: []string{"Security", "Core"},
-		Lifecycle: "none", BehaviorTests: []string{"TestAccountingAuthorityQueryMountedAndProtected"},
-	},
-	{
 		Helper: "mountRouteOverrideAdmin", File: "mount_admin.go", Input: "routeOverrideAdminMount",
 		BuiltFields: []string{"RouteOverrideAdmin"}, DesiredGroups: []string{"Operations"},
 		Lifecycle: "none", BehaviorTests: []string{"TestComposeStandardHTTP_routingOverrideAdminRequiresAccessAuth", "TestComposeStandardHTTP_routingOverrideAdminNotOnFrontendPaths"},
@@ -150,7 +145,6 @@ var expectedProductionMountHelpers = map[string]bool{
 	"mountAccountingAdmin":           true,
 	"mountAdminMounts":               true,
 	"mountControlPlaneQuery":         true,
-	"mountAccountingAuthorityQuery":  true,
 	"mountRouteOverrideAdmin":        true,
 	"MountBundledFrontends":          true,
 	"mountALegCancel":                true,

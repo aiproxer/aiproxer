@@ -63,7 +63,14 @@ func MoneyFromUsageEvent(ev aipapi.Event) *metering.MoneyObservation {
 }
 
 // CustomerPlaneUsageEvent projects client-visible usage and strips all provider
-// billable scopes and provider money (design D1/D2, req 1.6).
+// billable scopes, any provider-reported accounting regardless of plane or
+// authority, and provider money (design D1/D2, req 1.6).
+// The source rule closes relabeling of provider response usage: a
+// client-visible projection keeps provider-reported source/authority, so
+// plane alone cannot be trusted to keep provider counters off the customer
+// plane. Authoritative provider-count-api accounting is retained on the
+// client-visible plane: it counts customer ingress input, which the
+// streamusage reconstructor legitimately places there.
 // The result is a fresh UsageDelta built from retained scopes: aipapi.Event has
 // no correlation/trace/model identity fields, and provider envelope fields such
 // as RawUsageJSON must not leak onto the customer plane.
@@ -75,13 +82,13 @@ func CustomerPlaneUsageEvent(ev aipapi.Event) aipapi.Event {
 	included := false
 	if len(ev.UsageScopes) > 0 {
 		for _, scope := range ev.UsageScopes {
-			if scope.Accounting.Plane == aipapi.UsagePlaneProviderBillable {
+			if dropsFromCustomerPlane(scope.Accounting) {
 				continue
 			}
 			out.UsageScopes = append(out.UsageScopes, scope)
 			included = true
 		}
-	} else if ev.Accounting.Plane != aipapi.UsagePlaneProviderBillable {
+	} else if !dropsFromCustomerPlane(ev.Accounting) {
 		out.UsageScopes = append(out.UsageScopes, aipapi.ScopedUsageDelta{
 			InputTokens:      ev.InputTokens,
 			OutputTokens:     ev.OutputTokens,
@@ -104,6 +111,11 @@ func CustomerPlaneUsageEvent(ev aipapi.Event) aipapi.Event {
 	out.CostSource = ""
 	out.CostPresent = false
 	return out
+}
+
+func dropsFromCustomerPlane(accounting aipapi.UsageAccountingMetadata) bool {
+	return accounting.Plane == aipapi.UsagePlaneProviderBillable ||
+		accounting.Source == aipapi.UsageSourceProviderReported
 }
 
 func projectAggregatedUsageCounters(out *aipapi.Event) {

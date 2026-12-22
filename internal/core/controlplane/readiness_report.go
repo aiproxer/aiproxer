@@ -12,7 +12,6 @@ import (
 type ReadinessStoreBackings struct {
 	ControlPlane string
 	Metering     string
-	Usage        string
 	Concurrency  string
 }
 
@@ -21,7 +20,6 @@ type ReadinessStoreBackings struct {
 type ReadinessReportSources struct {
 	Now                       func() time.Time
 	ControlPlane              func(context.Context) (cp.CapabilityStatus, error)
-	UsageAuthority            func(context.Context) (cp.AccountingAuthorityStatus, error)
 	ConcurrencyAuthority      func(context.Context) (cp.ConcurrencyAuthorityStatus, error)
 	MeteringJournal           func(context.Context) (cp.ReadinessComponentStatus, error)
 	BillingSpool              func(context.Context) (cp.ReadinessComponentStatus, error)
@@ -92,22 +90,6 @@ func (s *ReadinessReportService) Report(ctx context.Context) (cp.ReadinessReport
 		}
 	} else {
 		components = append(components, disabledComponent(cp.ReadinessComponentControlPlane, now))
-	}
-	if src.UsageAuthority != nil {
-		if st, err := src.UsageAuthority(ctx); err == nil {
-			components = append(components, cp.ReadinessComponentStatus{
-				Component:        cp.ReadinessComponentUsageAuthority,
-				State:            mapAccountingAuthorityState(st.State),
-				Reason:           st.Reason,
-				EnforcementScope: cp.EnforcementScopeForStoreBacking(src.StoreBackings.Usage, true),
-				StoreBacking:     src.StoreBackings.Usage,
-				LastUpdatedAt:    now,
-			})
-		} else {
-			components = append(components, unavailableComponent(cp.ReadinessComponentUsageAuthority, src.StoreBackings.Usage, now))
-		}
-	} else {
-		components = append(components, disabledComponent(cp.ReadinessComponentUsageAuthority, now))
 	}
 	if src.ConcurrencyAuthority != nil {
 		if st, err := src.ConcurrencyAuthority(ctx); err == nil {
@@ -230,21 +212,6 @@ func snapshotComponent(id cp.ReadinessComponentID, state cp.CapabilityState, at 
 		State:            state,
 		EnforcementScope: cp.EnforcementScopeAdvisorySingleProcess,
 		LastUpdatedAt:    at,
-	}
-}
-
-func mapAccountingAuthorityState(s cp.AccountingAuthorityState) cp.CapabilityState {
-	switch s {
-	case cp.AccountingAuthorityReady:
-		return cp.CapabilityReady
-	case cp.AccountingAuthorityDegraded, cp.AccountingAuthorityAdvisoryOnly:
-		return cp.CapabilityDegraded
-	case cp.AccountingAuthorityUnavailable:
-		return cp.CapabilityUnavailable
-	case cp.AccountingAuthorityDisabled:
-		return cp.CapabilityDisabled
-	default:
-		return cp.CapabilityUnavailable
 	}
 }
 

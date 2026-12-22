@@ -224,32 +224,14 @@ func normalizeCompactionInputItems(items []inputItem) ([]inputItem, error) {
 }
 
 // orderedConversationItems returns the item-authority conversation for call.
-// Item-authority calls pass through unchanged. Legacy calls are converted
-// once through checked entry normalization; Call.Instructions remains a
-// separate envelope folded by resolveCodexInstructions, never conversation
-// input. The conversion is a per-call local view; nothing is retained on
-// engine state.
+// Item-authority calls pass through unchanged; calls without item authority
+// are rejected. Call.Instructions remains a separate envelope folded by
+// resolveCodexInstructions, never conversation input.
 func orderedConversationItems(call *aipapi.Call) ([]aipapi.Item, error) {
-	if call.HasItemAuthority() {
-		return call.Items, nil
-	}
-	normalized := *call
-	if normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		proj := normalized
-		proj.Instructions = nil
-		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("%s: project legacy call: %w", ID, err)
-		}
-		normalized = adapted
-	}
-	if !normalized.HasItemAuthority() {
+	if !call.HasItemAuthority() {
 		return nil, fmt.Errorf("%s: project legacy call: %w", ID, &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
 	}
-	return normalized.Items, nil
+	return call.Items, nil
 }
 
 func buildInputItems(call *aipapi.Call) ([]inputItem, error) {

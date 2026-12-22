@@ -106,6 +106,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		}
 		if err == nil {
 			terminal.noteReleasedClientFrame(ev)
+			p.observeReleasedContinuationEvent(slot.snapshot(), ev)
 		} else {
 			outcome := response.OutcomeFailed
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -1007,6 +1008,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				recovery.skipWithdrawnReady(ctx, ready)
 				return p.keepaliveEvent(), nil
 			}
+			notifyAttemptContinuationSurface(continuationObserverOf(s.responsePipeline), slot.snapshot(), true)
 
 			p.resetForReplacement()
 			recovery.resetPolicy(p.nowTime)

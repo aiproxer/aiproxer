@@ -111,15 +111,15 @@ func TestCloneCallSharingToolParametersAppendDoesNotBleed(t *testing.T) {
 func TestCloneCallSharingToolParametersToolDefFieldInventory(t *testing.T) {
 	t.Parallel()
 
-	requireStructFieldInventory(t, reflect.TypeOf(aipapi.ToolDef{}), []string{"Name", "Description", "Parameters", "Custom", "OriginalDeclaration"})
-	requireStructFieldInventory(t, reflect.TypeOf(aipapi.CustomToolFormat{}), []string{"Type", "Syntax", "Definition"})
+	requireStructFieldInventory(t, reflect.TypeFor[aipapi.ToolDef](), []string{"Name", "Description", "Parameters", "Custom", "OriginalDeclaration"})
+	requireStructFieldInventory(t, reflect.TypeFor[aipapi.CustomToolFormat](), []string{"Type", "Syntax", "Definition"})
 }
 
 func requireStructFieldInventory(t *testing.T, typ reflect.Type, want []string) {
 	t.Helper()
 	got := make([]string, 0, typ.NumField())
-	for i := range typ.NumField() {
-		got = append(got, typ.Field(i).Name)
+	for field := range typ.Fields() {
+		got = append(got, field.Name)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s fields = %v, want %v; audit cloneToolsSharingParameters for the new field", typ.Name(), got, want)

@@ -79,6 +79,23 @@ const (
 	EventAssistantFileRef  EventKind = "assistant_file_ref"
 )
 
+// Known reports whether k is one of the declared EventKind constants.
+// It is the single registry of known kinds shared by validators that must
+// reject unknown kinds; ValidateEventEnvelope deliberately does not reject
+// unknown kinds (callers that need stream-sequence strictness check Known
+// themselves).
+func (k EventKind) Known() bool {
+	switch k {
+	case EventDecisionResult, EventResponseStarted, EventMessageStarted,
+		EventTextDelta, EventReasoningDelta, EventReasoningSignatureDelta, EventReasoningOpaqueDelta,
+		EventReasoningPart, EventToolCallStarted, EventToolCallArgsDelta, EventToolCallFinished,
+		EventUsageDelta, EventWarning, EventError, EventResponseFinished, EventItem,
+		EventAssistantImageRef, EventAssistantFileRef:
+		return true
+	}
+	return false
+}
+
 // isContentClassKind reports kinds that must appear after both response_started
 // and message_started in the canonical stream. Keep this in sync with the
 // content-class group in the sequence validators below.
@@ -299,13 +316,16 @@ func ValidateEventEnvelope(ev *Event) error {
 	if err := validateStringField("AssistantName", ev.AssistantName, MaxRefStringBytes); err != nil {
 		return err
 	}
-	if err := validateStringField("Signature", ev.Signature, MaxRefStringBytes); err != nil {
+	if err := validateStringField("Signature", ev.Signature, MaxReasoningSignatureBytes); err != nil {
 		return err
 	}
 	if len(ev.Opaque) > MaxReasoningOpaqueBytes {
 		return &ValidationError{Field: "Opaque", Message: fmt.Sprintf("exceeds %d bytes", MaxReasoningOpaqueBytes)}
 	}
 	if err := ev.Accounting.validate("Accounting"); err != nil {
+		return err
+	}
+	if err := validateEventUsageCounters(ev); err != nil {
 		return err
 	}
 	if err := validateScopedUsage(ev.UsageScopes); err != nil {

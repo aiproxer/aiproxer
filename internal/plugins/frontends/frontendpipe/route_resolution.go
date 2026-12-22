@@ -62,7 +62,17 @@ func resolveBodyModelRoute[Opts any](ctx context.Context, spec *Spec[Opts], curr
 }
 
 // bindDecodedRoute installs the final route after frontend decode and continuation hooks.
+//
+// It also carries a parent continuation's pinned lineage into admission, so
+// provider-bound continuation state cannot silently reroute to another
+// candidate.
 func bindDecodedRoute(ctx context.Context, decoded *Decoded, resolved routing.ResolvedRoute) context.Context {
+	if decoded != nil && decoded.Continuation != nil {
+		ctx = routing.WithContinuationConstraint(ctx, decoded.Continuation)
+	}
+	if decoded != nil && decoded.ContinuationObserver != nil {
+		ctx = routing.WithContinuationSurfaceObserver(ctx, decoded.ContinuationObserver)
+	}
 	origin := resolved.Origin
 	if decoded != nil && decoded.RouteOrigin != routing.RouteOriginUnset {
 		origin = decoded.RouteOrigin

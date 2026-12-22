@@ -18,6 +18,13 @@ const (
 	ReasoningDialectOpenResponsesItemV1         ReasoningDialect = "openresponses.reasoning.v1"
 	ReasoningDialectAnthropicThinkingV1         ReasoningDialect = "anthropic.thinking.v1"
 	ReasoningDialectAnthropicRedactedThinkingV1 ReasoningDialect = "anthropic.redacted_thinking.v1"
+	// ReasoningDialectGeminiThoughtV1 carries one Gemini thought part:
+	// Text is the thought text (empty for a signature-only part) and the
+	// opaque thoughtSignature rides in Opaque as a JSON string holding the
+	// wire base64 value. The Opaque carrier is used because it round-trips
+	// through the 8MiB opaque cap and every backendplugin ABI conversion,
+	// unlike Signature (8KiB cap, dropped by the legacy/event ABI paths).
+	ReasoningDialectGeminiThoughtV1 ReasoningDialect = "gemini.thought.v1"
 )
 
 // NormalizeReasoningDialect returns the canonical dialect form: trim space and lowercase.

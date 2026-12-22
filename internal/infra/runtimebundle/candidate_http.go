@@ -21,7 +21,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/spill"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	infraGeoIP "github.com/aiproxer/aiproxer/internal/infra/geoip"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
@@ -78,7 +77,6 @@ type candidateProcessRefs struct {
 	pluginRegistry       *pluginreg.Registry
 	metrics              *metrics.Bundle
 	controlPlaneQueries  *controlplane.QueryService
-	usageAuthority       usagelimit.Authority
 	concurrencyAuthority *concurrencyapp.Service
 	meteringQuerier      metering.Querier
 	geoip                *infraGeoIP.Service

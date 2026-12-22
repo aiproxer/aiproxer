@@ -151,8 +151,9 @@ func TestReasoningPreservationPrivacy_FeatureImportsBounded(t *testing.T) {
 	assertDepsExcludeForbidden(t, []string{"./internal/plugins/features/reasoningpreservation/..."}, []forbiddenDep{
 		{Substr: "/internal/core/secretguard", ErrMsg: "feature must use pkg/aipsdk/secretguard contract, not internal impl"},
 		{Substr: "/internal/infra/diagredact", ErrMsg: "feature must reuse trusted secretguard matcher, not diagredact heuristic"},
-		{Substr: "/internal/core/billing", ErrMsg: "feature must not own billing ledger"},
-		{Substr: "/enterprise/internal/infra/billingstore", ErrMsg: "feature must not write billing persistence"},
+		{Substr: "/internal/core/billingport", ErrMsg: "feature must not depend on billing ports"},
+		{Substr: "/enterprise/internal/charging", ErrMsg: "feature must not own billing ledger"},
+		{Substr: "/enterprise/internal/infra/billingspool", ErrMsg: "feature must not write billing persistence"},
 		{Substr: "/internal/core/continuity", ErrMsg: "feature must not own second transcript store"},
 		{Substr: "database/sql", ErrMsg: "feature must not open database"},
 		{Substr: "github.com/uptrace/bun", ErrMsg: "feature must not add durable ORM"},

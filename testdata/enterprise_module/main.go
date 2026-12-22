@@ -221,7 +221,6 @@ func run(ctx context.Context) error {
 		defer cleanupCfg()
 	}
 	evidence := &enterpriseEvidence{}
-	limits := &enterpriseUsageLimits{}
 	querier := enterpriseQuerier{}
 	// Canonical authority registrations are public API for external modules.
 	rt, err := aipruntime.Build(ctx, aipruntime.Options{
@@ -229,10 +228,6 @@ func run(ctx context.Context) error {
 		MeteringRecorder: enterpriseMeter{},
 		MeteringQuerier:  querier,
 		EvidenceSink:     evidence,
-		// A custom public-only implementation of the usage-limit port: the
-		// runtime captures it, attaches the evidence sink, and serves every
-		// request through it (task 5.3).
-		UsageLimits: limits,
 		RequestRegistrations: []authority.RequestRegistration{{
 			Descriptor: authority.ProviderDescriptor{
 				ID:   "enterprise-request",
@@ -360,16 +355,12 @@ func run(ctx context.Context) error {
 		Components: []controlplane.ReadinessComponentStatus{
 			{Component: controlplane.ReadinessComponentExecutableGeneration, State: controlplane.CapabilityReady},
 			{Component: controlplane.ReadinessComponentMeteringJournal, State: controlplane.CapabilityReady},
-			{Component: controlplane.ReadinessComponentUsageAuthority, State: controlplane.CapabilityReady, EnforcementScope: controlplane.EnforcementScopeAdvisorySingleProcess},
 			{Component: controlplane.ReadinessComponentTerminalRecovery, State: controlplane.CapabilityDisabled},
 		},
 		Posture: controlplane.ProtectedTrafficPosture{State: controlplane.CapabilityReady, MayServeStrict: false, LastUpdatedAt: now},
 	}
 	if !controlplane.EconomicControlReady(report) {
 		return fmt.Errorf("expected EconomicControlReady on public readiness shape")
-	}
-	if err := verifyPublicUsageLimits(ctx, limits); err != nil {
-		return err
 	}
 	view := rt.ExecutorView()
 	stream, err := view.Execute(ctx, &aipapi.Call{
@@ -388,9 +379,6 @@ func run(ctx context.Context) error {
 	}
 	if !strings.Contains(collected.Text.String(), enterpriseStubText) {
 		return fmt.Errorf("unexpected assistant text %q", collected.Text.String())
-	}
-	if err := verifyPublicUsageLimitsConsumed(limits, 1); err != nil {
-		return err
 	}
 	return nil
 }

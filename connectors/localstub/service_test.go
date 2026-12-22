@@ -43,8 +43,17 @@ func TestDescribe_ProtocolOfferV2(t *testing.T) {
 	if !hasOrderedItems {
 		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
 	}
-	if len(d.Features) != 2 {
-		t.Fatalf("localstub must declare exactly its ordered-items and raw-tool-result features post-flip, got %v", d.Features)
+	if len(d.Features) != 3 {
+		t.Fatalf("localstub must declare exactly its ordered-items, raw-tool-result and accounting-evidence features post-flip, got %v", d.Features)
+	}
+	hasAccounting := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureAccountingEvidence {
+			hasAccounting = true
+		}
+	}
+	if !hasAccounting {
+		t.Fatalf("localstub must advertise %s, got %v", backendplugin.FeatureAccountingEvidence, d.Features)
 	}
 }
 
@@ -55,7 +64,10 @@ func TestService_ConfigParityAndStream(t *testing.T) {
 		InstanceID:  "dogfood-local",
 		FactoryKind: service.FactoryKind,
 		ConfigYAML:  []byte("text: hello-stub\ninput_tokens: 3\noutput_tokens: 7\n"),
-		Negotiation: backendplugin.Negotiation{Compatible: true},
+		Negotiation: backendplugin.Negotiation{
+			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorRawToolResult,
+			EnabledFeatures: []string{backendplugin.FeatureAccountingEvidence},
+		},
 		RuntimePolicy: backendplugin.RuntimePolicy{
 			DisableTransportRetries: true,
 			MaxRequestBytes:         backendplugin.DefaultMaxMessageBytes,
@@ -100,12 +112,137 @@ func TestService_ConfigParityAndStream(t *testing.T) {
 	if err := inst.Execute(ms); err != nil {
 		t.Fatal(err)
 	}
+	var sawText, sawUsage, sawAccounting bool
+	for _, fr := range ms.outbox {
+		if fr.Kind == backendplugin.ServerFrameAccountingEvidence {
+			ev := fr.Accounting
+			if ev == nil || ev.Plane != backendplugin.AccountingPlaneProviderBillable ||
+				ev.Source != backendplugin.AccountingSourceProviderReported ||
+				ev.Authority != backendplugin.AccountingAuthorityAuthoritative ||
+				ev.InputTokens == nil || *ev.InputTokens != 3 ||
+				ev.OutputTokens == nil || *ev.OutputTokens != 7 ||
+				ev.TotalTokens == nil || *ev.TotalTokens != 10 ||
+				ev.DedupeKey == "" || fr.Sequence == 0 {
+				t.Fatalf("accounting frame = %+v sequence=%d", ev, fr.Sequence)
+			}
+			sawAccounting = true
+			continue
+		}
+		if fr.Kind == backendplugin.ServerFrameEvent && fr.Event != nil {
+			switch fr.Event.Kind {
+			case backendplugin.EventTextDelta:
+				if fr.Event.Delta == nil || !strings.Contains(*fr.Event.Delta, "hello-stub") {
+					t.Fatalf("text=%v", fr.Event.Delta)
+				}
+				sawText = true
+			case backendplugin.EventUsageDelta:
+				if !sawAccounting {
+					t.Fatal("accounting evidence must precede the canonical usage event")
+				}
+				sawUsage = true
+			}
+		}
+	}
+	if !sawText {
+		t.Fatal("expected text delta")
+	}
+	if !sawUsage {
+		t.Fatal("expected canonical usage event")
+	}
+	if !sawAccounting {
+		t.Fatal("expected negotiated accounting evidence sideband")
+	}
+}
+
+func TestService_StreamErrorAfterTextDeltaOmitsAccountingEvidence(t *testing.T) {
+	t.Parallel()
+	svc := service.New()
+	inst, err := svc.Configure(context.Background(), backendplugin.ConfigureRequest{
+		InstanceID:  "error-local",
+		FactoryKind: service.FactoryKind,
+		ConfigYAML:  []byte("text: hello-stub\ninput_tokens: 3\noutput_tokens: 7\nstream_error_after_text_delta: true\n"),
+		Negotiation: backendplugin.Negotiation{
+			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorRawToolResult,
+			EnabledFeatures: []string{backendplugin.FeatureAccountingEvidence},
+		},
+		RuntimePolicy: backendplugin.RuntimePolicy{
+			DisableTransportRetries: true,
+			MaxRequestBytes:         backendplugin.DefaultMaxMessageBytes,
+			MaxStreamFrameBytes:     backendplugin.DefaultMaxStreamFrameBytes,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "hi"
+	inv := backendplugin.Invocation{
+		RequestID: "r", AttemptID: "a", ALegID: "a", BLegID: "b",
+		CanonicalModelID: "stub-default",
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
+		}},
+		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
+	}
+	ms := &memStream{ctx: context.Background(), inbox: []backendplugin.ClientFrame{{
+		Kind: backendplugin.ClientFrameStart, InstanceID: "error-local", Invocation: &inv,
+	}}}
+	if err := inst.Execute(ms); err == nil {
+		t.Fatal("expected simulated stream failure after text delta")
+	}
 	var sawText bool
 	for _, fr := range ms.outbox {
+		if fr.Kind == backendplugin.ServerFrameAccountingEvidence {
+			t.Fatalf("failed stream must not emit full-turn accounting evidence: %+v", fr.Accounting)
+		}
 		if fr.Kind == backendplugin.ServerFrameEvent && fr.Event != nil && fr.Event.Kind == backendplugin.EventTextDelta {
-			if fr.Event.Delta == nil || !strings.Contains(*fr.Event.Delta, "hello-stub") {
-				t.Fatalf("text=%v", fr.Event.Delta)
-			}
+			sawText = true
+		}
+	}
+	if !sawText {
+		t.Fatal("expected text delta before failure")
+	}
+}
+
+func TestService_UnnegotiatedStreamOmitsAccountingEvidence(t *testing.T) {
+	t.Parallel()
+	svc := service.New()
+	inst, err := svc.Configure(context.Background(), backendplugin.ConfigureRequest{
+		InstanceID:  "unnegotiated-local",
+		FactoryKind: service.FactoryKind,
+		ConfigYAML:  []byte("text: hello-stub\ninput_tokens: 3\noutput_tokens: 7\n"),
+		Negotiation: backendplugin.Negotiation{Compatible: true},
+		RuntimePolicy: backendplugin.RuntimePolicy{
+			DisableTransportRetries: true,
+			MaxRequestBytes:         backendplugin.DefaultMaxMessageBytes,
+			MaxStreamFrameBytes:     backendplugin.DefaultMaxStreamFrameBytes,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "hi"
+	inv := backendplugin.Invocation{
+		RequestID: "r", AttemptID: "a", ALegID: "a", BLegID: "b",
+		CanonicalModelID: "stub-default",
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
+		}},
+		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
+	}
+	ms := &memStream{ctx: context.Background(), inbox: []backendplugin.ClientFrame{{
+		Kind: backendplugin.ClientFrameStart, InstanceID: "unnegotiated-local", Invocation: &inv,
+	}}}
+	if err := inst.Execute(ms); err != nil {
+		t.Fatal(err)
+	}
+	var sawText bool
+	for _, fr := range ms.outbox {
+		if fr.Kind == backendplugin.ServerFrameAccountingEvidence {
+			t.Fatalf("unnegotiated stream must not emit accounting evidence: %+v", fr)
+		}
+		if fr.Kind == backendplugin.ServerFrameEvent && fr.Event != nil && fr.Event.Kind == backendplugin.EventTextDelta {
 			sawText = true
 		}
 	}

@@ -651,14 +651,10 @@ func (e *Executor) requestCoordinatorFor(st *requestAuthorityState) *authorityco
 
 // leaseCleanupTimeout resolves the one cleanup budget shared by lease-set
 // release intents, uncertain marking, and heartbeat renewal. The request-bound
-// coordinator override wins, then the executor's resolved operator setting,
-// then the existing two-second default.
+// coordinator override wins, then the existing two-second default.
 func (e *Executor) leaseCleanupTimeout(st *requestAuthorityState) time.Duration {
 	if coord := e.requestCoordinatorFor(st); coord != nil && coord.CleanupTimeout > 0 {
 		return coord.CleanupTimeout
-	}
-	if e != nil && e.UsageAuthorityCleanupTimeout > 0 {
-		return e.UsageAuthorityCleanupTimeout
 	}
 	return defaultAuthorityCleanupTimeout
 }
@@ -890,4 +886,14 @@ func mapRequestAuthorityError(err error) error {
 		)
 	}
 	return fmt.Errorf("executor: request authority: %w", err)
+}
+
+// BuildAuthorityCoordinators wires the optional concurrency provider into a
+// request coordinator. Descriptor-bound request and attempt registrations are
+// attached by composition.
+func BuildAuthorityCoordinators(concurrency authority.ConcurrencyProvider) (*authoritycoord.RequestCoordinator, *authoritycoord.AttemptCoordinator) {
+	if concurrency == nil {
+		return nil, nil
+	}
+	return &authoritycoord.RequestCoordinator{Concurrency: concurrency}, nil
 }

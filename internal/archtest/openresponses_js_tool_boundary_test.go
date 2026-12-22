@@ -91,7 +91,7 @@ func TestOpenResponsesJSComplianceToolIsolated(t *testing.T) {
 	if err := json.Unmarshal([]byte(pkgJSON), &pkg); err != nil {
 		t.Fatalf("parse package.json: %v", err)
 	}
-	pinned := map[string]string{"zod": "4.6.7", "esbuild": "0.28.2", "ws": "8.23.2"}
+	pinned := map[string]string{"zod": "4.6.7", "esbuild": "0.28.2", "ws": "8.23.3"}
 	for name, wantVersion := range pinned {
 		got, ok := pkg.Dependencies[name]
 		if !ok {

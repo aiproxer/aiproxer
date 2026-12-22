@@ -14,7 +14,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/limitdenial"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/stretchr/testify/assert"
@@ -221,8 +220,7 @@ func TestClassifyExecute_LimitDoesNotOverrideFailures(t *testing.T) {
 		{"failure with diagnostic cancellation", aipapi.NewPolicyFailureError("attempt", "", "", "", "usage authority unavailable", errors.Join(denial, context.Canceled)), KindPolicyFailure, 503, "usage authority unavailable"},
 		{"malformed with diagnostic deadline", aipapi.NewPolicyMalformedError("attempt", "", "", "", "invalid authority decision", errors.Join(denial, context.DeadlineExceeded)), KindPolicyMalformed, 500, "invalid authority decision"},
 		{"direct unavailable wraps policy", aipapi.NewPolicyFailureError("attempt", "", "", "", "usage authority unavailable", aipapi.ErrPolicyDenied), KindPolicyFailure, 503, "usage authority unavailable"},
-		{"conflict", aipapi.NewPolicyDeniedError("attempt", "", "", "", "request denied by usage authority", errors.Join(usagelimit.ErrReservationConflict, denial)), KindPolicyDenied, 403, "request denied by usage authority"},
-		{"raw conflict", errors.Join(usagelimit.ErrReservationConflict, denial), KindInternalError, 500, InternalWireMessage},
+		{"policy denied wrapping limit denial", aipapi.NewPolicyDeniedError("attempt", "", "", "", "request denied by policy", denial), KindPolicyDenied, 403, "request denied by policy"},
 		{"canceled", errors.Join(context.Canceled, denial), KindInternalError, 500, InternalWireMessage},
 		{"deadline", errors.Join(context.DeadlineExceeded, denial), KindInternalError, 500, InternalWireMessage},
 		{"operator", errors.Join(denial, leglifecycle.ErrOperatorTerminated), KindOperatorTerminated, 500, "call terminated by operator"},

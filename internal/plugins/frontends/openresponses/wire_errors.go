@@ -88,6 +88,8 @@ func mapExecuteOutcome(out execerr.Outcome) (status int, typ, code, message stri
 	switch out.Kind {
 	case execerr.KindModelNotFound:
 		typ, code = "invalid_request_error", "model_not_found"
+	case execerr.KindPreviousResponseNotFound:
+		typ, code = "invalid_request_error", execerr.PreviousResponseNotFoundCode
 	case execerr.KindSessionDenial:
 		// The denial's stable public code is the client-visible code; the type
 		// tracks the HTTP class (401 missing principal, 503 self-service

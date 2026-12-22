@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 
@@ -195,9 +196,7 @@ func TestPrepareWatermarkMemoCorruptStateFallsBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			lookup := &fakeWatermarkLookup{slots: make(map[int]fakeWatermarkSlot, len(base.slots))}
-			for i, slot := range base.slots {
-				lookup.slots[i] = slot
-			}
+			maps.Copy(lookup.slots, base.slots)
 			corrupt(lookup)
 			call.Items = append(call.Items, textItem("new", aipapi.RoleUser, "Decision: add another fixture."))
 			got, err := Prepare(ctx, Input{Call: call, Existing: first.Envelope, WatermarkMemo: NewWatermarkMemo(ctx, lookup, false)})

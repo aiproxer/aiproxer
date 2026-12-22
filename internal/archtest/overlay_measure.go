@@ -241,7 +241,6 @@ var pathMarkerOverlaySpecs = []pathMarkerOverlaySpec{
 		name: "Billing host composition", max: BillingHostCompositionOverlayMax,
 		exactPaths: []string{
 			"internal/infra/runtimebundle/billing_compose.go",
-			"internal/stdhttp/admin/billing/commands.go",
 		},
 	},
 	{name: "Atomic owned resource lifecycle", max: AtomicOwnedResourceLifecycleOverlayMax, markers: atomicOwnedResourceLifecycleOverlayPathMarkers},

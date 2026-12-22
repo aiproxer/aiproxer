@@ -536,7 +536,7 @@ func TestPhase83_uncommittedReleaseFreesLease(t *testing.T) {
 func TestBuildAuthorityCoordinators_WiresConcurrency(t *testing.T) {
 	t.Parallel()
 	conc := &recordingConcurrency{}
-	req, att := BuildAuthorityCoordinators(nil, conc)
+	req, att := BuildAuthorityCoordinators(conc)
 	if req == nil || req.Concurrency != conc {
 		t.Fatalf("req=%v", req)
 	}

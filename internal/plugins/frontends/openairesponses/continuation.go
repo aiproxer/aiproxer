@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/canonicaljson"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -55,9 +60,124 @@ func (w responsesWire) WriteHookError(out http.ResponseWriter, err error) error 
 }
 
 type continuationTurn struct {
-	store  aipcont.Store
+	store                     aipcont.Store
+	record                    aipcont.ContinuationRecord
+	saved                     bool
+	surface                   *frontendpipe.ContinuationSurfaceTracker
+	baseLineage               aipcont.Lineage
+	baseNative                []aipcont.NativeRequirement
+	canonical                 *aipcont.StreamRecorder
+	canonicalStore            *canonicalContinuationCapture
+	lastReasoningDialects     []aipapi.ReasoningDialect
+	observedReasoningDialects []aipapi.ReasoningDialect
+}
+
+type canonicalContinuationCapture struct {
+	mu     sync.Mutex
 	record aipcont.ContinuationRecord
 	saved  bool
+}
+
+func (c *canonicalContinuationCapture) RecordTerminal(_ context.Context, record aipcont.ContinuationRecord) error {
+	c.mu.Lock()
+	c.record = record
+	c.saved = true
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *canonicalContinuationCapture) outputItems() ([]aipapi.Item, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.saved {
+		return nil, false
+	}
+	return aipcont.CloneItems(c.record.OutputItems), true
+}
+
+type continuationRecordingStream struct {
+	aipapi.EventStream
+	turn *continuationTurn
+}
+
+func (s *continuationRecordingStream) EventReady(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	peeker, ok := s.EventStream.(interface{ EventReady(context.Context) bool })
+	return ok && peeker.EventReady(ctx)
+}
+
+func (s *continuationRecordingStream) Recv(ctx context.Context) (aipapi.Event, error) {
+	event, err := s.EventStream.Recv(ctx)
+	if err == nil && s.turn != nil {
+		s.turn.observeCanonicalEvent(ctx, event)
+	}
+	return event, err
+}
+
+func (turn *continuationTurn) observeCanonicalEvent(ctx context.Context, event aipapi.Event) {
+	if turn == nil || turn.canonical == nil {
+		return
+	}
+	if turn.surface != nil {
+		if surface, ok := turn.surface.Snapshot(); ok && !slices.Equal(surface.ReasoningDialects, turn.lastReasoningDialects) {
+			turn.lastReasoningDialects = append([]aipapi.ReasoningDialect(nil), surface.ReasoningDialects...)
+			turn.canonical.SetReasoningDialects(surface.ReasoningDialects)
+			for _, dialect := range surface.ReasoningDialects {
+				if !slices.Contains(turn.observedReasoningDialects, dialect) {
+					turn.observedReasoningDialects = append(turn.observedReasoningDialects, dialect)
+				}
+			}
+		}
+	}
+	turn.canonical.Observe(ctx, event)
+}
+
+// canonicalOutputForNativeReasoning returns the canonical stream output when
+// it preserves a provider-native reasoning dialect that the OpenAI wire shape
+// would downgrade. OpenAI-shaped records keep the established wire-derived
+// persistence (including grouping envelopes).
+func (turn *continuationTurn) canonicalOutputForNativeReasoning(surface routing.ContinuationSurface, seen bool) ([]aipapi.Item, bool) {
+	if turn == nil || turn.canonicalStore == nil || !seen {
+		return nil, false
+	}
+	supported := make(map[aipapi.ReasoningDialect]struct{}, len(surface.ReasoningDialects)+len(turn.observedReasoningDialects))
+	for _, dialect := range surface.ReasoningDialects {
+		supported[aipapi.NormalizeReasoningDialect(dialect)] = struct{}{}
+	}
+	for _, dialect := range turn.observedReasoningDialects {
+		supported[aipapi.NormalizeReasoningDialect(dialect)] = struct{}{}
+	}
+	// Native requirements carry dialects observed on released output even
+	// when the surface's replay-dialect list never contained them; an
+	// explicitly emitted native part must not be downgraded for lacking a
+	// declared replay capability.
+	for _, req := range surface.NativeRequirements {
+		if req.Kind == "reasoning" && req.Dialect != "" {
+			supported[aipapi.NormalizeReasoningDialect(aipapi.ReasoningDialect(req.Dialect))] = struct{}{}
+		}
+	}
+	items, ok := turn.canonicalStore.outputItems()
+	if !ok {
+		return nil, false
+	}
+	for _, item := range items {
+		if item.Kind != aipapi.ItemKindReasoning || item.Reasoning == nil || item.Reasoning.Reasoning == nil {
+			continue
+		}
+		dialect := aipapi.NormalizeReasoningDialect(item.Reasoning.Reasoning.Dialect)
+		if dialect == aipapi.ReasoningDialectOpenAIResponsesItemV1 {
+			continue
+		}
+		if _, ok := supported[dialect]; ok {
+			return items, true
+		}
+	}
+	return nil, false
 }
 
 func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) error {
@@ -98,6 +218,11 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 	}
 	parentID := storedResponseID(dec.previousResponseID)
 	depth := 1
+	var (
+		parentLineage aipcont.Lineage
+		parentNative  []aipcont.NativeRequirement
+		parentSet     bool
+	)
 	if dec.previousResponseID != "" {
 		trajectory, err := aipcont.Materialize(ctx, aipcont.MaterializeInput{
 			Store: h.ContinuationStore, Scope: owner, StartID: parentID,
@@ -125,6 +250,10 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 			}
 			remaining -= size
 		}
+		parentLineage = trajectory.Lineage
+		parentNative = trajectory.NativeRequirements
+		parentSet = true
+		dec.continuationConstraint = routing.ContinuationConstraintFor(parentLineage, parentNative)
 		call := dec.Call
 		call.Items = append(trajectory.Items, newItems...)
 		aipcont.MarkMaterialized(call)
@@ -154,13 +283,25 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 		}
 		return responseStorageError()
 	}
+	lineage := aipcont.Lineage{ProfileID: ProfileID}
+	var nativeRequirements []aipcont.NativeRequirement
+	requirements := aipapi.DeriveProtocolRequirements(*dec.Call)
+	if parentSet {
+		lineage, nativeRequirements = routing.InheritContinuationLineage(lineage, parentLineage, parentNative)
+	}
+	canonicalStore := &canonicalContinuationCapture{}
 	dec.continuation = &continuationTurn{
 		store: h.ContinuationStore,
 		record: aipcont.ContinuationRecord{
 			ID: id, Scope: owner, PreviousID: parentID, ProfileID: ProfileID,
-			InputItems: newItems, Policy: policy, ChainDepth: depth,
-			Lineage: aipcont.Lineage{ProfileID: ProfileID},
+			InputItems: newItems, Requirements: requirements, Policy: policy, ChainDepth: depth,
+			Lineage: lineage, NativeRequirements: nativeRequirements,
 		},
+		surface:        &frontendpipe.ContinuationSurfaceTracker{},
+		baseLineage:    lineage,
+		baseNative:     append([]aipcont.NativeRequirement(nil), nativeRequirements...),
+		canonical:      aipcont.NewStreamRecorder(canonicalStore, aipcont.ContinuationRecord{Policy: policy}, func() {}),
+		canonicalStore: canonicalStore,
 	}
 	return nil
 }
@@ -182,7 +323,18 @@ func (h *Handler) discardContinuation(ctx context.Context, turn *continuationTur
 	}
 }
 
+func (turn *continuationTurn) applySurface() {
+	if turn == nil || turn.surface == nil {
+		return
+	}
+	surface, ok := turn.surface.Snapshot()
+	turn.record.Lineage, turn.record.NativeRequirements = frontendpipe.ApplyContinuationSurface(
+		turn.baseLineage, turn.baseNative, surface, ok,
+	)
+}
+
 func (turn *continuationTurn) finish(ctx context.Context, opts EncodeOptions, out []any, status string) error {
+	turn.applySurface()
 	for _, item := range out {
 		if m, ok := item.(map[string]any); ok {
 			for _, field := range []string{"arguments", "input"} {
@@ -192,6 +344,7 @@ func (turn *continuationTurn) finish(ctx context.Context, opts EncodeOptions, ou
 			}
 		}
 	}
+	surface, seen := turn.surface.Snapshot()
 	items := make([]aipapi.Item, 0, len(out))
 	for _, item := range out {
 		raw, err := jsoncodec.Marshal(item)
@@ -205,6 +358,12 @@ func (turn *continuationTurn) finish(ctx context.Context, opts EncodeOptions, ou
 		for _, item := range parsed {
 			item.ID = ""
 			items = append(items, item)
+		}
+	}
+	if canonical, ok := turn.canonicalOutputForNativeReasoning(surface, seen); ok {
+		items = canonical
+		for i := range items {
+			items[i].ID = ""
 		}
 	}
 	input, err := aipapi.MaterializeBlobs(aipapi.Call{Items: turn.record.InputItems})
@@ -224,7 +383,7 @@ func (turn *continuationTurn) finish(ctx context.Context, opts EncodeOptions, ou
 }
 
 func missingPreviousResponse() error {
-	return responseControlError{http.StatusBadRequest, "previous_response_not_found", "previous_response_id", "Previous response was not found"}
+	return responseControlError{http.StatusBadRequest, execerr.PreviousResponseNotFoundCode, execerr.PreviousResponseNotFoundParam, execerr.PreviousResponseNotFoundMessage}
 }
 
 func responseStorageError() error {

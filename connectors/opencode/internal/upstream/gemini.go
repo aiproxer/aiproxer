@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -85,9 +86,9 @@ func (s *anthropicSSEStream) Close() error {
 	return s.resp.Body.Close()
 }
 
-func openGemini(ctx context.Context, hc *http.Client, baseURL, apiKey string, call aipapi.Call, model string) (aipapi.ManagedEventStream, error) {
+func openGemini(ctx context.Context, hc *http.Client, baseURL, apiKey string, call aipapi.Call, model string, logger *slog.Logger) (aipapi.ManagedEventStream, error) {
 	endpoint := geminiEndpoint(baseURL, model, streaming(call))
-	body, err := geminiRequestBody(call)
+	body, err := geminiRequestBody(call, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -137,15 +138,42 @@ func geminiEndpoint(baseURL, model string, stream bool) string {
 	return base + path + ":generateContent"
 }
 
-func geminiRequestBody(call aipapi.Call) ([]byte, error) {
-	if err := validateTextOnlyCall(call); err != nil {
+type geminiPart struct {
+	Text string `json:"text"`
+}
+
+// geminiContent is one Gemini content: a turn role with its text parts.
+// The system instruction reuses it with Role omitted.
+type geminiContent struct {
+	Parts []geminiPart `json:"parts"`
+	Role  string       `json:"role,omitempty"`
+}
+
+func geminiRequestBody(call aipapi.Call, logger *slog.Logger) ([]byte, error) {
+	projection, err := textOnlyProjection(call, logger)
+	if err != nil {
 		return nil, err
 	}
-	payload := map[string]any{
-		"contents": []map[string]any{{
-			"role":  "user",
-			"parts": []map[string]string{{"text": firstUserText(call)}},
-		}},
+	// Gemini requires strict user/model alternation, so consecutive turns
+	// with the same wire role merge into one content with separate parts.
+	contents := make([]geminiContent, 0, len(projection.turns))
+	for _, turn := range projection.turns {
+		role := "user"
+		if turn.role == aipapi.RoleAssistant {
+			role = "model"
+		}
+		if len(contents) > 0 && contents[len(contents)-1].Role == role {
+			contents[len(contents)-1].Parts = append(contents[len(contents)-1].Parts, geminiPart{Text: turn.text})
+			continue
+		}
+		contents = append(contents, geminiContent{Parts: []geminiPart{{Text: turn.text}}, Role: role})
+	}
+	payload := struct {
+		Contents          []geminiContent `json:"contents"`
+		SystemInstruction *geminiContent  `json:"systemInstruction,omitempty"`
+	}{Contents: contents}
+	if projection.system != "" {
+		payload.SystemInstruction = &geminiContent{Parts: []geminiPart{{Text: projection.system}}}
 	}
 	return jsoncodec.Marshal(payload)
 }
@@ -181,14 +209,18 @@ func geminiTextFromJSON(raw []byte) (string, error) {
 	return geminiText(payload)
 }
 
-// geminiText extracts the first non-empty text part; the non-stream and SSE
-// paths share it so both materialize through the same payload shape.
+// geminiText concatenates every text part of the first candidate that has
+// any text; non-text parts carry no text. The non-stream and SSE paths
+// share it so both materialize through the same payload shape.
 func geminiText(payload geminiPayload) (string, error) {
+	var b strings.Builder
 	for _, cand := range payload.Candidates {
+		b.Reset()
 		for _, part := range cand.Content.Parts {
-			if part.Text != "" {
-				return part.Text, nil
-			}
+			b.WriteString(part.Text)
+		}
+		if b.Len() > 0 {
+			return b.String(), nil
 		}
 	}
 	return "", fmt.Errorf("opencode gemini: empty response")

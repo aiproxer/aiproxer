@@ -10,11 +10,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // setupInterleavedAuthorityContinuation wires an interleaved-enabled executor backed by
@@ -77,14 +74,7 @@ func TestOpenInterleavedExecutorContinuation_SettlesExecutorLegAuthority(t *test
 
 	makeAuth := func() *recordingAuthorityService {
 		return &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed:        true,
-				Reserved:       true,
-				ReservationID:  "reservation-executor",
-				ReservedAmount: authorityInputAmount(9),
-				PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveInputDecision("reservation-executor", 9),
 		}
 	}
 
@@ -109,8 +99,8 @@ func TestOpenInterleavedExecutorContinuation_SettlesExecutorLegAuthority(t *test
 			t.Fatalf("settle calls = %d, want 1 (response_finished finalize settles the executor-leg reservation)", auth.settleCalls.Load())
 		}
 		settle := auth.lastSettle()
-		if settle.ReservationID != "reservation-executor" {
-			t.Fatalf("settled reservation ID = %q, want reservation-executor", settle.ReservationID)
+		if testSettlementReservationID(settle) != "reservation-executor" {
+			t.Fatalf("settled reservation ID = %q, want reservation-executor", testSettlementReservationID(settle))
 		}
 	}
 
@@ -151,19 +141,12 @@ func TestOpenInterleavedExecutorContinuation_SettlesExecutorLegAuthority(t *test
 // the error branch returned without releasing the freshly admitted local out.authority.
 // After L1's fix the continuation session is populated only after this branch, so
 // here the LOCAL out.authority must be settled (not a stream placeholder). Incurred Open work
-// settles with SettlementKindSwallowed; mirrors sibling RegisterBLeg-failure sites.
+// settles with swallowed settlement; mirrors sibling RegisterBLeg-failure sites.
 func TestOpenInterleavedExecutorContinuation_RegisterBLegFailureReleasesLocalAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-executor",
-			ReservedAmount: authorityInputAmount(9),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-executor", 9),
 	}
 	ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 
@@ -196,10 +179,10 @@ func TestOpenInterleavedExecutorContinuation_RegisterBLegFailureReleasesLocalAut
 		t.Fatalf("settle calls = %d, want %d (local out.authority must settle on RegisterBLeg failure)", got, want)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "reservation-executor" {
-		t.Fatalf("settled reservation ID = %q, want reservation-executor (the local out.authority)", settle.ReservationID)
+	if testSettlementReservationID(settle) != "reservation-executor" {
+		t.Fatalf("settled reservation ID = %q, want reservation-executor (the local out.authority)", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed", settle.Kind)
 	}
 }

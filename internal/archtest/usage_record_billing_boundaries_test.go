@@ -16,10 +16,8 @@ import (
 func TestRuntimeStreamHandlersStayOffJournalRatingSettlement(t *testing.T) {
 	t.Parallel()
 
-	assertDirectImportsExclude(t, "./internal/core/runtime", "/enterprise/internal/infra/billingstore",
-		"runtime must not import billingstore journal settlement")
-	assertDirectImportsExclude(t, "./internal/core/runtime", "/internal/infra/billingadmission",
-		"runtime must not import billing admission store adapters")
+	assertDirectImportsExclude(t, "./internal/core/runtime", "/enterprise/internal/charging",
+		"runtime must not import charging rating/ledger/settlement")
 	assertDirectImportsExclude(t, "./internal/core/runtime", "/internal/core/tokenaccounting/ledger",
 		"runtime must not import legacy token ledger")
 
@@ -120,9 +118,11 @@ func TestRuntimeStreamHandlersStayOffJournalRatingSettlement(t *testing.T) {
 	}
 }
 
-// TestNoSecondAuthoritativeCustomerBalanceReducerOutsideBillingStore locks
-// design Fail-if "another authoritative customer-balance reducer appears".
-func TestNoSecondAuthoritativeCustomerBalanceReducerOutsideBillingStore(t *testing.T) {
+// TestNoSecondAuthoritativeCustomerBalanceReducerInOpenSource locks design
+// Fail-if "another authoritative customer-balance reducer appears". The
+// Enterprise charging ledger owns durable customer-balance mutation; the
+// open-source tree must not introduce a second reducer.
+func TestNoSecondAuthoritativeCustomerBalanceReducerInOpenSource(t *testing.T) {
 	t.Parallel()
 
 	root := repoRoot(t)
@@ -139,11 +139,6 @@ func TestNoSecondAuthoritativeCustomerBalanceReducerOutsideBillingStore(t *testi
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		// Domain billing may compute provisional Account values; durable
-		// authoritative balance mutation stays in billingstore SQL/transactions.
-		if strings.HasPrefix(rel, "enterprise/internal/infra/billingstore/") || strings.HasPrefix(rel, "internal/core/billing/") {
-			return nil
-		}
 		src, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return readErr
@@ -158,7 +153,7 @@ func TestNoSecondAuthoritativeCustomerBalanceReducerOutsideBillingStore(t *testi
 		t.Fatal(err)
 	}
 	if len(offenders) != 0 {
-		t.Fatalf("authoritative customer-balance mutation must stay in billingstore:\n%s", strings.Join(offenders, "\n"))
+		t.Fatalf("authoritative customer-balance mutation must stay in the Enterprise charging ledger:\n%s", strings.Join(offenders, "\n"))
 	}
 }
 
@@ -177,10 +172,10 @@ func TestUsageRecordBillingFinalFlowPackagesExist(t *testing.T) {
 			t.Fatalf("final billing flow package missing: %s (%v)", rel, err)
 		}
 	}
-	// The billing domain moved to the Enterprise tree with task 6.5;
+	// The charging domain moved to the Enterprise tree with task 6.5;
 	// enterprise/internal/archtest keeps it off the runtime core.
-	assertDirectImportsExclude(t, "./internal/core/runtime", "/enterprise/internal/infra/billingstore",
-		"runtime must not import billingstore (authorize+handoff only; journal stays post-turn)")
+	assertDirectImportsExclude(t, "./internal/core/runtime", "/enterprise/internal/charging",
+		"runtime must not import charging ledger (authorize+handoff only; journal stays post-turn)")
 }
 
 // TestEventCloneIsSingleSource keeps aipapi.Event.Clone as the only full

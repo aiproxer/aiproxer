@@ -36,6 +36,23 @@ var (
 	// existing error identity and wire classification stay valid after the
 	// carve; the message text is byte-identical to the billing definition.
 	ErrBillingStoreUnavailable = errors.New("billing: store unavailable")
+	// ErrFinancialFundingIntegrity classifies invalid frozen financial
+	// funding input. The billing domain aliases this sentinel, so existing
+	// error identity and classification stay valid after the carve; the
+	// message text is byte-identical to the billing definition.
+	ErrFinancialFundingIntegrity = errors.New("billing: invalid financial funding")
+	// ErrFinancialFundingFenced reports that new send work lost the funding
+	// lock to a seal/freeze or an unsupported FS1 marker. The billing domain
+	// aliases this sentinel; the message text is byte-identical.
+	ErrFinancialFundingFenced = errors.New("billing: financial funding fence")
+	// ErrFinancialSendConflict rejects a changed payload under an existing
+	// physical send key. The billing domain aliases this sentinel; the
+	// message text is byte-identical.
+	ErrFinancialSendConflict = errors.New("billing: financial send replay conflict")
+	// ErrExposureInsufficient classifies an admission refused because the
+	// remaining safety margin is below the new maximum exposure. The billing
+	// domain aliases this sentinel; the message text is byte-identical.
+	ErrExposureInsufficient = errors.New("billing: insufficient safety margin")
 	// ErrTerminalEvidenceUnresolved classifies terminal evidence that no
 	// durable target acknowledged. It is a neutral signal so the core runtime
 	// can keep the unresolved state at warning level without importing the

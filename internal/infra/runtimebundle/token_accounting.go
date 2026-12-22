@@ -74,7 +74,7 @@ func bindTokenAccountingRuntime(stores *processAccountingStores, cfg *config.Con
 		MaxContextTokens: cfg.Accounting.Preflight.MaxContextTokens, ClampMaxOutputTokens: cfg.Accounting.Preflight.ClampMaxOutputTokens,
 		UnknownOutputPolicy: accountingpreflight.UnknownOutputPolicy(strings.ToLower(strings.TrimSpace(cfg.Accounting.Preflight.UnknownOutputPolicy))),
 	})
-	out.StreamUsage = accountingstream.New(counter, accountingstream.Config{})
+	out.StreamUsage = accountingstream.New(counter)
 	if cfg.Accounting.Admin.Enabled {
 		out.Admin = counter
 	}

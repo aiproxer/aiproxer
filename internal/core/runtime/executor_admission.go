@@ -58,6 +58,14 @@ func (e *Executor) evaluateCandidateAdmission(
 	wire := routing.BackendFacingCandidate(c)
 	support, legacyCapsOnly := e.observeCandidateSupport(ctx, be, attempt, wire)
 	facts := e.effectiveFactsWithCaps(ctx, attempt, c, support.Caps)
+	if constraint, ok := routing.ContinuationConstraintFromContext(ctx); ok {
+		if err := routing.CheckContinuationCandidate(constraint, c); err != nil {
+			return candidateAdmissionOutcome{
+				admitRes: aipapi.CandidateAdmissionResult{Kind: aipapi.NegotiationReject, ProjectionError: err},
+				facts:    facts,
+			}
+		}
+	}
 	if legacyCapsOnly {
 		support.Replay = execbackend.EffectiveReplaySupport(ctx, be, attempt, wire)
 	}
@@ -358,14 +366,10 @@ func (e *Executor) noteCandidateAdmissionReject(
 		}
 	} else if out.admitRes.Requirements.Kind == aipapi.NegotiationReject {
 		reason = "requirements_reject"
-		if failures != nil {
-			failures.AdmissionErr = out.admitRes.Requirements.Err()
-		}
+		failures.noteAdmissionError(out.admitRes.Requirements.Err())
 	} else if out.admitRes.ProjectionError != nil {
 		reason = "projection_reject"
-		if failures != nil {
-			failures.AdmissionErr = out.admitRes.ProjectionError
-		}
+		failures.noteAdmissionError(out.admitRes.ProjectionError)
 	}
 	if stickyBinding && c.Primary.Backend == stickyBackendID {
 		e.clearAffinityBinding(ctx, traceID, affinityKey, affinitySet, reason)

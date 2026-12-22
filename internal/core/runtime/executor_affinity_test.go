@@ -14,11 +14,13 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
+	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/policy"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 )
 
 type sequenceRng struct {
@@ -358,3 +360,104 @@ func prepareSessionResume(t *testing.T, ex *runtime.Executor, clientSessionID st
 }
 
 var _ runtime.RequestTokenEstimator = fixedRequestTokenEstimator{}
+
+// TestExecutorSessionAffinityKeepsBoundCandidateModelWithinOneBackend proves
+// the persisted affinity binding pins the selected candidate/model, not only
+// the backend instance: a same-backend weighted selector with two models must
+// keep choosing the bound model on the next turn even when the weighted roll
+// would choose the sibling model.
+func TestExecutorSessionAffinityKeepsBoundCandidateModelWithinOneBackend(t *testing.T) {
+	t.Parallel()
+	store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	affStore := memorystore.New()
+	opens := map[string]int{"a": 0, "b": 0}
+	ex := runtime.TestExecutor()
+	ex.Store = store
+	ex.Bus = hooks.New(hooks.Config{})
+	ex.Rand = &sequenceRng{vals: []int{1, 0}}
+	ex.AffinityStore = affStore
+	ex.Backends = affinityTestBackends(opens, nil, "a")
+	clientID := uniqueSessionID(t)
+	call := affinityTestCall("{session_sticky}[weight=1]a:m1^[weight=1]a:m2", clientID)
+	stream, err := ex.Execute(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aipapi.Collect(context.Background(), stream); err != nil {
+		t.Fatal(err)
+	}
+	key, ok, err := affinity.ResolveKey(affinity.IdentityInput{
+		Mode:    routing.AffinitySession,
+		Session: session.SessionView{AuthoritativeSessionID: call.Session.AuthoritativeSessionID},
+	})
+	if err != nil || !ok {
+		t.Fatalf("resolve key: %v ok=%v", err, ok)
+	}
+	binding, found, err := affStore.Get(context.Background(), key)
+	if err != nil || !found {
+		t.Fatalf("affinity binding: found=%v err=%v", found, err)
+	}
+	if binding.CandidateKey != "a:m2" || binding.Model != "m2" {
+		t.Fatalf("binding candidate/model = %q/%q want a:m2/m2", binding.CandidateKey, binding.Model)
+	}
+	next := affinityTestCall("{session_sticky}[weight=1]a:m1^[weight=1]a:m2", clientID)
+	next.Session.AuthoritativeSessionID = call.Session.AuthoritativeSessionID
+	next.Session.ResumeToken = call.Session.ResumeToken
+	stream, err = ex.Execute(context.Background(), next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aipapi.Collect(context.Background(), stream); err != nil {
+		t.Fatal(err)
+	}
+	if opens["a"] != 2 {
+		t.Fatalf("opens: %+v", opens)
+	}
+	binding, found, err = affStore.Get(context.Background(), key)
+	if err != nil || !found {
+		t.Fatalf("affinity binding after second turn: found=%v err=%v", found, err)
+	}
+	if binding.CandidateKey != "a:m2" || binding.Model != "m2" {
+		t.Fatalf("sticky turn switched bound candidate to %q/%q want a:m2/m2", binding.CandidateKey, binding.Model)
+	}
+}
+
+// TestExecutorThinkerSelectorWithInterleavedDisabledUsesOrdinaryWeightedRoll
+// proves a [thinker] weighted selector in a deployment without interleaved
+// thinking does not silently lose its thinker branch to a reset cycle: both
+// branches stay ordinary weighted candidates and no cycle state is persisted.
+func TestExecutorThinkerSelectorWithInterleavedDisabledUsesOrdinaryWeightedRoll(t *testing.T) {
+	t.Parallel()
+	store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opens := map[string]int{"a": 0, "b": 0}
+	ex := runtime.TestExecutor()
+	ex.Store = store
+	ex.Bus = hooks.New(hooks.Config{})
+	ex.Rand = &sequenceRng{vals: []int{0, 0}}
+	ex.Backends = affinityTestBackends(opens, nil, "a", "b")
+	call := affinityTestCall("[thinker]a:m1^[weight=1]b:m2", uniqueSessionID(t))
+	stream, err := ex.Execute(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aipapi.Collect(context.Background(), stream); err != nil {
+		t.Fatal(err)
+	}
+	if opens["a"] != 1 || opens["b"] != 0 {
+		t.Fatalf("opens=%+v want thinker branch treated as ordinary weighted branch", opens)
+	}
+	var state interleavedstate.State
+	state, err = store.FetchInterleavedState(context.Background(), call.Session.ALegID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.IsEmpty() {
+		t.Fatalf("disabled interleaved thinking persisted cycle state: %+v", state)
+	}
+}

@@ -26,14 +26,7 @@ func ValidateEventAfterResponseHook(hookID string, ev *aipapi.Event) error {
 	if ev == nil {
 		return &aipapi.HookMutationError{HookID: hookID, Details: "nil event"}
 	}
-	switch ev.Kind {
-	case aipapi.EventResponseStarted, aipapi.EventMessageStarted,
-		aipapi.EventTextDelta, aipapi.EventReasoningDelta, aipapi.EventReasoningSignatureDelta, aipapi.EventReasoningOpaqueDelta,
-		aipapi.EventReasoningPart,
-		aipapi.EventToolCallStarted, aipapi.EventToolCallArgsDelta, aipapi.EventToolCallFinished,
-		aipapi.EventAssistantImageRef, aipapi.EventAssistantFileRef,
-		aipapi.EventUsageDelta, aipapi.EventWarning, aipapi.EventError, aipapi.EventResponseFinished:
-	default:
+	if !ev.Kind.Known() {
 		return &aipapi.HookMutationError{HookID: hookID, Details: fmt.Sprintf("unknown event kind %q", ev.Kind)}
 	}
 	switch ev.Kind {

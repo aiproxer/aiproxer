@@ -103,6 +103,10 @@ func chatParamsJSON(t *testing.T, call *aipapi.Call) string {
 
 // TestParamsForCall_keepsRefusalHistorySeparate pins that two refused assistant
 // turns stay separate messages instead of becoming one unsupported history.
+// The reasoning-only assistant item ahead of them folds onto the first
+// refusal turn, exactly as a bare reasoning item already did before
+// #3402 S1-1 extended the deferral to reasoning-only assistant groups;
+// the two refusals themselves remain separate turns.
 func TestParamsForCall_keepsRefusalHistorySeparate(t *testing.T) {
 	t.Parallel()
 	refusalItem := func(id, text string) aipapi.Item {
@@ -117,15 +121,19 @@ func TestParamsForCall_keepsRefusalHistorySeparate(t *testing.T) {
 	raw := chatParamsJSON(t, &call)
 	var decoded struct {
 		Messages []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
+			Role             string          `json:"role"`
+			Content          json.RawMessage `json:"content"`
+			ReasoningContent string          `json:"reasoning_content"`
 		} `json:"messages"`
 	}
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		t.Fatalf("chat body: %v (%s)", err, raw)
 	}
-	if len(decoded.Messages) != 4 {
-		t.Fatalf("chat messages = %d, want user plus three assistant turns: %s", len(decoded.Messages), raw)
+	if len(decoded.Messages) != 3 {
+		t.Fatalf("chat messages = %d, want user plus two assistant turns: %s", len(decoded.Messages), raw)
+	}
+	if decoded.Messages[1].ReasoningContent != "think" {
+		t.Fatalf("folded reasoning_content = %q, want %q: %s", decoded.Messages[1].ReasoningContent, "think", raw)
 	}
 	refusal := func(i int) string {
 		var content []struct {
@@ -137,7 +145,7 @@ func TestParamsForCall_keepsRefusalHistorySeparate(t *testing.T) {
 		}
 		return content[0].Refusal
 	}
-	if refusal(2) != "no" || refusal(3) != "still no" {
+	if refusal(1) != "no" || refusal(2) != "still no" {
 		t.Fatalf("refusals = %+v: %s", decoded.Messages, raw)
 	}
 }

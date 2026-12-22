@@ -7,11 +7,9 @@ import (
 )
 
 // fakeRequest builds a request for expectation checks without a real server.
-func fakeRequest(method, path, contentType, auth string) *http.Request {
-	req := httptest.NewRequest(method, "http://emulator.invalid"+path, nil)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
+func fakeRequest(path, auth string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "http://emulator.invalid"+path, nil)
+	req.Header.Set("Content-Type", "application/json")
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}

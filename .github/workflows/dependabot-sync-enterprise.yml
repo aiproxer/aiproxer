@@ -1,0 +1,192 @@
+name: Dependabot sync for Enterprise
+
+# OSS-side driver for the Enterprise repository's Dependabot Go branches.
+# This workflow runs in the public repository, where Actions billing works,
+# and operates on aiproxer/aiproxer-enterprise through a write deploy key:
+# it checks out Enterprise main, merges it into each open Dependabot Go
+# branch, re-applies the bump when module files conflict, tidies every
+# module, and pushes the result back under a lease on the head it read.
+# The semantics mirror the Enterprise repository's own dependabot-sync
+# workflow; the sync script itself is read from Enterprise main, and a
+# branch that changes anything besides go.mod/go.sum is refused.
+#
+# The Enterprise-only copy carries the pull_request_target trigger and the
+# auto-merge queue. This driver deliberately does not merge: enabling
+# auto-merge or merging from here would need a token with Enterprise
+# pull-request write access, and during the Enterprise Actions outage
+# merges are a maintainer decision anyway. When Enterprise Actions run
+# again, the Enterprise workflow resumes ownership and this schedule
+# should be removed; until then it is the only thing keeping Dependabot
+# branches tidy.
+#
+# Required configuration in this repository's oss-export-source
+# environment: ENTERPRISE_SYNC_DEPLOY_KEY, the SSH private key of a write
+# deploy key on aiproxer/aiproxer-enterprise titled
+# "automation: OSS Dependabot sync". The key is used only by the checkout
+# and push steps below.
+#
+# The job guard keeps this file inert in the Enterprise repository, where
+# the export also publishes it.
+on:
+  schedule:
+    # Hourly, off the hour like the Enterprise fallback queue. GitHub may
+    # drop a scheduled run under load; the next hour picks the work up.
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Single dependabot/go_modules/* branch to sync (empty = all)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# Queue rather than cancel: a push from a sync must not cancel a run that
+# is synchronizing another branch.
+concurrency:
+  group: dependabot-sync-enterprise
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Synchronize Enterprise Dependabot branches
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: oss-export-source
+    env:
+      ONLY_BRANCH: ${{ inputs.branch }}
+    steps:
+      - name: Require deploy key
+        shell: bash
+        env:
+          KEY: ${{ secrets.ENTERPRISE_SYNC_DEPLOY_KEY }}
+        run: |
+          if [[ -z "$KEY" ]]; then
+            echo "::error::ENTERPRISE_SYNC_DEPLOY_KEY is not set in the oss-export-source environment; Enterprise Dependabot branches cannot be synchronized."
+            exit 1
+          fi
+
+      - name: Check out Enterprise main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: aiproxer/aiproxer-enterprise
+          ref: main
+          ssh-key: ${{ secrets.ENTERPRISE_SYNC_DEPLOY_KEY }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Synchronize Dependabot branches
+        shell: bash
+        env:
+          AIP_MODULE_CHECK_JOBS: "2"
+        run: |
+          set -uo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          only="${ONLY_BRANCH:-}"
+          if [[ -n "$only" && ! "$only" =~ ^dependabot/go_modules/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::branch input '$only' is not a dependabot/go_modules/* branch"
+            exit 1
+          fi
+
+          git fetch -q origin '+refs/heads/main:refs/remotes/origin/main' \
+            '+refs/heads/dependabot/go_modules/*:refs/remotes/origin/dependabot/go_modules/*'
+          echo "Enterprise main: $(git rev-parse origin/main)"
+
+          # Oldest branch head first, the order the Enterprise queue merges in.
+          declare -a branches=()
+          while read -r entry; do
+            [[ -n "$entry" ]] && branches+=("$entry")
+          done < <(
+            git for-each-ref --format='%(refname) %(objectname)' \
+                'refs/remotes/origin/dependabot/go_modules' |
+              while read -r ref head; do
+                branch="${ref#refs/remotes/origin/}"
+                [[ -n "$only" && "$branch" != "$only" ]] && continue
+                printf '%s %s %s\n' "$(git log -1 --format=%ct "$head")" "$branch" "$head"
+              done | sort -n
+          )
+
+          if (( ${#branches[@]} == 0 )); then
+            echo "No Enterprise Dependabot Go branches to synchronize."
+            exit 0
+          fi
+
+          summary="$RUNNER_TEMP/sync-summary.md"
+          printf '# Enterprise Dependabot sync\n\n| Branch | Result | Detail |\n| --- | --- | --- |\n' > "$summary"
+          failures=0
+          # shellcheck disable=SC2016 # printf format string, not shell expansion
+          record() { printf '| `%s` | %s | %s |\n' "$1" "$2" "$3" >> "$summary"; }
+
+          for entry in "${branches[@]}"; do
+            read -r _ct branch head <<<"$entry"
+            echo "=== $branch @ $head ==="
+            # A failed sync can leave merge state behind; start clean.
+            git merge --abort 2>/dev/null || true
+            git reset -q --hard origin/main
+            git clean -fdq
+
+            base=$(git merge-base origin/main "$head")
+            others=$(git diff --name-only "$base" "$head" | grep -vE '(^|/)go\.(mod|sum)$' || true)
+            if [[ -n "$others" ]]; then
+              echo "::error::$branch changes non-module files; refusing to sync: $others"
+              record "$branch" "failed" "non-module files changed"
+              failures=$((failures + 1))
+              continue
+            fi
+
+            bump=$(
+              git log --reverse --no-merges --author='dependabot\[bot\]' \
+                --format='%H' "origin/main..$head" | head -1
+            )
+            if [[ -z "$bump" ]]; then
+              echo "::error::$branch: no Dependabot bump commit found"
+              record "$branch" "failed" "no bump commit"
+              failures=$((failures + 1))
+              continue
+            fi
+
+            git checkout -q --detach "$head"
+            git show origin/main:scripts/dependabot-sync.sh > "$RUNNER_TEMP/dependabot-sync.sh"
+            log="$RUNNER_TEMP/sync-${branch//\//-}.log"
+            if ! bash "$RUNNER_TEMP/dependabot-sync.sh" "$bump" origin/main >"$log" 2>&1; then
+              echo "::error::$branch: sync failed"
+              tail -n 40 "$log"
+              record "$branch" "failed" "sync script failed"
+              failures=$((failures + 1))
+              continue
+            fi
+            cat "$log"
+
+            new_head=$(git rev-parse HEAD)
+            if [[ "$new_head" == "$head" ]]; then
+              record "$branch" "synchronized" "already up to date"
+              continue
+            fi
+            # Lease on the head we synchronized, so a concurrent push wins.
+            if git push --force-with-lease="refs/heads/$branch:$head" \
+                 origin "HEAD:refs/heads/$branch" >"$log" 2>&1; then
+              record "$branch" "synchronized" "pushed $new_head"
+            else
+              echo "::error::$branch: push failed"
+              cat "$log"
+              record "$branch" "failed" "push rejected"
+              failures=$((failures + 1))
+            fi
+          done
+
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          git reset -q --hard origin/main
+          if (( failures > 0 )); then
+            echo "::error::$failures branch(es) failed to synchronize"
+            exit 1
+          fi
+          echo "All Enterprise Dependabot branches are synchronized."

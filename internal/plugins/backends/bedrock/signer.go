@@ -224,7 +224,7 @@ func opaqueIdentifierChildLabel(label string) bool {
 	if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "\\\x00") {
 		return false
 	}
-	for _, segment := range strings.Split(decoded, "/") {
+	for segment := range strings.SplitSeq(decoded, "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return false
 		}

@@ -8,10 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // TestRetryRecvStreamRegisterBLegFailureReleasesNewAuthority reproduces L7: when
@@ -28,14 +25,7 @@ func TestRetryRecvStreamRegisterBLegFailureReleasesNewAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-new",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-new", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -62,12 +52,7 @@ func TestRetryRecvStreamRegisterBLegFailureReleasesNewAuthority(t *testing.T) {
 	// priorAuthority is the still-reserved capacity from the swallowed prior
 	// attempt; it is distinct from the NEW out.authority and is released by
 	// tryReplacementIteration before the replacement is opened.
-	priorAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
-	priorAuthority.admissionResult.ReservationID = "reservation-prior"
-	priorAuthority.admissionResult.ReservedAmount = authorityInputAmount(5)
+	priorAuthority := testAuthorityStateWithReservation("reservation-prior", 5)
 
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
@@ -110,10 +95,10 @@ func TestRetryRecvStreamRegisterBLegFailureReleasesNewAuthority(t *testing.T) {
 		t.Fatalf("settle calls = %d, want %d (prior settled before admit + NEW out.authority settled on RegisterBLeg failure)", got, want)
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "reservation-new" {
-		t.Fatalf("settled reservation ID = %q, want reservation-new (the NEW out.authority, settled last on RegisterBLeg failure)", settle.ReservationID)
+	if testSettlementReservationID(settle) != "reservation-new" {
+		t.Fatalf("settled reservation ID = %q, want reservation-new (the NEW out.authority, settled last on RegisterBLeg failure)", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed", settle.Kind)
 	}
 }

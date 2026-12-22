@@ -234,6 +234,9 @@ func (e *Executor) openInterleavedExecutorContinuation(ctx context.Context, from
 		attempt:          attemptSlot{},
 		terminal:         terminal,
 	}
+	if from.responsePipeline != nil {
+		responsePipeline.continuationObserver = from.responsePipeline.continuationObserver
+	}
 	bindTurnTerminalRuntime(rs.terminal, e)
 	responsePipeline.bindTerminalSnapshot(func() (bool, bool) { return terminal.committed(), terminal.accountingFinalized() })
 	responsePipeline.bindCustomerUsage(func(ctx context.Context, text string, events []aipapi.Event) aipapi.Event {
@@ -244,5 +247,6 @@ func (e *Executor) openInterleavedExecutorContinuation(ctx context.Context, from
 		out.ready.Dispose(boundCtx, pubErr)
 		return nil, pubErr
 	}
+	notifyAttemptContinuationSurface(continuationObserverOf(rs.responsePipeline), rs.attempt.snapshot(), false)
 	return rs, nil
 }

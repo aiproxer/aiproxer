@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
@@ -187,6 +188,10 @@ func (h *Handler) buildPipe() {
 					return err
 				}
 			}
+			decoded.Continuation = dec.continuationConstraint
+			if dec.continuation != nil && dec.continuation.surface != nil {
+				decoded.ContinuationObserver = routing.ContinuationSurfaceObserver(dec.continuation.surface.ObserveContinuationSurface)
+			}
 			observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
 			for _, degradation := range dec.degradations {
 				diag.ReportProtocolDegradation(ctx, h.logger(), observer, degradation)
@@ -200,16 +205,23 @@ func (h *Handler) buildPipe() {
 		},
 		WrapStream: func(_ context.Context, decoded *frontendpipe.Decoded, inner aipapi.EventStream) (aipapi.EventStream, error) {
 			dec, ok := decoded.Extra.(*DecodedCreate)
-			if !ok || !dec.statelessCodex {
+			if !ok {
 				return inner, nil
 			}
-			observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
-			return &statelessCodexStream{
-				EventStream: inner,
-				reportLoss: func(ctx context.Context) {
-					diag.ReportProtocolDegradation(ctx, h.logger(), observer, diag.DegradedResponsesReasoningReplay)
-				},
-			}, nil
+			stream := inner
+			if dec.statelessCodex {
+				observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
+				stream = &statelessCodexStream{
+					EventStream: stream,
+					reportLoss: func(ctx context.Context) {
+						diag.ReportProtocolDegradation(ctx, h.logger(), observer, diag.DegradedResponsesReasoningReplay)
+					},
+				}
+			}
+			if dec.continuation != nil {
+				stream = &continuationRecordingStream{EventStream: stream, turn: dec.continuation}
+			}
+			return stream, nil
 		},
 		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) EncodeOptions {
 			opts := h.newEncodeOptions()

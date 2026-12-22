@@ -169,20 +169,10 @@ func ObservationEvidenceHash(observation metering.Observation) string {
 	return evidenceReplayFingerprint(observation)
 }
 
-// Clone returns a deep, caller-owned copy suitable for a terminal snapshot or
-// a durable handoff. It is intentionally additive to the existing immutable
-// record contract and does not expose request payloads.
-func (l CallLegUsageRecord) Clone() CallLegUsageRecord {
+// cloneOwnedCarriers deep-copies the mutable pointer and map carriers that
+// both Seal and Clone must own independently of the caller.
+func (l CallLegUsageRecord) cloneOwnedCarriers() CallLegUsageRecord {
 	out := l
-	if l.Observations != nil {
-		out.Observations = make([]metering.Observation, len(l.Observations))
-		for i, observation := range l.Observations {
-			out.Observations[i] = observation.Clone()
-		}
-	}
-	out.ObservationRefs = append([]metering.ObservationRef(nil), l.ObservationRefs...)
-	out.EvidenceConflicts = append([]EvidenceConflict(nil), l.EvidenceConflicts...)
-	out.EconomicDispositions = append([]EconomicEvidenceDisposition(nil), l.EconomicDispositions...)
 	out.LegUsage = l.LegUsage.clone()
 	if l.CustomerChargeApplies != nil {
 		charge := *l.CustomerChargeApplies
@@ -192,6 +182,23 @@ func (l CallLegUsageRecord) Clone() CallLegUsageRecord {
 		wire := *l.WireModel
 		out.WireModel = &wire
 	}
+	return out
+}
+
+// Clone returns a deep, caller-owned copy suitable for a terminal snapshot or
+// a durable handoff. It is intentionally additive to the existing immutable
+// record contract and does not expose request payloads.
+func (l CallLegUsageRecord) Clone() CallLegUsageRecord {
+	out := l.cloneOwnedCarriers()
+	if l.Observations != nil {
+		out.Observations = make([]metering.Observation, len(l.Observations))
+		for i, observation := range l.Observations {
+			out.Observations[i] = observation.Clone()
+		}
+	}
+	out.ObservationRefs = append([]metering.ObservationRef(nil), l.ObservationRefs...)
+	out.EvidenceConflicts = append([]EvidenceConflict(nil), l.EvidenceConflicts...)
+	out.EconomicDispositions = append([]EconomicEvidenceDisposition(nil), l.EconomicDispositions...)
 	return out
 }
 

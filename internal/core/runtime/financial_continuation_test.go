@@ -15,12 +15,9 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
-	controlplane "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/submission"
 )
@@ -96,11 +93,7 @@ func TestFinancialSafetyBF405_ContinuationRuntime(t *testing.T) {
 	t.Run("continuation_runtime", func(t *testing.T) {
 		control := &bf402Control{}
 		auth := &recordingAuthorityService{
-			admitResult: usagelimit.AdmissionResult{
-				Allowed: true, Reserved: true, ReservationID: "reservation-bf405",
-				PolicyRecord: policydecision.Record{ReasonCode: "reserved"},
-			},
-			status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+			admitResult: testReserveRequestDecision("reservation-bf405"),
 		}
 		ex, from := setupInterleavedAuthorityContinuation(t, auth, "hidden")
 		ex.AttemptControl = control

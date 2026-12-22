@@ -70,7 +70,7 @@ func TestParallelRace_FastWinnerReturnsWhileSlowOpenBlocked(t *testing.T) {
 	ex := TestExecutor()
 	ex.Store = store
 	ex.Bus = hooks.New(hooks.Config{})
-	ex.UsageAuthority = auth
+	installTestAttemptAuthority(ex, auth)
 
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	aScope := coord.StartALeg(leg.ALegID)
@@ -220,7 +220,7 @@ func TestParallelRace_ParentCancelWithLateOpenCleansExactlyOnce(t *testing.T) {
 	ex := TestExecutor()
 	ex.Store = store
 	ex.Bus = hooks.New(hooks.Config{})
-	ex.UsageAuthority = auth
+	installTestAttemptAuthority(ex, auth)
 
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	aScope := coord.StartALeg(leg.ALegID)
@@ -527,7 +527,7 @@ func TestParallelRace_WinnerAtomicallyPublishedInSnapshot_NoWakeBeforeAppend(t *
 		ex := TestExecutor()
 		ex.Store = store
 		ex.Bus = hooks.New(hooks.Config{})
-		ex.UsageAuthority = auth
+		installTestAttemptAuthority(ex, auth)
 
 		coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 		aScope := coord.StartALeg(leg.ALegID)
@@ -617,7 +617,7 @@ func TestParallelRace_NoDoubleCancelCloseAuthority(t *testing.T) {
 	ex := TestExecutor()
 	ex.Store = store
 	ex.Bus = hooks.New(hooks.Config{})
-	ex.UsageAuthority = auth
+	installTestAttemptAuthority(ex, auth)
 
 	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
 	aScope := coord.StartALeg(leg.ALegID)

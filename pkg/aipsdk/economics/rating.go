@@ -1,7 +1,7 @@
 package economics
 
 // RoundingPolicy identifies how fractional nano-units are resolved by exact
-// money/token arithmetic. Monetary rating itself is owned by internal/core/billing.
+// money/token arithmetic. Monetary rating itself is owned by the Enterprise charging rating package.
 type RoundingPolicy string
 
 const (

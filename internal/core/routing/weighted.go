@@ -35,26 +35,6 @@ func thinkerCycleWeight(w int) int64 {
 	return wt
 }
 
-// sumEligibleWeights returns the sum of effective weights or an error if the sum overflows int64
-// or exceeds [math.MaxInt] (so it cannot be passed to [Rng.Intn]).
-func sumEligibleWeights(eligible []WeightedBranch) (int64, error) {
-	var total int64
-	for _, b := range eligible {
-		wt := effectiveWeight(b.Weight)
-		if wt > 0 && total > math.MaxInt64-wt {
-			return 0, ErrWeightedTotalTooLarge
-		}
-		total += wt
-	}
-	if total < 1 {
-		return 0, ErrNoEligibleCandidate
-	}
-	if total > int64(math.MaxInt) {
-		return 0, ErrWeightedTotalTooLarge
-	}
-	return total, nil
-}
-
 // pickWeighted selects one branch from w using opt (exclusions, session, RNG, retry path).
 // The second return is true when the [first] branch was taken and the session should record
 // consumption. The third return is the next thinker-aware cycle state when w contains a
@@ -64,56 +44,73 @@ func pickWeighted(w *Weighted, opt PlanOptions) ([]AttemptCandidate, bool, *inte
 		return nil, false, nil, ErrNoEligibleCandidate
 	}
 	thinkerIdx := -1
-	for i, b := range w.Branches {
-		if b.IsThinker {
-			thinkerIdx = i
-			break
+	if !opt.DisableThinkerCycle {
+		for i, b := range w.Branches {
+			if b.IsThinker {
+				thinkerIdx = i
+				break
+			}
 		}
 	}
 	if thinkerIdx < 0 {
-		c, consumeFirst, err := pickWeightedLegacy(w, opt)
+		cands, consumeFirst, err := pickWeightedLegacy(w, opt)
 		if err != nil {
 			return nil, false, nil, err
 		}
-		return []AttemptCandidate{c}, consumeFirst, nil, nil
+		return cands, consumeFirst, nil, nil
 	}
 	return pickThinkerCycle(w, opt)
 }
 
-// pickWeightedLegacy is the RNG-rolled weighted pick for selectors without a thinker branch.
-// Existing weighted behavior (first-request steering, RNG roll, retry-path [first] suppression)
-// is preserved unchanged.
-func pickWeightedLegacy(w *Weighted, opt PlanOptions) (AttemptCandidate, bool, error) {
-	eligible := make([]WeightedBranch, 0, len(w.Branches))
+// pickWeightedLegacy is the RNG-rolled weighted pick for selectors without an
+// active thinker branch. A weighted branch targeting an embedded parallel group
+// expands to its eligible legs; existing weighted behavior (first-request
+// steering, RNG roll, retry-path [first] suppression) is preserved.
+func pickWeightedLegacy(w *Weighted, opt PlanOptions) ([]AttemptCandidate, bool, error) {
+	type candidateBranch struct {
+		branch WeightedBranch
+		cands  []AttemptCandidate
+	}
+	eligible := make([]candidateBranch, 0, len(w.Branches))
 	for _, b := range w.Branches {
+		if b.Parallel != nil {
+			legs := expandParallel(b.Parallel, opt)
+			if len(legs) == 0 {
+				continue
+			}
+			eligible = append(eligible, candidateBranch{branch: b, cands: legs})
+			continue
+		}
 		key := b.Target.String()
 		if !candidateEligible(b.Target, key, opt) {
 			continue
 		}
-		eligible = append(eligible, b)
+		eligible = append(eligible, candidateBranch{
+			branch: b,
+			cands:  []AttemptCandidate{{Primary: b.Target, Key: key}},
+		})
 	}
 	if len(eligible) == 0 {
-		return AttemptCandidate{}, false, ErrNoEligibleCandidate
+		return nil, false, ErrNoEligibleCandidate
 	}
 
 	// Req 7.1 / 7.2 / 7.4: first-request steering only on initial path, not retry/failover path.
 	if !opt.IsRetryPath && opt.Session != nil && !opt.Session.FirstRequestConsumed {
-		var first *WeightedBranch
+		var first *candidateBranch
 		for i := range eligible {
-			if eligible[i].IsFirst {
+			if eligible[i].branch.IsFirst {
 				if first != nil {
-					return AttemptCandidate{}, false, fmt.Errorf("internal: multiple [first] in eligible set")
+					return nil, false, fmt.Errorf("internal: multiple [first] in eligible set")
 				}
 				f := eligible[i]
 				first = &f
 			}
 		}
 		if first != nil {
-			return AttemptCandidate{
-				Primary:     first.Target,
-				Key:         first.Target.String(),
-				MarkedFirst: true,
-			}, true, nil
+			for i := range first.cands {
+				first.cands[i].MarkedFirst = true
+			}
+			return first.cands, true, nil
 		}
 	}
 
@@ -121,26 +118,35 @@ func pickWeightedLegacy(w *Weighted, opt PlanOptions) (AttemptCandidate, bool, e
 	if rng == nil {
 		rng = NewSeededRng(0)
 	}
-	total, err := sumEligibleWeights(eligible)
-	if err != nil {
-		return AttemptCandidate{}, false, err
+	var total int64
+	for _, eb := range eligible {
+		wt := effectiveWeight(eb.branch.Weight)
+		if wt > 0 && total > math.MaxInt64-wt {
+			return nil, false, ErrWeightedTotalTooLarge
+		}
+		total += wt
+	}
+	if total < 1 {
+		return nil, false, ErrNoEligibleCandidate
+	}
+	if total > int64(math.MaxInt) {
+		return nil, false, ErrWeightedTotalTooLarge
 	}
 	n := int(total)
 	roll := rng.Intn(n)
 	var sum int64
-	var chosen WeightedBranch
-	for _, b := range eligible {
-		sum += effectiveWeight(b.Weight)
+	chosen := eligible[len(eligible)-1]
+	for _, eb := range eligible {
+		sum += effectiveWeight(eb.branch.Weight)
 		if int64(roll) < sum {
-			chosen = b
+			chosen = eb
 			break
 		}
 	}
-	return AttemptCandidate{
-		Primary:     chosen.Target,
-		Key:         chosen.Target.String(),
-		MarkedFirst: chosen.IsFirst && !opt.IsRetryPath,
-	}, false, nil
+	for i := range chosen.cands {
+		chosen.cands[i].MarkedFirst = chosen.branch.IsFirst && !opt.IsRetryPath
+	}
+	return chosen.cands, false, nil
 }
 
 // branchKey is the per-branch stable key used in cycle entries and selector keys.

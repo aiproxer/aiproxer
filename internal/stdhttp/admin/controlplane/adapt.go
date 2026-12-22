@@ -6,11 +6,6 @@ import (
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 )
 
-// The accounting-authority projection moved to its composition owner
-// (runtimebundle, task 4.2): stdhttp must not import the usage-authority
-// service package, so the concrete service is adapted to
-// [AccountingAuthorityQueries] where it is constructed.
-
 // AdaptConcurrencyAuthorityQueries projects a concrete concurrency-authority service onto
 // the narrow HTTP query contract. A nil or typed-nil pointer becomes a true nil interface.
 func AdaptConcurrencyAuthorityQueries(svc *concurrencyapp.Service) ConcurrencyAuthorityQueries {

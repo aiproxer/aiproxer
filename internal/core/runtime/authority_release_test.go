@@ -8,54 +8,30 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 func TestExecutorAuthorityReleaseOnSwallowedOpen(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-1",
-			ReservedAmount: authorityInputAmount(12),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-1", 12),
 	}
 	ex, _, _ := newAuthorityRuntimeTestExecutor(t, auth)
-	l := newAuthorityLifecycle(ex.UsageAuthority, ex.Log, attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(12),
-		admissionResult: auth.admitResult,
-	}, authorityCandidate())
-	l.Release(context.Background(), usagelimit.ReleaseKindSwallowed)
+	l := testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate())
+	l.Release(context.Background())
 	if auth.releaseCalls.Load() != 1 {
 		t.Fatalf("release calls = %d, want 1", auth.releaseCalls.Load())
 	}
 	if auth.settleCalls.Load() != 0 {
 		t.Fatalf("settle calls = %d, want 0", auth.settleCalls.Load())
 	}
-	release := auth.lastRelease()
-	if release.Stage != feature.StageIDAttemptLifecycle {
-		t.Fatalf("release stage = %q, want attempt_lifecycle", release.Stage)
-	}
-	if !release.BackendAttempted {
-		t.Fatal("expected swallowed release to record backendAttempted=true")
-	}
-	if release.OutputCommitted {
-		t.Fatal("expected swallowed release to record outputCommitted=false")
-	}
 }
 
 // TestRetryRecvStreamFailedPartialSettleReleasesLosingAndReplacementResetsAuthority
 // verifies the authorityLifecycle owner's behavior on a failed partial settle. The owner
 // folds the losing-fallback into Settle, so a failed partial settle now releases the
-// reservation with ReleaseKindLosing (the unified fallback previously hand-written only at
+// reservation with losing disposition (the unified fallback previously hand-written only at
 // the finalizeResponseFinishedAuthority and settleCancellationAuthority sites) and marks
 // the lifecycle settled. A subsequent recv-phase replacement then skips re-releasing the
 // already-finalized prior reservation and resets the owner to the freshly admitted
@@ -65,15 +41,8 @@ func TestRetryRecvStreamFailedPartialSettleReleasesLosingAndReplacementResetsAut
 
 	settleErr := errors.New("settle unavailable")
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-2",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		settleErr: settleErr,
-		status:    controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-2", 7),
+		settleErr:   settleErr,
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	backend.openFn = func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
@@ -85,12 +54,7 @@ func TestRetryRecvStreamFailedPartialSettleReleasesLosingAndReplacementResetsAut
 		t.Fatalf("parse selector: %v", err)
 	}
 
-	initialAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
-	initialAuthority.admissionResult.ReservationID = "reservation-1"
-	initialAuthority.admissionResult.ReservedAmount = authorityInputAmount(5)
+	initialAuthority := testAuthorityStateWithReservation("reservation-1", 5)
 	initialCand := routing.AttemptCandidate{Key: "initial", Primary: routing.Primary{Backend: "initial", Model: "initial"}}
 
 	rs := &retryRecvStream{
@@ -120,26 +84,14 @@ func TestRetryRecvStreamFailedPartialSettleReleasesLosingAndReplacementResetsAut
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	// The owner's Settle losing-fallback releases the prior reservation immediately on the
-	// failed partial settle (ReleaseKindLosing) and marks the lifecycle settled, so the
+	// failed partial settle (losing disposition) and marks the lifecycle settled, so the
 	// reservation is not left locked and a later replacement cannot double-release it.
 	if auth.releaseCalls.Load() != 1 {
 		t.Fatalf("release calls = %d, want 1 (failed partial settle must release losing, not leak)", auth.releaseCalls.Load())
 	}
 	release := auth.lastRelease()
-	if release.ReservationID != "reservation-1" {
-		t.Fatalf("release reservation ID = %q, want reservation-1", release.ReservationID)
-	}
-	if release.Kind != usagelimit.ReleaseKindLosing {
-		t.Fatalf("release kind = %q, want losing", release.Kind)
-	}
-	if release.Stage != feature.StageIDAttemptLifecycle {
-		t.Fatalf("release stage = %q, want attempt_lifecycle", release.Stage)
-	}
-	if !release.BackendAttempted {
-		t.Fatal("expected losing release to record backendAttempted=true")
-	}
-	if release.OutputCommitted {
-		t.Fatal("expected losing release to record outputCommitted=false")
+	if testReleaseReservationID(release) != "reservation-1" {
+		t.Fatalf("release reservation ID = %q, want reservation-1", testReleaseReservationID(release))
 	}
 	if !testAttemptSession(rs).authority.Settled() {
 		t.Fatal("expected authority settled=true after failed partial settle losing-release so later handlers cannot double-release")
@@ -165,8 +117,8 @@ func TestRetryRecvStreamFailedPartialSettleReleasesLosingAndReplacementResetsAut
 	if auth.releaseCalls.Load() != 1 {
 		t.Fatalf("release calls = %d, want 1 (prior already released; replacement must not double-release)", auth.releaseCalls.Load())
 	}
-	if testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID != "reservation-2" {
-		t.Fatalf("stream authority reservation ID = %q, want reservation-2", testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID)
+	if testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()) != "reservation-2" {
+		t.Fatalf("stream authority reservation ID = %q, want reservation-2", testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()))
 	}
 	if testAttemptSession(rs).authority.Settled() {
 		t.Fatal("expected authority settled=false after replacement reset to a fresh reservation")
@@ -177,14 +129,7 @@ func TestRetryRecvStreamGlobalTTFTTimeoutReleasesAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-ttft",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-ttft", 7),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	ttft := ttftBudget{start: time.Now().Add(-2 * time.Second), global: time.Second}
@@ -195,10 +140,7 @@ func TestRetryRecvStreamGlobalTTFTTimeoutReleasesAuthority(t *testing.T) {
 			traceID:  "trace-ttft",
 			aLegID:   "a-leg-ttft",
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{
-			admissionInput:  testAuthorityAdmissionInput(7),
-			admissionResult: auth.admitResult,
-		}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: aLegID, Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		recovery:         &recoveryController{ttft: &ttft},
 		responsePipeline: newResponsePipeline(),
 	}
@@ -218,11 +160,8 @@ func TestRetryRecvStreamGlobalTTFTTimeoutReleasesAuthority(t *testing.T) {
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	settle := auth.lastSettle()
-	if settle.Kind != usagelimit.SettlementKindLosing {
+	if settle.Kind != "losing" {
 		t.Fatalf("settle kind = %q, want losing", settle.Kind)
-	}
-	if settle.Stage != feature.StageIDAttemptLifecycle {
-		t.Fatalf("settle stage = %q, want attempt_lifecycle", settle.Stage)
 	}
 	if !settle.BackendAttempted {
 		t.Fatal("expected global TTFT losing settle to record backendAttempted=true")
@@ -239,14 +178,7 @@ func TestRetryRecvStreamReplacementRefreshesAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-2",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-2", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	backend.openFn = func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
@@ -258,12 +190,7 @@ func TestRetryRecvStreamReplacementRefreshesAuthority(t *testing.T) {
 		t.Fatalf("parse selector: %v", err)
 	}
 
-	initialAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
-	initialAuthority.admissionResult.ReservationID = "reservation-1"
-	initialAuthority.admissionResult.ReservedAmount = authorityInputAmount(5)
+	initialAuthority := testAuthorityStateWithReservation("reservation-1", 5)
 
 	rs := &retryRecvStream{
 		terminal: newTurnTerminal(),
@@ -296,7 +223,7 @@ func TestRetryRecvStreamReplacementRefreshesAuthority(t *testing.T) {
 		t.Fatal("expected replacement to open")
 	}
 	prior := rs.attempt.require()
-	if got := prior.authority.stateSnapshot().admissionResult.ReservationID; got != "reservation-1" {
+	if got := testStateReservationID(prior.authority.stateSnapshot()); got != "reservation-1" {
 		t.Fatalf("prior authority reservation ID = %q, want reservation-1", got)
 	}
 	ready := plan.next
@@ -313,14 +240,14 @@ func TestRetryRecvStreamReplacementRefreshesAuthority(t *testing.T) {
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "reservation-1" {
-		t.Fatalf("settle reservation ID = %q, want reservation-1", settle.ReservationID)
+	if testSettlementReservationID(settle) != "reservation-1" {
+		t.Fatalf("settle reservation ID = %q, want reservation-1", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed", settle.Kind)
 	}
-	if testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID != "reservation-2" {
-		t.Fatalf("stream authority reservation ID = %q, want reservation-2", testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID)
+	if testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()) != "reservation-2" {
+		t.Fatalf("stream authority reservation ID = %q, want reservation-2", testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()))
 	}
 	if testAttemptSession(rs).authority.Settled() {
 		t.Fatal("expected authoritySettled to be false after replacement")
@@ -331,14 +258,7 @@ func TestRetryRecvStreamSwallowedFailureReleasesAuthorityOnReplacement(t *testin
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-2",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-2", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	backend.openFn = func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
@@ -350,12 +270,7 @@ func TestRetryRecvStreamSwallowedFailureReleasesAuthorityOnReplacement(t *testin
 		t.Fatalf("parse selector: %v", err)
 	}
 
-	initialAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
-	initialAuthority.admissionResult.ReservationID = "reservation-1"
-	initialAuthority.admissionResult.ReservedAmount = authorityInputAmount(5)
+	initialAuthority := testAuthorityStateWithReservation("reservation-1", 5)
 
 	rs := &retryRecvStream{
 		terminal: newTurnTerminal(),
@@ -408,14 +323,14 @@ func TestRetryRecvStreamSwallowedFailureReleasesAuthorityOnReplacement(t *testin
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "reservation-1" {
-		t.Fatalf("settle reservation ID = %q, want reservation-1", settle.ReservationID)
+	if testSettlementReservationID(settle) != "reservation-1" {
+		t.Fatalf("settle reservation ID = %q, want reservation-1", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed", settle.Kind)
 	}
-	if testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID != "reservation-2" {
-		t.Fatalf("stream authority reservation ID = %q, want reservation-2", testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID)
+	if testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()) != "reservation-2" {
+		t.Fatalf("stream authority reservation ID = %q, want reservation-2", testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()))
 	}
 	if testAttemptSession(rs).authority.Settled() {
 		t.Fatal("expected authoritySettled to be false after replacement")
@@ -427,19 +342,12 @@ func TestRetryRecvStreamSwallowedFailureReleasesAuthorityOnReplacement(t *testin
 // attempt's authority reservation stays reserved on the stream and is only released by
 // tryReplacementIteration on its success path. When Recv calls tryReplacementIteration and
 // it returns a non-nil error, Recv must release the swallowed reservation (with
-// ReleaseKindSwallowed) before surfacing the error, otherwise the reserved capacity leaks.
+// swallowed disposition) before surfacing the error, otherwise the reserved capacity leaks.
 func TestRetryRecvStreamReplacementErrorReleasesSwallowedAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-2",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-2", 7),
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 
@@ -450,12 +358,7 @@ func TestRetryRecvStreamReplacementErrorReleasesSwallowedAuthority(t *testing.T)
 
 	// initialAuthority represents the still-reserved capacity from a prior attempt whose
 	// recv-phase failure was swallowed (inner dropped, authoritySettled=false).
-	initialAuthority := attemptAuthorityState{
-		admissionInput:  testAuthorityAdmissionInput(5),
-		admissionResult: auth.admitResult,
-	}
-	initialAuthority.admissionResult.ReservationID = "reservation-1"
-	initialAuthority.admissionResult.ReservedAmount = authorityInputAmount(5)
+	initialAuthority := testAuthorityStateWithReservation("reservation-1", 5)
 
 	rs := &retryRecvStream{
 		terminal: newTurnTerminal(),
@@ -497,14 +400,11 @@ func TestRetryRecvStreamReplacementErrorReleasesSwallowedAuthority(t *testing.T)
 		t.Fatalf("settle calls = %d, want 1", auth.settleCalls.Load())
 	}
 	settle := auth.lastSettle()
-	if settle.ReservationID != "reservation-1" {
-		t.Fatalf("settle reservation ID = %q, want reservation-1", settle.ReservationID)
+	if testSettlementReservationID(settle) != "reservation-1" {
+		t.Fatalf("settle reservation ID = %q, want reservation-1", testSettlementReservationID(settle))
 	}
-	if settle.Kind != usagelimit.SettlementKindSwallowed {
+	if settle.Kind != "swallowed" {
 		t.Fatalf("settle kind = %q, want swallowed", settle.Kind)
-	}
-	if settle.Stage != feature.StageIDAttemptLifecycle {
-		t.Fatalf("settle stage = %q, want attempt_lifecycle", settle.Stage)
 	}
 	if !settle.BackendAttempted {
 		t.Fatal("expected replacement-error swallowed settle to record backendAttempted=true")

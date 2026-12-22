@@ -3,62 +3,14 @@ package runtimebundle
 import (
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
 
-	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
-
-// isNilUsageLimitPort reports untyped nil and typed-nil authority ports so a
-// boxed nil port is rejected at the build boundary instead of panicking later.
-func isNilUsageLimitPort(port usagelimit.Authority) bool {
-	if port == nil {
-		return true
-	}
-	rv := reflect.ValueOf(port)
-	switch rv.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return rv.IsNil()
-	default:
-		return false
-	}
-}
-
-// validateRequiredAuthorityEvidenceWiring protects callers that assemble a
-// runtime bundle without first running config.Validate. A required pre-work
-// accounting-authority category is meaningless without both the authority
-// capability, a live control-plane recorder, and an injected usage-limit port
-// that can receive the required evidence.
-func validateRequiredAuthorityEvidenceWiring(cfg *config.Config, port usagelimit.Authority) error {
-	if cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.ControlPlane.RecordingPolicy), "required_pre_work") {
-		return nil
-	}
-	required := slices.ContainsFunc(cfg.ControlPlane.RequiredCategories, func(category string) bool {
-		return strings.EqualFold(strings.TrimSpace(category), "accounting_authority")
-	})
-	if !required {
-		return nil
-	}
-	if !cfg.ControlPlane.Enabled {
-		return fmt.Errorf("runtimebundle: control_plane.enabled: must be true when accounting_authority is required under required_pre_work")
-	}
-	if !cfg.Accounting.Authority.Enabled {
-		return fmt.Errorf("runtimebundle: accounting.authority.enabled: must be true when accounting_authority is required under required_pre_work")
-	}
-	if port == nil {
-		return fmt.Errorf("runtimebundle: usage_limits: accounting_authority evidence is required under required_pre_work but no usage-limit port is injected; this requires AIProxer Enterprise (capability %q)", config.CapabilityUsageLimits)
-	}
-	if _, ok := port.(usagelimit.EvidenceSinkSetter); !ok {
-		return fmt.Errorf("runtimebundle: usage_limits: the injected usage-limit port cannot receive required accounting_authority evidence (missing SetEvidenceSink)")
-	}
-	return nil
-}
 
 func disposeClosers(closers []func() error) error {
 	var out error

@@ -6,63 +6,14 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
 
-func (l *authorityLifecycle) settlementInput(kind usagelimit.SettlementKind, usageEv aipapi.Event, clientCanceled bool, reservations []authorityReservationState) usagelimit.SettleInput {
-	state := l.control.state
-	measurementAuthority := measurementAuthorityForEvent(usageEv)
-	input := usagelimit.SettleInput{
-		Correlation:          state.admissionInput.Correlation,
-		Scope:                state.admissionInput.Scope,
-		Kind:                 kind,
-		Authority:            measurementAuthority.Usage,
-		MeasurementAuthority: measurementAuthority,
-		Stage:                feature.StageIDAttemptLifecycle,
-		BackendAttempted:     l.backendAttempted != nil && l.backendAttempted.Load(),
-		OutputCommitted:      l.outputCommitted != nil && l.outputCommitted.Load(),
-		ClientCanceled:       clientCanceled,
-		FinalUsagePresent:    usageEventPresent(usageEv),
-		// Pin settle to the admission-time snapshot (requirement 11.4).
-		BoundVersion:       state.admissionResult.BoundVersion,
-		BoundRatingVersion: state.admissionResult.BoundRatingVersion,
-	}
-	input.Reservations = make([]usagelimit.SettlementDescriptor, 0, len(reservations))
-	for _, reservation := range reservations {
-		descriptorAuthority := measurementAuthorityForUnit(usageEv, reservation.reservedAmount.Unit)
-		input.Reservations = append(input.Reservations, usagelimit.SettlementDescriptor{
-			Reservation: usagelimit.ReservationDescriptor{
-				RuleID:         reservation.ruleID,
-				Unit:           reservation.reservedAmount.Unit,
-				Dimensions:     state.admissionInput.Dimensions,
-				ReservationKey: reservation.reservationKey,
-				ReservationID:  reservation.reservationID,
-				Amount:         reservation.reservedAmount,
-			},
-			FinalUsage:           attemptAuthorityUsageAmount(usageEv, l.finalUsageEstimate(reservation)),
-			EstimatedUsage:       reservation.reservedAmount,
-			Authority:            descriptorAuthority.ForUnit(reservation.reservedAmount.Unit),
-			MeasurementAuthority: descriptorAuthority,
-		})
-	}
-	return input
-}
-
-func usageEventPresent(ev aipapi.Event) bool {
-	return ev.Kind == aipapi.EventUsageDelta
-}
-
-func (l *authorityLifecycle) finalUsageEstimate(reservation authorityReservationState) usagelimit.Amount {
-	return reservation.reservedAmount
-}
-
 // Settle atomically finalizes the reservation set with retryable compensation.
-func (l *authorityLifecycle) Settle(ctx context.Context, kind usagelimit.SettlementKind, usageEv aipapi.Event, clientCanceled bool) bool {
+func (l *authorityLifecycle) Settle(ctx context.Context, completion authorityCompletion, usageEv aipapi.Event, clientCanceled bool) bool {
 	if l == nil || l.control == nil {
 		return false
 	}
@@ -75,53 +26,15 @@ func (l *authorityLifecycle) Settle(ctx context.Context, kind usagelimit.Settlem
 		return false
 	}
 	if l.control.terminal == authorityTerminalSettled {
-		return l.reconcileAuthoritativeLocked(ctx, usageEv)
-	}
-	if l.control.state.viaCoordinator {
-		return l.settleViaCoordinatorLocked(ctx, kind, usageEv, clientCanceled)
-	}
-	if l.svc == nil {
 		return false
 	}
-	cleanupCtx, cancel := cleanupContext(ctx, l.control.state.cleanupTimeout)
-	reservations := l.reservationStates()
-	result, err := l.svc.Settle(cleanupCtx, usagelimit.DeriveSettleScalars(l.settlementInput(kind, usageEv, clientCanceled, reservations)))
-	cancel()
-	if result.Applied {
-		l.control.terminal = authorityTerminalSettled
-		for _, reservation := range reservations {
-			incoming := measurementAuthorityForUnit(usageEv, reservation.reservedAmount.Unit)
-			l.control.authority = mergeMeasurementAuthorityForAmount(l.control.authority, incoming, reservation.reservedAmount)
-		}
-		if err != nil && l.log != nil {
-			l.log.DebugContext(ctx, "usage authority settle evidence failed after commit", "error", err, "candidate_key", l.control.cand.Key)
-		}
-		return true
+	if !l.control.state.viaCoordinator {
+		return false
 	}
-	if err != nil && l.log != nil {
-		l.log.DebugContext(ctx, "usage authority settle failed", "error", err, "candidate_key", l.control.cand.Key)
-	}
-	// A pre-output settlement failure may safely release the complete set. Once
-	// client output is committed, release would hide a real accounting failure;
-	// retain the reservation and let degraded/unavailable evidence describe it.
-	if l.outputCommitted == nil || !l.outputCommitted.Load() {
-		releaseCtx, releaseCancel := cleanupContext(ctx, l.control.state.cleanupTimeout)
-		defer releaseCancel()
-		if l.releaseReservationSet(releaseCtx, usagelimit.ReleaseKindLosing, reservations) {
-			l.control.terminal = authorityTerminalReleased
-		}
-	}
-	return false
+	return l.settleViaCoordinatorLocked(ctx, completion, usageEv, clientCanceled)
 }
 
-// Stable BuildAuthorityCoordinators slot / Decision.ProviderID identities for the
-// built-in usage-authority adapter (must match registration descriptor IDs).
-const (
-	usageAuthorityRequestProviderID = "usage-authority-request"
-	usageAuthorityAttemptProviderID = "usage-authority-attempt"
-)
-
-func (l *authorityLifecycle) settleViaCoordinatorLocked(ctx context.Context, kind usagelimit.SettlementKind, usageEv aipapi.Event, clientCanceled bool) bool {
+func (l *authorityLifecycle) settleViaCoordinatorLocked(ctx context.Context, completion authorityCompletion, usageEv aipapi.Event, clientCanceled bool) bool {
 	if l.attemptCoord == nil {
 		return false
 	}
@@ -132,7 +45,7 @@ func (l *authorityLifecycle) settleViaCoordinatorLocked(ctx context.Context, kin
 	}
 	state := l.control.state
 	outputCommitted := l.outputCommitted != nil && l.outputCommitted.Load()
-	evidence := attemptSettlementEvidence(l, kind, usageEv, outputCommitted, clientCanceled)
+	evidence := attemptSettlementEvidence(l, completion, usageEv, outputCommitted, clientCanceled)
 
 	for _, providerID := range uniqueStackProviderIDs(state.stack) {
 		if providerSettled(l.control.state.settledProviders, providerID) {
@@ -152,12 +65,6 @@ func (l *authorityLifecycle) settleViaCoordinatorLocked(ctx context.Context, kin
 			continue
 		}
 		markProviderSettled(&l.control.state, providerID)
-		if providerID == usageAuthorityAttemptProviderID {
-			for _, reservation := range filterReservationsByHandles(l.reservationStates(), sub.Handles()) {
-				incoming := measurementAuthorityForUnit(usageEv, reservation.reservedAmount.Unit)
-				l.control.authority = mergeMeasurementAuthorityForAmount(l.control.authority, incoming, reservation.reservedAmount)
-			}
-		}
 	}
 
 	unfinished := unfinishedStack(l.control.state.stack, l.control.state.settledProviders)
@@ -184,13 +91,28 @@ func (l *authorityLifecycle) settleViaCoordinatorLocked(ctx context.Context, kin
 
 func attemptSettlementEvidence(
 	l *authorityLifecycle,
-	kind usagelimit.SettlementKind,
+	completion authorityCompletion,
 	usageEv aipapi.Event,
 	outputCommitted bool,
 	clientCanceled bool,
 ) authority.AttemptSettlement {
 	state := l.control.state
-	outcome, surfaced := mapAttemptSettlementPosture(kind, outputCommitted, clientCanceled)
+	requestID := strings.TrimSpace(state.requestID)
+	if requestID == "" {
+		requestID = strings.TrimSpace(state.correlation.RequestID)
+	}
+	attemptID := strings.TrimSpace(state.attemptID)
+	if attemptID == "" {
+		attemptID = strings.TrimSpace(state.bLegID)
+	}
+	if attemptID == "" {
+		attemptID = strings.TrimSpace(state.correlation.BLegID)
+	}
+	bLegID := strings.TrimSpace(state.bLegID)
+	if bLegID == "" {
+		bLegID = strings.TrimSpace(state.correlation.BLegID)
+	}
+	outcome, surfaced := mapAttemptSettlementPosture(completion, outputCommitted, clientCanceled)
 	qs := quantitiesFromUsageEvent(usageEv)
 	presence := metering.PresenceUnknown
 	if len(qs) > 0 {
@@ -201,14 +123,14 @@ func attemptSettlementEvidence(
 		authorityLevel = metering.AuthorityAuthoritative
 	}
 	fact := metering.Fact{
-		FactID:      "attempt-settle:" + strings.TrimSpace(state.attemptID),
-		StreamID:    "be-egress:" + strings.TrimSpace(state.bLegID),
+		FactID:      "attempt-settle:" + attemptID,
+		StreamID:    "be-egress:" + bLegID,
 		Sequence:    1,
 		Kind:        metering.FactKindCumulative,
 		Perspective: metering.PerspectiveOperator,
 		Boundary:    metering.BoundaryBackendEgress,
 		Lifecycle:   metering.LifecycleBackendAttempt,
-		Correlation: metering.Correlation{RequestID: state.requestID, AttemptID: state.attemptID, BLegID: state.bLegID},
+		Correlation: metering.Correlation{RequestID: requestID, AttemptID: attemptID, BLegID: bLegID},
 		Quantities:  qs,
 		// Money/Rated are intentionally omitted: stream CostNanoUnits are not
 		// usage-authority financial input. Post-turn TUR rating owns money;
@@ -225,18 +147,18 @@ func attemptSettlementEvidence(
 		facts = []metering.Fact{fact}
 	}
 	return authority.AttemptSettlement{
-		RequestID:        state.requestID,
-		AttemptID:        state.attemptID,
-		BLegID:           state.bLegID,
-		ALegID:           strings.TrimSpace(state.admissionInput.Correlation.ALegID),
-		BackendID:        strings.TrimSpace(state.admissionInput.Dimensions.Backend.String()),
-		Model:            strings.TrimSpace(state.admissionInput.Dimensions.Model.String()),
-		Scope:            state.admissionInput.Scope,
-		Reservations:     reservationsToSDK(l.reservationStates()),
+		RequestID:        requestID,
+		AttemptID:        attemptID,
+		BLegID:           bLegID,
+		ALegID:           strings.TrimSpace(state.correlation.ALegID),
+		BackendID:        strings.TrimSpace(state.correlation.BackendID),
+		Model:            strings.TrimSpace(state.correlation.Model),
+		Scope:            state.scope,
+		Reservations:     stackReservations(state.stack),
 		Facts:            facts,
 		Outcome:          outcome,
 		Surfaced:         surfaced,
-		Kind:             string(kind),
+		Kind:             string(completion),
 		BackendAttempted: l.backendAttempted != nil && l.backendAttempted.Load(),
 		OutputCommitted:  outputCommitted,
 		ClientCanceled:   clientCanceled,
@@ -244,18 +166,20 @@ func attemptSettlementEvidence(
 	}
 }
 
-func reservationsToSDK(reservations []authorityReservationState) []authority.Reservation {
-	out := make([]authority.Reservation, 0, len(reservations))
-	for _, r := range reservations {
-		id := strings.TrimSpace(r.reservationID)
-		if id == "" {
+// stackReservations returns the admitted reservation descriptors in stack order
+// so each owning provider receives its own reservations filtered by handle.
+func stackReservations(stack authoritycoord.CompensationStack) []authority.Reservation {
+	entries := stack.Entries()
+	out := make([]authority.Reservation, 0, len(entries))
+	for _, entry := range entries {
+		reservation := entry.Reservation
+		if strings.TrimSpace(reservation.Handle) == "" {
+			reservation.Handle = strings.TrimSpace(entry.Handle)
+		}
+		if strings.TrimSpace(reservation.Handle) == "" {
 			continue
 		}
-		out = append(out, mapAdmissionReservation(usagelimit.AdmissionReservation{
-			ReservationID:  id,
-			RuleID:         r.ruleID,
-			ReservedAmount: r.reservedAmount,
-		}))
+		out = append(out, reservation)
 	}
 	return out
 }
@@ -280,16 +204,16 @@ func filterSDKReservations(reservations []authority.Reservation, handles []strin
 	return out
 }
 
-func mapAttemptSettlementPosture(kind usagelimit.SettlementKind, outputCommitted, clientCanceled bool) (metering.AttemptOutcome, metering.SurfacedState) {
-	switch kind {
-	case usagelimit.SettlementKindCancellation:
+func mapAttemptSettlementPosture(completion authorityCompletion, outputCommitted, clientCanceled bool) (metering.AttemptOutcome, metering.SurfacedState) {
+	switch completion {
+	case authorityCompletionCancellation:
 		if clientCanceled {
 			return metering.AttemptOutcomeCanceled, metering.SurfacedNo
 		}
 		return metering.AttemptOutcomeCanceled, metering.SurfacedUnknown
-	case usagelimit.SettlementKindLosing, usagelimit.SettlementKindSwallowed:
+	case authorityCompletionLosing, authorityCompletionSwallowed:
 		return metering.AttemptOutcomeLoser, metering.SurfacedNo
-	case usagelimit.SettlementKindUnavailable, usagelimit.SettlementKindPartial:
+	case authorityCompletionUnavailable, authorityCompletionPartial:
 		return metering.AttemptOutcomeFailed, metering.SurfacedNo
 	default:
 		if outputCommitted {
@@ -359,26 +283,3 @@ func unfinishedStack(stack authoritycoord.CompensationStack, settled map[string]
 	}
 	return out
 }
-
-func filterReservationsByHandles(reservations []authorityReservationState, handles []string) []authorityReservationState {
-	if len(reservations) == 0 || len(handles) == 0 {
-		return nil
-	}
-	allow := make(map[string]struct{}, len(handles))
-	for _, h := range handles {
-		h = strings.TrimSpace(h)
-		if h != "" {
-			allow[h] = struct{}{}
-		}
-	}
-	out := make([]authorityReservationState, 0, len(handles))
-	for _, r := range reservations {
-		if _, ok := allow[strings.TrimSpace(r.reservationID)]; ok {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// settlementKindForIncurredRelease maps losing/swallowed release postures to
-// settlement kinds used when backend work was already incurred.

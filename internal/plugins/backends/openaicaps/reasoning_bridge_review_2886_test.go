@@ -1,22 +1,12 @@
 package openaicaps_test
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
-
-func bigSummaryForCaps2886(targetLen int) []byte {
-	wrapper := len(`[{"type":"summary_text","text":""}]`)
-	raw, _ := json.Marshal([]struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}{{Type: "summary_text", Text: strings.Repeat("s", targetLen-wrapper)}})
-	return raw
-}
 
 // Claim: admission withholds the openresponses dialect when bridging a
 // valid call pushes the total reasoning payload over
@@ -25,22 +15,30 @@ func bigSummaryForCaps2886(targetLen int) []byte {
 // reject at execution.
 // Source: ResponsesReplaySupportForCall runs the shared bridge as the
 // eligibility definition; bridged byte limits are part of eligibility.
-// The fixture summary is MaxPartJSONBytes-65 bytes: the input call
-// validates, the bridged envelope fits the opaque limit, but the bridged
-// payload (envelope plus ID/status bytes) exceeds the per-call total
-// (#2886).
+// The fixture carries four text-only items, each Text =
+// MaxReasoningTextBytes-4096: the input total is 4x that
+// (32MiB-16KiB < MaxReasoningBytesPerCall) and validates, and each
+// synthesized summary envelope is Text+framing, within the 4096
+// margin under MaxReasoningOpaqueBytes. The bridged payload per
+// item is Text plus that opaque envelope plus ID/status carriers
+// (~16MiB), so envelope framing alone pushes the bridged payload
+// over the per-call total; no per-part cap fires first (#2886).
 // Mutant: bridge without a bridged-total check -> dialect claimed,
 // execution fails mid-attempt on the per-call total -> FAIL.
 func TestResponsesReplaySupportForCall_OversizeBridgedWithholdsDialect2886(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{Items: []aipapi.Item{{
-		Kind: aipapi.ItemKindReasoning, ID: "rs_1", Status: aipapi.ItemStatusCompleted,
-		Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
-			Dialect:        aipapi.ReasoningDialectOpenResponsesItemV1,
-			Summary:        bigSummaryForCaps2886(aipapi.MaxPartJSONBytes - 65),
-			SummaryPresent: true,
-		}},
-	}}}
+	text := strings.Repeat("t", aipapi.MaxReasoningTextBytes-4096)
+	var items []aipapi.Item
+	for i := range 4 {
+		items = append(items, aipapi.Item{
+			Kind: aipapi.ItemKindReasoning, ID: "rs_" + string(rune('1'+i)), Status: aipapi.ItemStatusCompleted,
+			Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
+				Dialect: aipapi.ReasoningDialectOpenResponsesItemV1,
+				Text:    text,
+			}},
+		})
+	}
+	call := aipapi.Call{Items: items}
 	if err := call.Validate(); err != nil {
 		t.Fatalf("fixture input call must itself validate: %v", err)
 	}

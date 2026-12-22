@@ -1,3 +1,4 @@
-// Package usagelimit defines the optional usage-limit protocol and its neutral default.
-// Rule enforcement and persistence belong to implementations outside this package.
+// Package usagelimit holds the shared ingress admission contracts and quantity
+// unit/preflight value contracts consumed by the limits subsystem. Rule
+// enforcement and persistence belong to implementations outside this package.
 package usagelimit

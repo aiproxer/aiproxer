@@ -42,8 +42,7 @@ func TestDecoderErrorContract(t *testing.T) {
 	dec := jsoncodec.NewDecoder(strings.NewReader(`{"N":"bad"}`))
 	var value struct{ N int }
 	err := dec.Decode(&value)
-	var cause *json.UnmarshalTypeError
-	if !errors.As(err, &cause) {
+	if _, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok {
 		t.Fatalf("decode cause = %T %v", err, err)
 	}
 }

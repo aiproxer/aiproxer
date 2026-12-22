@@ -3,21 +3,18 @@ package runtime
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 // authorityLifecycle owns one admission result's synchronized settle/release
 // lifecycle and submits complete reservation-set mutations.
 type authorityLifecycle struct {
-	svc UsageAuthorityService
 	log *slog.Logger
 	// attemptCoord settles/releases coordinator-admitted holds through owning providers.
 	attemptCoord *authoritycoord.AttemptCoordinator
@@ -29,16 +26,31 @@ type authorityLifecycle struct {
 	outputCommitted  *atomic.Bool
 }
 
-type authorityReservationState struct {
-	reservationID  string
-	ruleID         string
-	reservedAmount usagelimit.Amount
-	reservationKey usagelimit.ReservationKey
-}
+// authorityCompletion classifies how the lifecycle finalizes coordinator-held
+// reservations. Its string values are the provider settlement kind.
+type authorityCompletion string
 
-type settlementAuthorityState struct {
-	UsageByUnit map[usagelimit.AmountUnit]usagelimit.AuthorityLevel
-}
+const (
+	authorityCompletionFinal        authorityCompletion = "final"
+	authorityCompletionPartial      authorityCompletion = "partial"
+	authorityCompletionCancellation authorityCompletion = "cancellation"
+	authorityCompletionLosing       authorityCompletion = "losing"
+	authorityCompletionSwallowed    authorityCompletion = "swallowed"
+	authorityCompletionUnavailable  authorityCompletion = "unavailable"
+)
+
+// attemptAuthorityDisposition describes how a terminal attempt resolves its
+// reservation set. Unset keeps the intent-specific default; ReleaseOnly always
+// releases even when the backend was attempted; Losing and Swallowed settle
+// with that posture once the backend was attempted and otherwise release.
+type attemptAuthorityDisposition uint8
+
+const (
+	authorityDispositionUnset attemptAuthorityDisposition = iota
+	authorityDispositionLosing
+	authorityDispositionSwallowed
+	authorityDispositionReleaseOnly
+)
 
 type authorityTerminalState uint8
 
@@ -49,11 +61,10 @@ const (
 )
 
 type authorityLifecycleControl struct {
-	mu        sync.Mutex
-	state     attemptAuthorityState
-	cand      routing.AttemptCandidate
-	terminal  authorityTerminalState
-	authority settlementAuthorityState
+	mu       sync.Mutex
+	state    attemptAuthorityState
+	cand     routing.AttemptCandidate
+	terminal authorityTerminalState
 }
 
 const defaultAuthorityCleanupTimeout = 2 * time.Second
@@ -65,14 +76,13 @@ func cleanupContext(ctx context.Context, timeout time.Duration) (context.Context
 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }
 
-// newAuthorityLifecycle builds an owner over the supplied authority service,
-// logger, reservation state, and attempt candidate. The owner is inactive until
-// IsActive reports true (correlated + reserved admission result).
-func newAuthorityLifecycle(svc UsageAuthorityService, log *slog.Logger, state attemptAuthorityState, cand routing.AttemptCandidate) authorityLifecycle {
+// newAuthorityLifecycle builds an owner over the supplied logger, reservation
+// state, and attempt candidate. The owner is inactive until IsActive reports
+// true (correlated + reserved admission result).
+func newAuthorityLifecycle(log *slog.Logger, state attemptAuthorityState, cand routing.AttemptCandidate) authorityLifecycle {
 	lifecycle := authorityLifecycle{
-		svc:              svc,
 		log:              log,
-		control:          &authorityLifecycleControl{state: state, cand: cand, authority: newSettlementAuthorityState()},
+		control:          &authorityLifecycleControl{state: state, cand: cand},
 		backendAttempted: &atomic.Bool{},
 		outputCommitted:  &atomic.Bool{},
 	}
@@ -83,13 +93,13 @@ func newAuthorityLifecycle(svc UsageAuthorityService, log *slog.Logger, state at
 	return lifecycle
 }
 
-// newAttemptAuthorityLifecycle builds a lifecycle owner wired to both the
-// built-in usage-authority service and the attempt coordinator (when present).
+// newAttemptAuthorityLifecycle builds a lifecycle owner wired to the attempt
+// coordinator (when present).
 func (e *Executor) newAttemptAuthorityLifecycle(state attemptAuthorityState, cand routing.AttemptCandidate) authorityLifecycle {
 	if e == nil {
-		return newAuthorityLifecycle(nil, nil, state, cand)
+		return newAuthorityLifecycle(nil, state, cand)
 	}
-	lifecycle := newAuthorityLifecycle(e.UsageAuthority, e.Log, state, cand)
+	lifecycle := newAuthorityLifecycle(e.Log, state, cand)
 	lifecycle.attemptCoord = e.AttemptCoordinator
 	return lifecycle
 }
@@ -101,17 +111,6 @@ func (l *authorityLifecycle) settledLoad() bool {
 	l.control.mu.Lock()
 	defer l.control.mu.Unlock()
 	return l.control.terminal != authorityTerminalOpen
-}
-
-func newSettlementAuthorityState() settlementAuthorityState {
-	return settlementAuthorityState{UsageByUnit: make(map[usagelimit.AmountUnit]usagelimit.AuthorityLevel)}
-}
-
-func usageAuthorityForUnit(value settlementAuthorityState, unit usagelimit.AmountUnit) usagelimit.AuthorityLevel {
-	if authority := value.UsageByUnit[unit]; authority != "" {
-		return authority
-	}
-	return usagelimit.AuthorityLevelEstimated
 }
 
 func (l *authorityLifecycle) markOutputCommitted() {
@@ -131,8 +130,8 @@ func (l *authorityLifecycle) IsActive() bool {
 }
 
 func (l *authorityLifecycle) isActiveLocked() bool {
-	return l.control.state.admissionInput.Correlation.TraceID != "" &&
-		l.control.state.admissionResult.Reserved
+	return l.control.state.correlation.TraceID != "" &&
+		l.control.state.reserved
 }
 
 // Settled reports whether the reservation has been settled or released.
@@ -147,93 +146,6 @@ func (l *authorityLifecycle) stateSnapshot() attemptAuthorityState {
 	l.control.mu.Lock()
 	defer l.control.mu.Unlock()
 	return l.control.state
-}
-
-func (l *authorityLifecycle) reservationStates() []authorityReservationState {
-	if l == nil {
-		return nil
-	}
-	state := l.control.state
-	reservations := state.admissionResult.Reservations
-	if len(reservations) == 0 {
-		reservations = []usagelimit.AdmissionReservation{{
-			ReservationID:  state.admissionResult.ReservationID,
-			RuleID:         attemptAuthorityRuleID(state),
-			ReservedAmount: state.admissionResult.ReservedAmount,
-		}}
-	}
-	out := make([]authorityReservationState, 0, len(reservations))
-	for _, reservation := range reservations {
-		ruleID := strings.TrimSpace(reservation.RuleID)
-		if ruleID == "" {
-			ruleID = attemptAuthorityRuleID(state)
-		}
-		reservedAmount := reservation.ReservedAmount
-		if reservedAmount.Unit == "" {
-			reservedAmount = state.admissionResult.ReservedAmount
-		}
-		reservationKey := state.admissionInput.ReservationKey
-		reservationKey.RuleID = ruleID
-		out = append(out, authorityReservationState{
-			reservationID:  strings.TrimSpace(reservation.ReservationID),
-			ruleID:         ruleID,
-			reservedAmount: reservedAmount,
-			reservationKey: reservationKey,
-		})
-	}
-	return out
-}
-
-// authorityForSettlement selects the authority level from the usage metadata,
-// never from a non-zero token count alone (requirement 8.4-8.6). Only an event
-// explicitly marked authoritative on the provider-billable plane is
-// authoritative; local client-visible reconstruction remains estimated across
-// final, partial, and cancellation paths.
-func authorityForSettlement(_ usagelimit.SettlementKind, usageEv aipapi.Event) usagelimit.AuthorityLevel {
-	if eventCarriesAuthoritativeProviderUsage(usageEv) {
-		return usagelimit.AuthorityLevelAuthoritative
-	}
-	if eventCarriesUnavailableUsage(usageEv) {
-		return usagelimit.AuthorityLevelUnavailable
-	}
-	return usagelimit.AuthorityLevelEstimated
-}
-
-func measurementAuthorityForEvent(ev aipapi.Event) usagelimit.MeasurementAuthority {
-	return usagelimit.MeasurementAuthority{Usage: authorityForSettlement(usagelimit.SettlementKindFinal, ev)}
-}
-
-func measurementAuthorityForUnit(ev aipapi.Event, unit usagelimit.AmountUnit) usagelimit.MeasurementAuthority {
-	authority := measurementAuthorityForEvent(ev)
-	if !attemptAuthorityEventHasUsageForUnit(ev, unit) {
-		authority.Usage = usagelimit.AuthorityLevelEstimated
-	}
-	return authority
-}
-
-func authorityRank(value usagelimit.AuthorityLevel) int {
-	switch value {
-	case usagelimit.AuthorityLevelAuthoritative:
-		return 3
-	case usagelimit.AuthorityLevelEstimated:
-		return 2
-	default:
-		return 0
-	}
-}
-
-func measurementAuthorityNeedsUpgradeForAmount(prior settlementAuthorityState, incoming usagelimit.MeasurementAuthority, amount usagelimit.Amount) bool {
-	return authorityRank(incoming.Usage) > authorityRank(usageAuthorityForUnit(prior, amount.Unit))
-}
-
-func mergeMeasurementAuthorityForAmount(prior settlementAuthorityState, incoming usagelimit.MeasurementAuthority, amount usagelimit.Amount) settlementAuthorityState {
-	if prior.UsageByUnit == nil {
-		prior.UsageByUnit = make(map[usagelimit.AmountUnit]usagelimit.AuthorityLevel)
-	}
-	if authorityRank(incoming.Usage) > authorityRank(usageAuthorityForUnit(prior, amount.Unit)) {
-		prior.UsageByUnit[amount.Unit] = incoming.Usage
-	}
-	return prior
 }
 
 func eventCarriesAuthoritativeProviderUsage(ev aipapi.Event) bool {
@@ -257,16 +169,4 @@ func authoritativeProviderAccounting(accounting aipapi.UsageAccountingMetadata) 
 	}
 	return accounting.Source == aipapi.UsageSourceProviderReported ||
 		accounting.Source == aipapi.UsageSourceProviderCountAPI
-}
-
-func eventCarriesUnavailableUsage(ev aipapi.Event) bool {
-	if ev.Accounting.Authority == aipapi.UsageAuthorityUnavailable || ev.Accounting.Source == aipapi.UsageSourceUnavailable {
-		return true
-	}
-	for _, scope := range ev.UsageScopes {
-		if scope.Accounting.Authority == aipapi.UsageAuthorityUnavailable || scope.Accounting.Source == aipapi.UsageSourceUnavailable {
-			return true
-		}
-	}
-	return false
 }

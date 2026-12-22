@@ -19,7 +19,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
@@ -194,14 +193,10 @@ func (e *Executor) rederiveAfterRequestHooks(
 				}
 			} else if admitOut.admitRes.Requirements.Kind == aipapi.NegotiationReject {
 				reason = "requirements_reject"
-				if failures != nil {
-					failures.AdmissionErr = admitOut.admitRes.Requirements.Err()
-				}
+				failures.noteAdmissionError(admitOut.admitRes.Requirements.Err())
 			} else if admitOut.admitRes.ProjectionError != nil {
 				reason = "projection_reject"
-				if failures != nil {
-					failures.AdmissionErr = admitOut.admitRes.ProjectionError
-				}
+				failures.noteAdmissionError(admitOut.admitRes.ProjectionError)
 			}
 			if stickyBinding && c.Primary.Backend == stickyBackendID && failures != nil {
 				failures.AffinityReset = reason
@@ -261,7 +256,7 @@ func (e *Executor) rederiveAfterRequestHooks(
 		var err error
 		decision, preflightOK, err = e.runPreflight(ctx, rf, *attempt, c, facts.Facts, e.candidateProjectionMeta(tx, c, be, replay, *attempt))
 		if err != nil {
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, authorityDispositionReleaseOnly, usageevidence.LegOutcomeNeverStarted, err, "")
 			return out, err
 		}
 		if preflightOK {

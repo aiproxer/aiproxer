@@ -26,7 +26,7 @@ package checkpoint_test
 //
 // Reused, not duplicated here:
 //   - diag stable sums/tokens/timestamps — internal/core/diag/stable_identity_freeze_test.go.
-//   - Billing bc_ ownership — internal/core/billing/call_id_test.go.
+//   - Billing bc_ ownership — internal/core/runtime/billing_call_id_test.go.
 //   - Journal append/replay/store behavior — existing checkpoint fact/capture
 //     tests and metering store suites.
 //

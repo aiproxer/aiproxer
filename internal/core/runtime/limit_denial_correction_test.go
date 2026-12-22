@@ -10,9 +10,8 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,22 +27,20 @@ func TestExecute_CorrectiveReplacementLimitDenial(t *testing.T) {
 		{name: "unavailable not a denial", providerErr: refusal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var realAttempts []usagelimit.AdmissionInput
-			svc := &recordingAuthorityService{admitFn: func(in usagelimit.AdmissionInput) (usagelimit.AdmissionResult, error) {
-				if in.LifecycleScope == metering.LifecycleLogicalRequest {
-					return usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "request-h", ReservedAmount: usagelimit.Amount{Unit: usagelimit.AmountUnitRequests, Value: 1}}, nil
-				}
-				if in.EstimateOnly {
-					return usagelimit.AdmissionResult{Allowed: true}, nil
-				}
-				realAttempts = append(realAttempts, in)
-				if len(realAttempts) == 1 {
-					return usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "attempt-h", ReservedAmount: authorityInputAmount(3)}, nil
-				}
-				return usagelimit.AdmissionResult{Outcome: usagelimit.DecisionOutcomeDeny, LimitDenial: &details}, tc.providerErr
-			}}
+			var realAttempts []authority.AttemptAdmission
+			svc := &recordingAuthorityService{
+				requestAdmitResult: testReserveRequestDecision("request-h"),
+				admitFn: func(in authority.AttemptAdmission) (authority.Decision, error) {
+					realAttempts = append(realAttempts, in)
+					if len(realAttempts) == 1 {
+						return testReserveInputDecision("attempt-h", 3), nil
+					}
+					return testDenyDecision(&details), tc.providerErr
+				},
+			}
 			ex, backend, _ := newAuthorityRuntimeTestExecutor(t, svc)
-			ex.RequestCoordinator, ex.AttemptCoordinator = BuildAuthorityCoordinators(svc, nil)
+			installTestAttemptAuthority(ex, svc)
+			attachPhase6Coordinators(ex)
 			ex.EmptyVisibleTurnRetry = EmptyVisibleTurnRetryPolicy{Enabled: true}
 			ex.MaxAttempts = 3
 			logs := &bytes.Buffer{}
@@ -79,16 +76,16 @@ func TestExecute_CorrectiveReplacementLimitDenial(t *testing.T) {
 			require.ErrorIs(t, err, io.EOF)
 			require.EqualValues(t, 1, backend.openCalls.Load())
 			require.Len(t, realAttempts, 2)
-			require.Equal(t, realAttempts[0].Correlation.ALegID, realAttempts[1].Correlation.ALegID)
-			require.NotEqual(t, realAttempts[0].Correlation.BLegID, realAttempts[1].Correlation.BLegID)
-			require.EqualValues(t, 7, svc.admitCalls.Load(), "one logical request plus two precheck/preview/admit sequences")
+			require.Equal(t, realAttempts[0].ALegID, realAttempts[1].ALegID)
+			require.NotEqual(t, realAttempts[0].BLegID, realAttempts[1].BLegID)
+			require.EqualValues(t, 3, svc.admitCalls.Load(), "one logical request plus two attempt admits")
 			require.EqualValues(t, 1, svc.settleCalls.Load())
-			require.Equal(t, "attempt-h", svc.lastSettle().ReservationID)
-			require.Equal(t, usagelimit.SettlementKindSwallowed, svc.lastSettle().Kind)
+			require.Equal(t, "attempt-h", testSettlementReservationID(svc.lastSettle()))
+			require.Equal(t, "swallowed", svc.lastSettle().Kind)
 			require.EqualValues(t, 1, svc.releaseCalls.Load())
-			require.Equal(t, "request-h", svc.lastRelease().ReservationID)
+			require.Equal(t, "request-h", testRequestReleaseReservationID(svc.lastRequestRelease()))
 			assertEmptyVisibleTurnRetryDecisions(t, logs, emptyVisibleTurnRetryLoopDecision{outcome: "failed"})
-			attempts, err := ex.Store.LoadAttempts(t.Context(), realAttempts[0].Correlation.ALegID)
+			attempts, err := ex.Store.LoadAttempts(t.Context(), realAttempts[0].ALegID)
 			require.NoError(t, err)
 			require.Len(t, attempts, 1)
 			require.Equal(t, aipapi.AttemptSwallowedFailure, attempts[0].Outcome)
@@ -99,13 +96,13 @@ func TestExecute_CorrectiveReplacementLimitDenial(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, legs, 2)
 			for _, leg := range legs {
-				if leg.BLegID == realAttempts[0].Correlation.BLegID {
+				if leg.BLegID == realAttempts[0].BLegID {
 					require.Equal(t, usageevidence.LegOutcomeSwallowed, leg.Outcome)
 					require.Equal(t, usageevidence.SurfacedNo, leg.Surfaced)
 					require.True(t, leg.Evidence.OutputTokens.Present)
 					require.EqualValues(t, 5, leg.Evidence.OutputTokens.Value)
 				} else {
-					require.Equal(t, realAttempts[1].Correlation.BLegID, leg.BLegID)
+					require.Equal(t, realAttempts[1].BLegID, leg.BLegID)
 					require.Equal(t, usageevidence.LegOutcomeNeverStarted, leg.Outcome)
 				}
 			}

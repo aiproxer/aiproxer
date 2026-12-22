@@ -2,6 +2,7 @@ package aipruntime
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
@@ -23,9 +24,6 @@ type normalizedProduction struct {
 // normalizeCanonicalOptions accepts descriptor-bound registrations only.
 // implyBilling declares the billing capability for the monetary entry point.
 func normalizeCanonicalOptions(opts Options, implyBilling bool) (normalizedProduction, error) {
-	if isNilValue(opts.UsageLimits) && opts.UsageLimits != nil {
-		return normalizedProduction{}, fmt.Errorf("aipruntime: Options.UsageLimits is typed-nil")
-	}
 	out := normalizedProduction{
 		RequestRegistrations:     append([]authority.RequestRegistration(nil), opts.RequestRegistrations...),
 		AttemptRegistrations:     append([]authority.AttemptRegistration(nil), opts.AttemptRegistrations...),
@@ -93,4 +91,19 @@ func validateRegistrationSets(n normalizedProduction) error {
 		}
 	}
 	return runtimebundle.RejectOverlappingRegistrationStages(n.RequestRegistrations, n.AttemptRegistrations, n.ConcurrencyRegistration, "aipruntime")
+}
+
+// isNilValue reports untyped nil and typed-nil chan/func/interface/map/pointer/
+// slice values so boxed nil ports fail validation instead of panicking later.
+func isNilValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
+	}
 }

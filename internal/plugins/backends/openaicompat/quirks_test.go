@@ -639,16 +639,16 @@ func TestQuirks_ChatReasoningNonOverwriteEquality(t *testing.T) {
 	if on != off {
 		t.Fatalf("quirk must not alter reasoning_content: off=%q on=%q", off, on)
 	}
-	// Documented end-to-end bound: the shared serializer trims each fragment
-	// and concatenates without a separator, so passback fidelity is bounded by
-	// that pre-existing behavior, not by the quirk.
-	if off != "padded-thought" {
-		t.Fatalf("expected serializer-trimmed concatenation %q, got %q", "padded-thought", off)
+	// Documented end-to-end bound: the shared serializer preserves each
+	// fragment's text verbatim, so passback fidelity is exact and the
+	// quirk remains non-destructive.
+	if off != "  padded-thought  " {
+		t.Fatalf("expected serializer-verbatim fragment %q, got %q", "  padded-thought  ", off)
 	}
 }
 
-// Claim: multiple reasoning fragments concatenate exactly as the serializer
-// defines, and the quirk leaves the result untouched.
+// Claim: multiple reasoning fragments join with a blank line exactly as
+// the serializer defines, and the quirk leaves the result untouched.
 func TestQuirks_ChatMultipleFragmentsEquality(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
@@ -658,8 +658,8 @@ func TestQuirks_ChatMultipleFragmentsEquality(t *testing.T) {
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
 	off := quirkChatReasoningField(t, call, cand, CompatibleQuirks{})
 	on := quirkChatReasoningField(t, call, cand, CompatibleQuirks{ReasoningContentOnToolCalls: true})
-	if off != "firstsecond" {
-		t.Fatalf("expected fragment concatenation %q, got %q", "firstsecond", off)
+	if off != " first \n\nsecond" {
+		t.Fatalf("expected fragment blank-line join %q, got %q", " first \n\nsecond", off)
 	}
 	if on != off {
 		t.Fatalf("quirk must not alter concatenated reasoning: off=%q on=%q", off, on)

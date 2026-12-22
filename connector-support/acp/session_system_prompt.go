@@ -134,36 +134,18 @@ func (b *subprocessBackend) deliveredPromptCall(call *aipapi.Call, userMessage s
 // stripSystemInstructions returns a copy of the call without the instruction
 // sources once they are delivered authoritatively: Instructions cleared and
 // system-role messages removed. The original call is never mutated; history
-// tracking upstream already consumed it. The copy is normalized to item
-// authority first so one item filter serves both authorities; a call that
-// cannot be normalized keeps its original authority and the prompt mapper
-// surfaces the projection error before any prompt I/O.
+// tracking upstream already consumed it. An item-authority call is
+// filtered item by item; a call without item authority keeps only the
+// cleared instructions envelope, and the prompt mapper surfaces any
+// projection error before any prompt I/O.
 func stripSystemInstructions(call *aipapi.Call) *aipapi.Call {
 	if call == nil {
 		return nil
 	}
-	stripped := *call
 	normalized := *call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		proj := normalized
-		proj.Instructions = nil
-		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return &stripped
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return &stripped
-		}
-	}
-	// Base the result on the normalized copy: an adapted legacy call has
-	// already had its legacy Messages carrier consumed by adaptation, and
-	// an item-authority copy is the call itself, so no legacy shadow can
-	// ride alongside the kept items.
-	stripped = normalized
+	// Base the result on the normalized copy so no legacy shadow can ride
+	// alongside the kept items.
+	stripped := normalized
 	stripped.Instructions = nil
 	if !normalized.HasItemAuthority() {
 		return &stripped

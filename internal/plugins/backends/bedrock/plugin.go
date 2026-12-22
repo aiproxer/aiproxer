@@ -67,6 +67,9 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 			ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
 				return ModelCapabilities(resolveModelID(cand, call))
 			},
+			ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+				return ModelReplaySupport(resolveModelID(cand, call), call)
+			},
 			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				return nil, err
 			},
@@ -122,6 +125,9 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 			}
 			return caps
 		},
+		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+			return ModelReplaySupport(resolveModelID(cand, call), call)
+		},
 		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) execbackend.GenerationControlSupport {
 			// Converse permits up to 2500 nonempty stop sequences.
 			// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InferenceConfiguration.html
@@ -155,7 +161,7 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 			if attemptIdentity.Credential != "" {
 				execbackend.ReportAttemptIdentity(ctx, attemptIdentity)
 			}
-			return newConverseStream(out.GetStream(), call.MaxPendingWireEvents), nil
+			return newConverseStream(out.GetStream(), call.MaxPendingWireEvents, isAnthropicBedrockModel(resolveModelID(cand, call))), nil
 		},
 	}
 }

@@ -733,7 +733,7 @@ func rejectUnsupportedControls(wire *proto.WireResponseParam, controls []unsuppo
 // route stays absent for a continuation to restore from its parent lineage.
 func resolveRouteSelector(ctx context.Context, model, explicit string, prefixes []string, defaultRoute string) (routing.ResolvedRoute, error) {
 	if selector := strings.TrimSpace(explicit); selector != "" {
-		if len(prefixes) > 0 && routeselect.NewPrefixSet(prefixes).InlineOrDefault(selector, "") == "" {
+		if len(prefixes) > 0 && !routeselect.NewPrefixSet(prefixes).AllowsSelector(selector) {
 			return routing.ResolvedRoute{}, fmt.Errorf("route selector %q is not allowed by configured route prefixes", selector)
 		}
 		return routing.ExplicitRoute(selector), nil

@@ -7,9 +7,10 @@ import (
 )
 
 // restoreCandidate is the shared classification result used by both restore and poll.
-// It preserves exact restore semantics: missing artifact ID is a state error,
-// unsupported dialect is flagged for unrepresentable policy, and classification
-// is performed once over ordered assistant turns.
+// Classification is performed once over ordered assistant turns; a missing
+// artifact ID is a state error. Restore resolves each candidate's placements
+// bridge-aware in restoreWithCandidates; poll and selection use the
+// native-only Unsupported flag.
 type restoreCandidate struct {
 	ItemStart      int
 	ItemEnd        int
@@ -17,7 +18,12 @@ type restoreCandidate struct {
 	Artifact       TurnArtifact
 	ArtifactID     string
 	Classification Classification
-	Unsupported    bool
+	// Unsupported is native-only: no placement dialect is in the
+	// candidate's native support (see nativeDialectSet). Compression
+	// poll/selection keep using it, since surrogate replay still
+	// requires native support; bridge-aware restore classification
+	// happens in restoreWithCandidates, not here.
+	Unsupported bool
 }
 
 // restorableArtifacts returns the ordered supported ClassMissing artifacts
@@ -30,7 +36,9 @@ func restorableArtifacts(call *aipapi.Call, artifacts []TurnArtifact, support ai
 	}
 	var out []TurnArtifact
 	for _, c := range candidates {
-		if c.Unsupported {
+		// Lossy-echo turns are restore-only upgrades, never
+		// compression candidates: poll/selection stay missing-only.
+		if c.Classification != ClassMissing || c.Unsupported {
 			continue
 		}
 		out = append(out, c.Artifact)
@@ -39,18 +47,23 @@ func restorableArtifacts(call *aipapi.Call, artifacts []TurnArtifact, support ai
 }
 
 // collectRestoreCandidates classifies assistant turns and builds the ordered
-// candidate list for ClassMissing. It returns the full classified slice and the
-// candidate list with Unsupported flagged per dialect support. Missing artifact ID
+// candidate list for ClassMissing and ClassLossyEcho. It returns the full classified slice and the
+// candidate list with Unsupported flagged per native dialect support. Missing artifact ID
 // or assistant/classified length mismatch is returned as a state-error sentinel.
 func collectRestoreCandidates(call *aipapi.Call, artifacts []TurnArtifact, support aipapi.ReasoningReplaySupport) (classified []ClassifiedTurn, candidates []restoreCandidate, err error) {
+	return collectRestoreCandidatesOwned(call, cloneArtifacts(artifacts), support, false)
+}
+
+func collectRestoreCandidatesOwned(call *aipapi.Call, artifacts []TurnArtifact, support aipapi.ReasoningReplaySupport, prevalidated bool) (classified []ClassifiedTurn, candidates []restoreCandidate, err error) {
 	if call == nil {
 		return nil, nil, fmt.Errorf("%s: call is required", ID)
 	}
-	artifactsCloned := cloneArtifacts(artifacts)
-	if err := validateArtifacts(artifactsCloned); err != nil {
-		return nil, nil, err
+	if !prevalidated {
+		if err := validateArtifacts(artifacts); err != nil {
+			return nil, nil, err
+		}
 	}
-	return collectItemRestoreCandidates(call, artifactsCloned, support)
+	return collectItemRestoreCandidates(call, artifacts, support)
 }
 
 func artifactUnsupported(artifact TurnArtifact, supported map[aipapi.ReasoningDialect]struct{}) bool {

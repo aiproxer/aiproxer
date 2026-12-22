@@ -181,7 +181,7 @@ func (s *memoryTurnStore) artifactExistsLocked(key, artifactID string) bool {
 		return false
 	}
 	for i := range sess.turns {
-		if sess.turns[i].ID == artifactID {
+		if sess.turns[i].artifact.ID == artifactID {
 			return true
 		}
 	}

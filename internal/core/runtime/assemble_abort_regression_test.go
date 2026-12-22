@@ -10,7 +10,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 )
@@ -52,25 +51,13 @@ func TestAttemptSession_AbortBeforeReturn_ClosesStreamAndReleasesAuthority(t *te
 	}
 
 	svc := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Reserved:       true,
-			ReservationID:  "res-1",
-			SelectedRuleID: "rule-1",
-		},
+		admitResult: testReserveRequestDecision("res-1"),
 	}
-	state := attemptAuthorityState{
-		admissionInput: usagelimit.AdmissionInput{
-			Correlation: controlplane.Correlation{TraceID: "trace-1", ALegID: "a-1", BLegID: "b-1", RequestID: "req-1"},
-		},
-		admissionResult: usagelimit.AdmissionResult{
-			Reserved:       true,
-			ReservationID:  "res-1",
-			SelectedRuleID: "rule-1",
-		},
-	}
+	state := testAuthorityStateForDecision(testReserveRequestDecision("res-1"))
+	state.correlation = controlplane.Correlation{TraceID: "trace-1", ALegID: "a-1", BLegID: "b-1", RequestID: "req-1"}
 	ex := TestExecutor()
-	ex.UsageAuthority = svc
-	lc := ex.newAttemptAuthorityLifecycle(state, routing.AttemptCandidate{Key: "backend-1:model-1", Primary: routing.Primary{Backend: "backend-1", Model: "model-1"}})
+	installTestAttemptAuthority(ex, svc)
+	lc := testAuthorityLifecycle(ex, state, routing.AttemptCandidate{Key: "backend-1:model-1", Primary: routing.Primary{Backend: "backend-1", Model: "model-1"}})
 	lc.backendAttempted.Store(true)
 
 	sess := newAttemptSession(attemptSessionInput{

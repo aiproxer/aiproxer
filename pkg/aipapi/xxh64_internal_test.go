@@ -25,10 +25,7 @@ func TestXXH64StreamingMatchesOneShot(t *testing.T) {
 			chunked := newXXH64(seed)
 			step := 7
 			for off := 0; off < n; {
-				end := off + step
-				if end > n {
-					end = n
-				}
+				end := min(off+step, n)
 				_, _ = chunked.Write(data[off:end])
 				off = end
 				step = step*2 + 1

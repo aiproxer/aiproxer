@@ -56,8 +56,9 @@ func TestCompactionContinuitySecurity_NoFeatureOwnedPersistenceOrMoneyPath(t *te
 	assertDepsExcludeForbidden(t, []string{"./internal/plugins/features/compactioncontinuity/..."}, []forbiddenDep{
 		{Substr: "/internal/core/continuity", ErrMsg: "feature must not own a second transcript store"},
 		{Substr: "/internal/core/securesession", ErrMsg: "feature must use the secure-session seam, not its store"},
-		{Substr: "/internal/core/billing", ErrMsg: "feature must not own a money ledger"},
-		{Substr: "/enterprise/internal/infra/billingstore", ErrMsg: "feature must not write billing persistence"},
+		{Substr: "/internal/core/billingport", ErrMsg: "feature must not depend on billing ports"},
+		{Substr: "/enterprise/internal/charging", ErrMsg: "feature must not own a money ledger"},
+		{Substr: "/enterprise/internal/infra/billingspool", ErrMsg: "feature must not write billing persistence"},
 		{Substr: "/internal/core/tokenaccounting", ErrMsg: "feature must not use the legacy token ledger"},
 		{Substr: "database/sql", ErrMsg: "feature must not open a transcript database"},
 		{Substr: "github.com/uptrace/bun", ErrMsg: "feature must not add a durable ORM store"},

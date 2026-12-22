@@ -15,7 +15,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/trust"
 	"github.com/aiproxer/aiproxer/internal/infra/db"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
@@ -94,12 +93,6 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	}
 	if in.Opts == nil || in.Opts.PluginRegistry == nil {
 		return fail(fmt.Errorf("runtimebundle: nil PluginRegistry"))
-	}
-	if isNilUsageLimitPort(in.Opts.Production.UsageLimits) && in.Opts.Production.UsageLimits != nil {
-		return fail(fmt.Errorf("runtimebundle: Production.UsageLimits is typed-nil"))
-	}
-	if err := validateRequiredAuthorityEvidenceWiring(in.Cfg, in.Opts.Production.UsageLimits); err != nil {
-		return fail(err)
 	}
 
 	longContext := in.Cfg.Observability.Metrics.LongContext
@@ -186,10 +179,8 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	policyObs := assemblePolicyObserverChain(in.Opts, controlPlane, in.Log)
 	ps.policyObs = policyObs
 
-	// The usage-limit port is captured once from the caller-owned production
-	// options. The runtime opens, migrates, seeds, probes and closes nothing
-	// authority-related; the port is borrowed, never registered as a closer.
-	ps.UsageAuthority = in.Opts.Production.UsageLimits
+	// The ingress admission hook is captured once from the caller-owned
+	// production options. The runtime never closes or owns it.
 	ps.ingressAdmission = in.Opts.Production.IngressAdmission
 
 	concurrencyRT, err := buildConcurrencyAuthorityRuntime(owner, parent, in.Cfg, in.Opts.Testing, postgresPools, ps.dualPlaneMigrator)
@@ -253,20 +244,6 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 			ps.Metrics.GeoIP.SetAge(time.Since(status.UpdatedAt))
 		}
 	}
-	// Optional post-construction surfaces are attached once, here, before any
-	// authority operation and before generation publication. Setters run only
-	// when the port implements them; a nil sink is never attached.
-	if ps.UsageAuthority != nil {
-		if setter, ok := ps.UsageAuthority.(usagelimit.StageMetricsSetter); ok && ps.Metrics != nil {
-			setter.SetStageMetrics(ps.Metrics.AuthorityStageSink())
-		}
-		if setter, ok := ps.UsageAuthority.(usagelimit.EvidenceSinkSetter); ok {
-			if sink := buildAuthorityEvidenceSink(controlPlane, policyObs, in.Opts); sink != nil {
-				setter.SetEvidenceSink(sink)
-			}
-		}
-	}
-
 	bctx := buildContext{
 		Cfg:               in.Cfg,
 		Bus:               nil, // generation-owned; unused by persistence

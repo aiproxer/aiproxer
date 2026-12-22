@@ -188,7 +188,7 @@ func SettleCustomerFE(t *testing.T, frontendID string, released bool, wantIn, wa
 	callCount, outCount := clientVisibleCount(int(wantIn), int(wantOut))
 	ex := &Executor{AccountingRuntime: AccountingRuntime{MeteringRecorder: rec}}
 	ex.Now = func() time.Time { return time.Unix(7100, 0).UTC() }
-	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount}, accountingstream.Config{})
+	ex.StreamUsage = accountingstream.New(&stubStreamCounter{call: callCount, output: outCount})
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{
 		Slots: []authoritycoord.RequestSlot{{
 			ID: "phase71-" + frontendID, Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,

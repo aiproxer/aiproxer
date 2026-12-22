@@ -48,10 +48,11 @@ type Executor struct {
 	// present, even when strict wire decoder-resume eligibility is not.
 	prefixReuseDerivedEligible bool
 
-	lifecycleMu     sync.Mutex
-	rngOnce         sync.Once
-	lockedRand      routing.Rng
-	secureSessionMu sync.Mutex
+	lifecycleMu             sync.Mutex
+	rngOnce                 sync.Once
+	lockedRand              routing.Rng
+	thinkerDisabledWarnOnce sync.Once
+	secureSessionMu         sync.Mutex
 	// quarantinePersistenceFault is intentional process-wide fail-closed state after a
 	// secret-guard quarantine write (or SessionID invariant) failure. While latched,
 	// AssertActive-before-open denies further backend dispatch on this executor until

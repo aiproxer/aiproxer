@@ -175,9 +175,61 @@ func (r TokenizerRef) validate(field string) error {
 	return nil
 }
 
+type usageCounterCheck struct {
+	field   string
+	value   int
+	present bool
+}
+
+// validateUsageCounters enforces token-counter sanity for one usage entry:
+// counters are never negative, and once any presence flag is set, a counter
+// whose flag is false must be zero (it was omitted, not reported). When every
+// flag is false the entry predates per-field presence metadata, so non-zero
+// legacy counters remain valid.
+func validateUsageCounters(fieldPrefix string, presence UsagePresence, counters [6]usageCounterCheck) error {
+	for _, c := range counters {
+		if c.value < 0 {
+			return &ValidationError{Field: fieldPrefix + c.field, Message: "token counter must be non-negative"}
+		}
+	}
+	if !presence.Any() {
+		return nil
+	}
+	for _, c := range counters {
+		if !c.present && c.value != 0 {
+			return &ValidationError{Field: fieldPrefix + c.field, Message: "non-zero counter without usage presence"}
+		}
+	}
+	return nil
+}
+
+func validateEventUsageCounters(ev *Event) error {
+	p := ev.UsagePresence
+	return validateUsageCounters("", p, [6]usageCounterCheck{
+		{field: "InputTokens", value: ev.InputTokens, present: p.InputTokens},
+		{field: "OutputTokens", value: ev.OutputTokens, present: p.OutputTokens},
+		{field: "CacheReadTokens", value: ev.CacheReadTokens, present: p.CacheReadTokens},
+		{field: "CacheWriteTokens", value: ev.CacheWriteTokens, present: p.CacheWriteTokens},
+		{field: "ReasoningTokens", value: ev.ReasoningTokens, present: p.ReasoningTokens},
+		{field: "TotalTokens", value: ev.TotalTokens, present: p.TotalTokens},
+	})
+}
+
 func validateScopedUsage(scopes []ScopedUsageDelta) error {
 	for i, scope := range scopes {
 		if err := scope.Accounting.validate(fieldIndex("UsageScopes", i) + ".Accounting"); err != nil {
+			return err
+		}
+		p := scope.UsagePresence
+		counters := [6]usageCounterCheck{
+			{field: "InputTokens", value: scope.InputTokens, present: p.InputTokens},
+			{field: "OutputTokens", value: scope.OutputTokens, present: p.OutputTokens},
+			{field: "CacheReadTokens", value: scope.CacheReadTokens, present: p.CacheReadTokens},
+			{field: "CacheWriteTokens", value: scope.CacheWriteTokens, present: p.CacheWriteTokens},
+			{field: "ReasoningTokens", value: scope.ReasoningTokens, present: p.ReasoningTokens},
+			{field: "TotalTokens", value: scope.TotalTokens, present: p.TotalTokens},
+		}
+		if err := validateUsageCounters(fieldIndex("UsageScopes", i)+".", p, counters); err != nil {
 			return err
 		}
 	}

@@ -85,7 +85,7 @@ func TestBuildDerivesEffectProvidersFromRequestRegistrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	prov := &flipSettleProvider{id: "quota", ver: "v-compose", settleErr: errors.New("inline settle outage")}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Testing.Clock = func() time.Time { return clock }
 	opts.Production = runtimebundle.ProductionOptions{
@@ -171,7 +171,7 @@ func TestExplicitTerminalWorkProviderOverridesDerived(t *testing.T) {
 	}
 	prov := &flipSettleProvider{id: "quota", ver: "v-derived", settleErr: nil}
 	stub := &overrideInvokeStub{id: "quota"}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Testing.Clock = func() time.Time { return clock }
 	opts.Production = runtimebundle.ProductionOptions{
@@ -228,7 +228,7 @@ func TestProcessDueUpdatesPromGaugesAndTransitionCounters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Observability.Metrics.Enabled = true
 	opts := baseAuthorityOptions(t)
 	opts.Testing.Clock = func() time.Time { return clock }
@@ -339,7 +339,7 @@ func TestTerminalWorkReadinessIncludesBacklogAndSafeStoreError(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := secretStoreError{MemoryStore: mem}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Testing.Clock = func() time.Time { return clock }
 	opts.Production = runtimebundle.ProductionOptions{
@@ -404,7 +404,7 @@ func TestTerminalWorkReadinessSnapshotErrorSafeAndUnknownBacklog(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := secretListError{MemoryStore: mem}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	opts := baseAuthorityOptions(t)
 	opts.Testing.Clock = func() time.Time { return clock }
 	opts.Production = runtimebundle.ProductionOptions{
@@ -457,7 +457,7 @@ func TestBuildWiresTerminalWorkIntoExecutorAndReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := baseAuthorityConfig(false, "fail_closed")
+	cfg := baseAuthorityConfig()
 	cfg.Observability.Metrics.Enabled = true
 	opts := baseAuthorityOptions(t)
 	opts.Testing.Clock = func() time.Time { return clock }

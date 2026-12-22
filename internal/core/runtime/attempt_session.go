@@ -21,7 +21,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
-	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -181,21 +180,21 @@ type attemptSession struct {
 	// credential component. It is copied from the executor only when the
 	// diagnostic feed is armed and the key is present; a zero key publishes
 	// no account fingerprint. It is never logged or persisted.
-	switchDigestKey   SeamDigestKey
-	authority         authorityLifecycle
-	terminal          *streamTerminal
-	aScope            *leglifecycle.ALeg
-	launchPermit      atomic.Pointer[leglifecycle.LaunchPermit]
-	releaseKind       usagelimit.ReleaseKind
-	defaultCommand    sdkterminal.Command
-	defaultLegOutcome usageevidence.LegOutcome
-	traceID           string
-	requestID         string
-	boundaryScope     scope.PrincipalScopeView
-	billingCallID     usageevidence.BillingCallID
-	submissionID      string
-	billingStoreID    string
-	billingCallState  *billingCallState
+	switchDigestKey      SeamDigestKey
+	authority            authorityLifecycle
+	terminal             *streamTerminal
+	aScope               *leglifecycle.ALeg
+	launchPermit         atomic.Pointer[leglifecycle.LaunchPermit]
+	authorityDisposition attemptAuthorityDisposition
+	defaultCommand       sdkterminal.Command
+	defaultLegOutcome    usageevidence.LegOutcome
+	traceID              string
+	requestID            string
+	boundaryScope        scope.PrincipalScopeView
+	billingCallID        usageevidence.BillingCallID
+	submissionID         string
+	billingStoreID       string
+	billingCallState     *billingCallState
 	// financial is the explicit FS1 prepared-send owner for this attempt. It is
 	// nil outside FS1; when present it is released exactly once by the terminal
 	// owner, retaining every grant it issued.
@@ -235,13 +234,15 @@ type attemptSession struct {
 
 	// The small immutable binding survives provider teardown for private delivery.
 	// It retains no argument buffers or independent lifecycle owner.
-	toolValidation        *toolValidationState
-	toolFinal             *toolCallAssembler
-	promptCacheSource     promptcache.ObservationSource
-	promptCacheController promptcache.Controller
-	finalStreamObs        *extensions.FinalStreamObservationSession
-	recordAttemptLoggedFn func(context.Context, recordAttemptParams, diag.AttrOpts)
-	recordCancellationFn  func(obs CancellationObservation)
+	toolValidation            *toolValidationState
+	toolFinal                 *toolCallAssembler
+	effectiveToolCatalog      []aipapi.ToolDef
+	effectiveToolCatalogKnown bool
+	promptCacheSource         promptcache.ObservationSource
+	promptCacheController     promptcache.Controller
+	finalStreamObs            *extensions.FinalStreamObservationSession
+	recordAttemptLoggedFn     func(context.Context, recordAttemptParams, diag.AttrOpts)
+	recordCancellationFn      func(obs CancellationObservation)
 
 	// withholding records an accepted steer outcome: this attempt must withhold
 	// the rest of its output until the correction decision is made. The steer
@@ -260,6 +261,10 @@ type attemptSession struct {
 	// whose turn can still be corrected, instead of releasing it. It shares the
 	// withhold queue's lock and lifecycle cleanup; see correctionHold.
 	correctionHold correctionHold
+
+	continuationMu                 sync.Mutex
+	continuationSurface            routing.ContinuationSurface
+	continuationStreamingReasoning atomic.Bool
 
 	// deferredRecvErr is the terminal transition the receive loop has already
 	// observed but must run only after every release queue has drained: a
@@ -409,6 +414,18 @@ func (a *attemptSession) toolCallAssembler() *toolCallAssembler {
 	a.sidebandMu.Lock()
 	defer a.sidebandMu.Unlock()
 	return a.toolFinal
+}
+
+// effectiveTools snapshots the attempt's final wire tool catalog and whether
+// the runtime attached it. Like toolCallAssembler, the read holds sidebandMu so
+// terminal cleanup cannot race an active observation open.
+func (a *attemptSession) effectiveTools() ([]aipapi.ToolDef, bool) {
+	if a == nil {
+		return nil, false
+	}
+	a.sidebandMu.Lock()
+	defer a.sidebandMu.Unlock()
+	return a.effectiveToolCatalog, a.effectiveToolCatalogKnown
 }
 
 // markWithholding records that this attempt accepted a steer outcome for the
@@ -587,6 +604,12 @@ func (a *attemptSession) observeProducedOutput(ev aipapi.Event) {
 	switch ev.Kind {
 	case aipapi.EventReasoningDelta, aipapi.EventReasoningOpaqueDelta, aipapi.EventReasoningPart:
 		a.producedReasoning = true
+	case aipapi.EventItem:
+		if ev.Item != nil && ev.Item.Kind == aipapi.ItemKindReasoning && ev.Item.Reasoning != nil && ev.Item.Reasoning.Reasoning != nil {
+			a.producedReasoning = true
+		} else if aipapi.OutputCommitted(ev) {
+			a.producedVisible = true
+		}
 	case aipapi.EventToolCallStarted, aipapi.EventToolCallArgsDelta:
 		id := strings.TrimSpace(ev.ToolCallID)
 		if id == "" {
@@ -654,6 +677,8 @@ func (a *attemptSession) discardSidebandState() {
 	}
 	a.sidebandMu.Lock()
 	a.toolFinal = nil
+	a.effectiveToolCatalog = nil
+	a.effectiveToolCatalogKnown = false
 	a.sidebandMu.Unlock()
 	a.discardControlState()
 	a.discardWithheld()
@@ -750,7 +775,7 @@ func newAttemptSession(in attemptSessionInput) *attemptSession {
 		inner:          in.inner, streamDisposed: in.streamDisposed, bleg: in.bleg, cand: in.cand, authority: in.authority,
 		forceClose: make(chan struct{}),
 		terminal:   newStreamTerminal(sdkterminal.ScopeAttempt), aScope: in.aScope,
-		releaseKind: usagelimit.ReleaseKindSwallowed, defaultCommand: sdkterminal.CommandBackendOpenFailure, defaultLegOutcome: usageevidence.LegOutcomeFailed,
+		authorityDisposition: authorityDispositionSwallowed, defaultCommand: sdkterminal.CommandBackendOpenFailure, defaultLegOutcome: usageevidence.LegOutcomeFailed,
 		traceID: in.traceID, requestID: in.requestID, structuralCause: in.structuralCause, promptCache: in.promptCache, boundaryScope: in.boundaryScope, billingCallID: in.billingCallID, submissionID: in.submissionID, billingStoreID: in.billingStoreID, billingCallState: in.billingCallState,
 		accounting: in.accounting, boundary: in.boundary, controlTool: in.controlTool, toolFinal: in.toolFinal, promptCacheSource: in.promptCacheSource,
 		// The capture is derived state, not relayed input: newControlCallCapture
@@ -955,7 +980,7 @@ type attemptLifecycleHandle struct {
 	session *attemptSession
 }
 
-func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.CancelCause, cmd sdkterminal.Command, relKind usagelimit.ReleaseKind, legOutcome usageevidence.LegOutcome, usage aipapi.Event) attemptTerminalResult {
+func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.CancelCause, cmd sdkterminal.Command, disposition attemptAuthorityDisposition, legOutcome usageevidence.LegOutcome, usage aipapi.Event) attemptTerminalResult {
 	if a == nil {
 		return attemptTerminalResult{Cancellation: aipapi.CancelResult{Mode: aipapi.CancelModeNone}}
 	}
@@ -966,8 +991,8 @@ func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.
 			cmd = sdkterminal.CommandCancel
 		}
 	}
-	if relKind == "" {
-		relKind = a.releaseKind
+	if disposition == authorityDispositionUnset {
+		disposition = a.authorityDisposition
 	}
 	if legOutcome == "" {
 		legOutcome = a.defaultLegOutcome
@@ -976,9 +1001,9 @@ func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.
 		}
 	}
 	if cause.Kind == aipapi.CancelRaceLoser || cmd == sdkterminal.CommandParallelLoser {
-		intent, relKind, cmd, legOutcome = IntentParallelLoser, usagelimit.ReleaseKindLosing, sdkterminal.CommandParallelLoser, usageevidence.LegOutcomeFailed
+		intent, disposition, cmd, legOutcome = IntentParallelLoser, authorityDispositionLosing, sdkterminal.CommandParallelLoser, usageevidence.LegOutcomeFailed
 	} else if cmd == sdkterminal.CommandBackendOpenFailure {
-		intent, relKind, cmd = IntentSwallowedFailure, usagelimit.ReleaseKindSwallowed, sdkterminal.CommandBackendOpenFailure
+		intent, disposition, cmd = IntentSwallowedFailure, authorityDispositionSwallowed, sdkterminal.CommandBackendOpenFailure
 		if (ctx != nil && ctx.Err() != nil) || cause.Kind == aipapi.CancelContextDone {
 			legOutcome = usageevidence.LegOutcomeCanceled
 		} else {
@@ -994,10 +1019,10 @@ func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.
 		primary = source.prefetchedUsageEvidence()
 	}
 	return a.TerminalizeAttempt(ctx, intent, attemptEvidence{
-		Command:     cmd,
-		ReleaseKind: relKind,
-		CancelCause: &cause,
-		Usage:       usage,
+		Command:              cmd,
+		AuthorityDisposition: disposition,
+		CancelCause:          &cause,
+		Usage:                usage,
 		AuthorityPrepare: func(context.Context) (aipapi.Event, aipapi.Event, bool, error) {
 			// Cleanup has captured available raw sources before this derivation.
 			// Never replace them with a nonempty but partially replayed total.
@@ -1018,10 +1043,10 @@ func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.
 }
 
 func (a *attemptSession) cancelViaLifecycle(ctx context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
-	return a.terminalizeForCancel(ctx, cause, a.defaultCommand, a.releaseKind, a.defaultLegOutcome, aipapi.Event{}).Cancellation
+	return a.terminalizeForCancel(ctx, cause, a.defaultCommand, a.authorityDisposition, a.defaultLegOutcome, aipapi.Event{}).Cancellation
 }
 
-func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind usagelimit.ReleaseKind, legOutcome usageevidence.LegOutcome) error {
+func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, disposition attemptAuthorityDisposition, legOutcome usageevidence.LegOutcome) error {
 	if a == nil {
 		return nil
 	}
@@ -1031,8 +1056,8 @@ func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind us
 			cmd = sdkterminal.CommandClose
 		}
 	}
-	if relKind == "" {
-		relKind = a.releaseKind
+	if disposition == authorityDispositionUnset {
+		disposition = a.authorityDisposition
 	}
 	if legOutcome == "" {
 		legOutcome = a.defaultLegOutcome
@@ -1041,16 +1066,16 @@ func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind us
 		}
 	}
 	return a.TerminalizeAttempt(context.Background(), IntentCancellation, attemptEvidence{
-		Command:       cmd,
-		ReleaseKind:   relKind,
-		LegOutcome:    legOutcome,
-		ObsOutcome:    response.OutcomeClosed,
-		RecordOutcome: aipapi.AttemptCancelled,
-		RecordReason:  "aleg close",
-		BillingReason: "aleg close",
-		TraceID:       a.traceID,
-		ALegID:        a.bleg.ALegID,
-		StartedAt:     a.accountingStartedAt(),
+		Command:              cmd,
+		AuthorityDisposition: disposition,
+		LegOutcome:           legOutcome,
+		ObsOutcome:           response.OutcomeClosed,
+		RecordOutcome:        aipapi.AttemptCancelled,
+		RecordReason:         "aleg close",
+		BillingReason:        "aleg close",
+		TraceID:              a.traceID,
+		ALegID:               a.bleg.ALegID,
+		StartedAt:            a.accountingStartedAt(),
 	}).Cancellation.Err
 }
 
@@ -1059,7 +1084,7 @@ func (a *attemptSession) closeViaLifecycle() error {
 		a.forceCloseOnce.Do(func() { close(a.forceClose) })
 		return nil
 	}
-	return a.terminalizeForClose(a.defaultCommand, a.releaseKind, a.defaultLegOutcome)
+	return a.terminalizeForClose(a.defaultCommand, a.authorityDisposition, a.defaultLegOutcome)
 }
 
 func (h *attemptLifecycleHandle) Cancel(ctx context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
@@ -1251,7 +1276,7 @@ type readyAttempt struct {
 	opInFlight          bool
 	pendingInvalidation *pendingInvalidation
 	prepErr             error
-	defaultReleaseKind  usagelimit.ReleaseKind
+	defaultDisposition  attemptAuthorityDisposition
 	defaultCommand      sdkterminal.Command
 	defaultLegOutcome   usageevidence.LegOutcome
 	// observedUsage is provider usage this attempt already read before
@@ -1536,7 +1561,7 @@ func (r *readyAttempt) Consume(previous ...*attemptSession) (*attemptSession, er
 	r.session = nil
 	r.pending = pendingSelectionEffects{}
 	if sess != nil {
-		sess.releaseKind = ""
+		sess.authorityDisposition = authorityDispositionUnset
 		sess.defaultCommand = sdkterminal.CommandCancel
 		sess.defaultLegOutcome = usageevidence.LegOutcomeCanceled
 	}
@@ -1600,17 +1625,17 @@ func (r *readyAttempt) setObservedUsage(usage aipapi.Event) {
 	r.mu.Unlock()
 }
 
-func (r *readyAttempt) setDefaultEvidence(releaseKind usagelimit.ReleaseKind, cmd sdkterminal.Command, legOutcome usageevidence.LegOutcome) {
+func (r *readyAttempt) setDefaultEvidence(disposition attemptAuthorityDisposition, cmd sdkterminal.Command, legOutcome usageevidence.LegOutcome) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.defaultReleaseKind = releaseKind
+	r.defaultDisposition = disposition
 	r.defaultCommand = cmd
 	r.defaultLegOutcome = legOutcome
 	if r.session != nil {
-		r.session.releaseKind = releaseKind
+		r.session.authorityDisposition = disposition
 		r.session.defaultCommand = cmd
 		r.session.defaultLegOutcome = legOutcome
 	}
@@ -1649,7 +1674,7 @@ func (r *readyAttempt) cancelViaLifecycle(ctx context.Context, cause aipapi.Canc
 		sess := r.boundSess
 		r.mu.Unlock()
 		if sess != nil {
-			return r.terminalizeSessionForCancel(ctx, sess, cause, "", "", "").Cancellation
+			return r.terminalizeSessionForCancel(ctx, sess, cause, "", authorityDispositionUnset, "").Cancellation
 		}
 		return aipapi.CancelResult{Mode: aipapi.CancelModeNone}
 	}
@@ -1676,14 +1701,14 @@ func (r *readyAttempt) cancelViaLifecycle(ctx context.Context, cause aipapi.Canc
 				cond.Wait()
 			}
 			r.pending = pendingSelectionEffects{}
-			relKind := r.defaultReleaseKind
+			disposition := r.defaultDisposition
 			cmd := r.defaultCommand
 			legOutcome := r.defaultLegOutcome
 			cond.Broadcast()
 			r.mu.Unlock()
 
 			if sess != nil {
-				termRes := r.terminalizeSessionForCancel(ctx, sess, cause, cmd, relKind, legOutcome)
+				termRes := r.terminalizeSessionForCancel(ctx, sess, cause, cmd, disposition, legOutcome)
 				return termRes.Cancellation
 			}
 			return aipapi.CancelResult{Mode: aipapi.CancelModeNone}
@@ -1704,7 +1729,7 @@ func (r *readyAttempt) cancelViaLifecycle(ctx context.Context, cause aipapi.Canc
 	sess := r.session
 	r.session = nil
 	r.pending = pendingSelectionEffects{}
-	relKind := r.defaultReleaseKind
+	disposition := r.defaultDisposition
 	cmd := r.defaultCommand
 	legOutcome := r.defaultLegOutcome
 	cond := r.getCond()
@@ -1712,7 +1737,7 @@ func (r *readyAttempt) cancelViaLifecycle(ctx context.Context, cause aipapi.Canc
 	r.mu.Unlock()
 
 	if sess != nil {
-		termRes := r.terminalizeSessionForCancel(ctx, sess, cause, cmd, relKind, legOutcome)
+		termRes := r.terminalizeSessionForCancel(ctx, sess, cause, cmd, disposition, legOutcome)
 		return termRes.Cancellation
 	}
 	return aipapi.CancelResult{Mode: aipapi.CancelModeNone}
@@ -1723,13 +1748,13 @@ func (r *readyAttempt) terminalizeSessionForCancel(
 	sess *attemptSession,
 	cause aipapi.CancelCause,
 	cmd sdkterminal.Command,
-	relKind usagelimit.ReleaseKind,
+	disposition attemptAuthorityDisposition,
 	legOutcome usageevidence.LegOutcome,
 ) attemptTerminalResult {
 	r.mu.Lock()
 	usage := r.observedUsage
 	r.mu.Unlock()
-	return sess.terminalizeForCancel(ctx, cause, cmd, relKind, legOutcome, usage)
+	return sess.terminalizeForCancel(ctx, cause, cmd, disposition, legOutcome, usage)
 }
 
 func (r *readyAttempt) closeViaLifecycle() error {
@@ -1763,12 +1788,12 @@ func (r *readyAttempt) closeViaLifecycle() error {
 				cond.Wait()
 			}
 			r.pending = pendingSelectionEffects{}
-			relKind, cmd, legOutcome := r.defaultReleaseKind, r.defaultCommand, r.defaultLegOutcome
+			disposition, cmd, legOutcome := r.defaultDisposition, r.defaultCommand, r.defaultLegOutcome
 			cond.Broadcast()
 			r.mu.Unlock()
 
 			if sess != nil {
-				return sess.terminalizeForClose(cmd, relKind, legOutcome)
+				return sess.terminalizeForClose(cmd, disposition, legOutcome)
 			}
 			return nil
 		}
@@ -1784,13 +1809,13 @@ func (r *readyAttempt) closeViaLifecycle() error {
 	sess := r.session
 	r.session = nil
 	r.pending = pendingSelectionEffects{}
-	relKind, cmd, legOutcome := r.defaultReleaseKind, r.defaultCommand, r.defaultLegOutcome
+	disposition, cmd, legOutcome := r.defaultDisposition, r.defaultCommand, r.defaultLegOutcome
 	cond := r.getCond()
 	cond.Broadcast()
 	r.mu.Unlock()
 
 	if sess != nil {
-		return sess.terminalizeForClose(cmd, relKind, legOutcome)
+		return sess.terminalizeForClose(cmd, disposition, legOutcome)
 	}
 	return nil
 }
@@ -1914,7 +1939,7 @@ func (r *readyAttempt) Dispose(ctx context.Context, err error) {
 				intent := IntentPreReturnAbort
 				cmd := sdkterminal.CommandBackendOpenFailure
 				outcome := usageevidence.LegOutcomeFailed
-				var rel usagelimit.ReleaseKind
+				var disposition attemptAuthorityDisposition
 				var obsOutcome response.StreamOutcome
 				var recOutcome aipapi.AttemptOutcome
 
@@ -1925,23 +1950,23 @@ func (r *readyAttempt) Dispose(ctx context.Context, err error) {
 					intent = IntentSwallowedFailure
 					cmd = sdkterminal.CommandSwallowedAttempt
 					outcome = usageevidence.LegOutcomeSwallowed
-					rel = usagelimit.ReleaseKindSwallowed
+					disposition = authorityDispositionSwallowed
 					obsOutcome = response.OutcomeReplaced
 					recOutcome = aipapi.AttemptSwallowedFailure
 				}
 
 				evidence := attemptEvidence{
-					Command:       cmd,
-					LegOutcome:    outcome,
-					ReleaseKind:   rel,
-					ObsOutcome:    obsOutcome,
-					RecordOutcome: recOutcome,
-					Usage:         usage,
-					Err:           err,
-					RecordReason:  err.Error(),
-					TraceID:       sess.traceID,
-					ALegID:        sess.bleg.ALegID,
-					StartedAt:     sess.accountingStartedAt(),
+					Command:              cmd,
+					LegOutcome:           outcome,
+					AuthorityDisposition: disposition,
+					ObsOutcome:           obsOutcome,
+					RecordOutcome:        recOutcome,
+					Usage:                usage,
+					Err:                  err,
+					RecordReason:         err.Error(),
+					TraceID:              sess.traceID,
+					ALegID:               sess.bleg.ALegID,
+					StartedAt:            sess.accountingStartedAt(),
 				}
 				sess.TerminalizeAttempt(ctx, intent, evidence)
 			}
@@ -1970,7 +1995,7 @@ func (r *readyAttempt) Dispose(ctx context.Context, err error) {
 		intent := IntentPreReturnAbort
 		cmd := sdkterminal.CommandBackendOpenFailure
 		outcome := usageevidence.LegOutcomeFailed
-		var rel usagelimit.ReleaseKind
+		var disposition attemptAuthorityDisposition
 		var obsOutcome response.StreamOutcome
 		var recOutcome aipapi.AttemptOutcome
 
@@ -1981,23 +2006,23 @@ func (r *readyAttempt) Dispose(ctx context.Context, err error) {
 			intent = IntentSwallowedFailure
 			cmd = sdkterminal.CommandSwallowedAttempt
 			outcome = usageevidence.LegOutcomeSwallowed
-			rel = usagelimit.ReleaseKindSwallowed
+			disposition = authorityDispositionSwallowed
 			obsOutcome = response.OutcomeReplaced
 			recOutcome = aipapi.AttemptSwallowedFailure
 		}
 
 		evidence := attemptEvidence{
-			Command:       cmd,
-			LegOutcome:    outcome,
-			ReleaseKind:   rel,
-			ObsOutcome:    obsOutcome,
-			RecordOutcome: recOutcome,
-			Usage:         usage,
-			Err:           err,
-			RecordReason:  err.Error(),
-			TraceID:       sess.traceID,
-			ALegID:        sess.bleg.ALegID,
-			StartedAt:     sess.accountingStartedAt(),
+			Command:              cmd,
+			LegOutcome:           outcome,
+			AuthorityDisposition: disposition,
+			ObsOutcome:           obsOutcome,
+			RecordOutcome:        recOutcome,
+			Usage:                usage,
+			Err:                  err,
+			RecordReason:         err.Error(),
+			TraceID:              sess.traceID,
+			ALegID:               sess.bleg.ALegID,
+			StartedAt:            sess.accountingStartedAt(),
 		}
 		sess.TerminalizeAttempt(ctx, intent, evidence)
 	}
@@ -2041,25 +2066,25 @@ const (
 )
 
 type attemptEvidence struct {
-	Command        sdkterminal.Command
-	ReleaseKind    usagelimit.ReleaseKind
-	LegOutcome     usageevidence.LegOutcome
-	Usage          aipapi.Event
-	Err            error
-	ObsOutcome     response.StreamOutcome
-	TraceID        string
-	ALegID         string
-	Snapshot       *coreterm.AccumulatorSnapshot
-	RecordOutcome  aipapi.AttemptOutcome
-	RecordReason   string
-	BillingReason  string
-	StartedAt      time.Time
-	StreamFallback aipapi.Event
-	BillingState   *billingCallState
-	BillingCallID  usageevidence.BillingCallID
-	Committed      bool
-	BillingLegFn   func(ctx context.Context, started, finished time.Time, outcome usageevidence.LegOutcome)
-	ObserveEvent   *aipapi.Event
+	Command              sdkterminal.Command
+	AuthorityDisposition attemptAuthorityDisposition
+	LegOutcome           usageevidence.LegOutcome
+	Usage                aipapi.Event
+	Err                  error
+	ObsOutcome           response.StreamOutcome
+	TraceID              string
+	ALegID               string
+	Snapshot             *coreterm.AccumulatorSnapshot
+	RecordOutcome        aipapi.AttemptOutcome
+	RecordReason         string
+	BillingReason        string
+	StartedAt            time.Time
+	StreamFallback       aipapi.Event
+	BillingState         *billingCallState
+	BillingCallID        usageevidence.BillingCallID
+	Committed            bool
+	BillingLegFn         func(ctx context.Context, started, finished time.Time, outcome usageevidence.LegOutcome)
+	ObserveEvent         *aipapi.Event
 	// DeferFinalStreamObservation hands the final-client observation of the
 	// prepared usage and the finish, plus the finalStreamObs Finish, to the
 	// accepted normal publication that is about to observe additional canonical
@@ -2090,18 +2115,18 @@ func (a *attemptSession) makeSwallowedEvidence(facts recvTurnFacts, p *responseP
 	}
 	tFacts := facts.terminalFacts()
 	return attemptEvidence{
-		ReleaseKind:    usagelimit.ReleaseKindSwallowed,
-		Usage:          usage,
-		TraceID:        facts.traceID,
-		ALegID:         facts.aLegID,
-		Snapshot:       snapshot,
-		RecordReason:   reason,
-		Err:            err,
-		StartedAt:      a.accountingStartedAt(),
-		StreamFallback: fallback,
-		BillingState:   tFacts.billingState,
-		BillingCallID:  tFacts.billingCallID,
-		Committed:      committed,
+		AuthorityDisposition: authorityDispositionSwallowed,
+		Usage:                usage,
+		TraceID:              facts.traceID,
+		ALegID:               facts.aLegID,
+		Snapshot:             snapshot,
+		RecordReason:         reason,
+		Err:                  err,
+		StartedAt:            a.accountingStartedAt(),
+		StreamFallback:       fallback,
+		BillingState:         tFacts.billingState,
+		BillingCallID:        tFacts.billingCallID,
+		Committed:            committed,
 	}
 }
 
@@ -2323,42 +2348,37 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 				usage := a.usageOrAccumulated(evidence.Usage)
 				switch intent {
 				case IntentSuccess:
-					_ = a.authority.Settle(cctx, usagelimit.SettlementKindFinal, usage, false)
-					a.authority.ApplyUnreservedUsage(cctx, usagelimit.SettlementKindFinal, usage)
+					_ = a.authority.Settle(cctx, authorityCompletionFinal, usage, false)
 				case IntentCancellation:
 					if a.authority.Settled() {
-						a.authority.ReconcileAuthoritative(cctx, usage)
-					} else if evidence.ReleaseKind != "" {
-						a.authority.finalizeIncurredOrRelease(cctx, evidence.ReleaseKind, usage)
+						// Coordinator providers own reconciliation of settled reservations.
+					} else if evidence.AuthorityDisposition != authorityDispositionUnset {
+						a.authority.finalizeAuthority(cctx, evidence.AuthorityDisposition, usage)
 					} else {
-						_ = a.authority.Settle(cctx, usagelimit.SettlementKindCancellation, usage, true)
+						_ = a.authority.Settle(cctx, authorityCompletionCancellation, usage, true)
 					}
-					a.authority.ApplyUnreservedUsage(cctx, usagelimit.SettlementKindCancellation, usage)
 				case IntentTimeout:
-					kind := evidence.ReleaseKind
-					if kind == "" {
-						kind = usagelimit.ReleaseKindLosing
+					disposition := evidence.AuthorityDisposition
+					if disposition == authorityDispositionUnset {
+						disposition = authorityDispositionLosing
 					}
-					a.authority.finalizeIncurredOrRelease(cctx, kind, usage)
-					a.authority.ApplyUnreservedUsage(cctx, usagelimit.SettlementKindLosing, usage)
+					a.authority.finalizeAuthority(cctx, disposition, usage)
 				case IntentSwallowedFailure, IntentPublicationDenied, IntentReplacement:
-					kind := evidence.ReleaseKind
-					if kind == "" {
-						kind = usagelimit.ReleaseKindSwallowed
+					disposition := evidence.AuthorityDisposition
+					if disposition == authorityDispositionUnset {
+						disposition = authorityDispositionSwallowed
 					}
-					a.authority.finalizeIncurredOrRelease(cctx, kind, usage)
-					a.authority.ApplyUnreservedUsage(cctx, usagelimit.SettlementKindPartial, usage)
+					a.authority.finalizeAuthority(cctx, disposition, usage)
 				case IntentSurfacedFailure:
-					_ = a.authority.Settle(cctx, usagelimit.SettlementKindPartial, usage, false)
-					a.authority.ApplyUnreservedUsage(cctx, usagelimit.SettlementKindPartial, usage)
+					_ = a.authority.Settle(cctx, authorityCompletionPartial, usage, false)
 				case IntentParallelLoser:
-					a.authority.finalizeIncurredOrRelease(cctx, usagelimit.ReleaseKindLosing, usage)
+					a.authority.finalizeAuthority(cctx, authorityDispositionLosing, usage)
 				default:
-					kind := evidence.ReleaseKind
-					if kind == "" {
-						kind = mapIntentToReleaseKind(intent, a.authority.backendAttempted)
+					disposition := evidence.AuthorityDisposition
+					if disposition == authorityDispositionUnset {
+						disposition = mapIntentToAuthorityDisposition(intent, a.authority.backendAttempted)
 					}
-					a.authority.finalizeIncurredOrRelease(cctx, kind, usage)
+					a.authority.finalizeAuthority(cctx, disposition, usage)
 				}
 			})
 		}
@@ -2627,22 +2647,22 @@ func mapIntentToCommand(intent attemptTerminalIntent) sdkterminal.Command {
 	}
 }
 
-func mapIntentToReleaseKind(intent attemptTerminalIntent, backendAttempted *atomic.Bool) usagelimit.ReleaseKind {
+func mapIntentToAuthorityDisposition(intent attemptTerminalIntent, backendAttempted *atomic.Bool) attemptAuthorityDisposition {
 	incurred := backendAttempted != nil && backendAttempted.Load()
 	switch intent {
 	case IntentSuccess:
-		return usagelimit.ReleaseKindLosing
+		return authorityDispositionLosing
 	case IntentSwallowedFailure, IntentPublicationDenied:
-		return usagelimit.ReleaseKindSwallowed
+		return authorityDispositionSwallowed
 	case IntentParallelLoser:
-		return usagelimit.ReleaseKindLosing
+		return authorityDispositionLosing
 	case IntentOpenReadinessFailure, IntentPreReturnAbort:
 		if incurred {
-			return usagelimit.ReleaseKindLosing
+			return authorityDispositionLosing
 		}
-		return usagelimit.ReleaseKindAdmissionFailure
+		return authorityDispositionReleaseOnly
 	default:
-		return usagelimit.ReleaseKindLosing
+		return authorityDispositionLosing
 	}
 }
 

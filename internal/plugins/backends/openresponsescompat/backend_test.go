@@ -81,25 +81,24 @@ func TestBackend_EnforcesMaxOutputTokensOnWire(t *testing.T) {
 	}
 }
 
-func TestFactory_LegacyAuthorityProjectsBeforeNetwork(t *testing.T) {
+func TestFactory_IncompleteRequestRejectedBeforeNetwork(t *testing.T) {
 	t.Parallel()
 	be := mustBuild(t, "or-inst", minimalYAML)
 	if be.Open == nil {
 		t.Fatal("expected Open seam")
 	}
-	// A legacy message-authority call is projected to ordered items by the
-	// explicit legacy→ordered-items projector, then rejected only when the
-	// projected request is incomplete (empty candidate model). It must never
-	// hit the old item-authority-only rejection.
+	// An item-authority call whose request is incomplete (empty candidate
+	// model) is rejected before network work; it passes the item-authority
+	// guard and fails only on the incomplete request.
 	_, err := be.Open(context.Background(), openResponsesCall(aipapi.OperationOpenResponsesCreate), routing.AttemptCandidate{})
 	if err == nil {
-		t.Fatal("Open must reject an incomplete projected legacy request before network work")
+		t.Fatal("Open must reject an incomplete request before network work")
 	}
 	if !errors.Is(err, ErrUnrepresentable) {
-		t.Fatalf("Open error = %v, want ErrUnrepresentable (projected request incomplete)", err)
+		t.Fatalf("Open error = %v, want ErrUnrepresentable (request incomplete)", err)
 	}
 	if strings.Contains(err.Error(), "item authority is required") {
-		t.Fatalf("legacy authority must not be rejected outright: %q", err)
+		t.Fatalf("item-authority call must not fail the authority guard: %q", err)
 	}
 }
 

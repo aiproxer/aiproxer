@@ -1,6 +1,7 @@
 package openresponsescompat
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -467,7 +468,7 @@ func TestBuildCreateRequest_EndpointAggregateLimit(t *testing.T) {
 				}
 			}
 			t.Run("buffered", func(t *testing.T) {
-				body, err := buildCreateRequestBody(spec.ID, spec, call, candidate, false)
+				body, err := buildCreateRequestBody(context.Background(), spec.ID, spec, call, candidate, false)
 				assertBody(t, int64(len(body)), err)
 			})
 			t.Run("prepared", func(t *testing.T) {
@@ -505,7 +506,7 @@ func TestMapping_ReasoningAndExtensionItems(t *testing.T) {
 		aipapi.Item{Kind: aipapi.ItemKindReasoning, ID: "rs_1", Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{Dialect: "openresponses.reasoning.v1", Text: "think"}}},
 		aipapi.Item{Kind: aipapi.ItemKindExtension, ID: "ext_1", Extension: &aipapi.OpaqueExtension{Namespace: "acme", Type: "acme:widget", Implementor: "acme-vendor", Data: json.RawMessage(`{"k":1}`)}},
 	)
-	if err := checkRequirements("my-or", call, spec.Caps, spec.DialectSupport); err != nil {
+	if err := checkRequirements("my-or", call, spec); err != nil {
 		t.Fatalf("requirements must pass with declared dialects: %v", err)
 	}
 	body, err := buildCreateRequest("my-or", spec, call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
@@ -536,7 +537,7 @@ func TestMapping_UnsupportedDialectRejected(t *testing.T) {
 	spec := testSpec() // default dialects: item openresponses.2026-04-24 only
 	call := itemAuthorityCreateCall()
 	call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindReasoning, ID: "rs_1", Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{Dialect: "openresponses.reasoning.v1", Text: "think"}}})
-	err := checkRequirements("my-or", call, spec.Caps, spec.DialectSupport)
+	err := checkRequirements("my-or", call, spec)
 	if err == nil {
 		t.Fatal("expected requirement rejection for undeclared reasoning dialect")
 	}

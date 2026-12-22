@@ -36,7 +36,6 @@ func UniquePostgresStoreID(prefix string) string {
 type PostgresStoreComponent string
 
 const (
-	PostgresComponentAuthority    PostgresStoreComponent = "authority"
 	PostgresComponentLease        PostgresStoreComponent = "lease"
 	PostgresComponentJournal      PostgresStoreComponent = "journal"
 	PostgresComponentTerminalWork PostgresStoreComponent = "terminal-work"
@@ -363,16 +362,6 @@ type cleanupStmt struct {
 
 func cleanupStatements(component PostgresStoreComponent, storeID string) []cleanupStmt {
 	switch component {
-	case PostgresComponentAuthority:
-		return []cleanupStmt{
-			{`DELETE FROM usage_authority_decision_filters WHERE store_id = ?`, []any{storeID}},
-			{`DELETE FROM usage_authority_decisions WHERE store_id = ?`, []any{storeID}},
-			{`DELETE FROM usage_authority_limit_filters WHERE store_id = ?`, []any{storeID}},
-			{`DELETE FROM usage_authority_limit_rows WHERE store_id = ?`, []any{storeID}},
-			{`DELETE FROM usage_authority_reservations WHERE store_id = ?`, []any{storeID}},
-			{`DELETE FROM usage_authority_unreserved_usage_facts WHERE store_id = ?`, []any{storeID}},
-			{`DELETE FROM usage_authority_state WHERE store_id = ?`, []any{storeID}},
-		}
 	case PostgresComponentLease:
 		return []cleanupStmt{
 			{`DELETE FROM concurrency_leases WHERE store_id = ?`, []any{storeID}},

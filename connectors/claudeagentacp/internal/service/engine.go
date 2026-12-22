@@ -364,10 +364,7 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 	if e.closed {
 		return nil, errors.New("claudeagentacp: instance closed")
 	}
-	call, dropped, err := withoutClientInstructions(call)
-	if err != nil {
-		return nil, e.spec.ClassifyError(err, aipapi.PhasePreOutput)
-	}
+	call, dropped := withoutClientInstructions(call)
 	if dropped > 0 && e.log != nil {
 		e.log.Warn("claudeagentacp: client instructions dropped; Claude Code keeps its own system prompt", "dropped_messages", dropped)
 	}
@@ -458,41 +455,24 @@ func (s *classifiedStream) Recv(ctx context.Context) (aipapi.Event, error) {
 }
 
 // withoutClientInstructions returns call without the client's instructions and
-// system/developer conversation entries, plus how many were dropped. The call
-// is normalized to item authority on a local copy first: the Instructions
+// system/developer conversation entries, plus how many were dropped. The Instructions
 // envelope is dropped outright, and every item of a system/developer message
 // group (envelope role authority) is dropped wherever it sits. Claude Code
 // is the agent here: a client harness's system prompt, persona and tool
 // catalogue must never reach it. The caller's call is not modified.
-func withoutClientInstructions(call *aipapi.Call) (*aipapi.Call, int, error) {
+func withoutClientInstructions(call *aipapi.Call) (*aipapi.Call, int) {
 	if call == nil {
-		return nil, 0, nil
+		return nil, 0
 	}
-	wasItemAuthority := call.HasItemAuthority()
 	normalized := *call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		proj := normalized
-		proj.Instructions = nil
-		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return nil, 0, err
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return nil, 0, &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"}
-		}
-	}
 	dropped := len(call.Instructions)
 	if !normalized.HasItemAuthority() {
 		if dropped == 0 {
-			return call, 0, nil
+			return call, 0
 		}
 		out := *call
 		out.Instructions = nil
-		return &out, dropped, nil
+		return &out, dropped
 	}
 	kept := make([]aipapi.Item, 0, len(normalized.Items))
 	for _, item := range normalized.Items {
@@ -501,18 +481,16 @@ func withoutClientInstructions(call *aipapi.Call) (*aipapi.Call, int, error) {
 			drop = true
 		}
 		if drop {
-			if wasItemAuthority || item.MessageEnvelope == nil || item.MessageEnvelope.Index == 0 {
-				dropped++
-			}
+			dropped++
 			continue
 		}
 		kept = append(kept, item)
 	}
 	if dropped == 0 {
-		return call, 0, nil
+		return call, 0
 	}
 	out := normalized
 	out.Instructions = nil
 	out.Items = kept
-	return &out, dropped, nil
+	return &out, dropped
 }

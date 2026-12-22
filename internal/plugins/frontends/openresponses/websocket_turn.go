@@ -356,6 +356,12 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 	// generation's frozen model binding only for a turn whose route the proxy
 	// chose itself.
 	turnCtx = routing.WithRouteOrigin(turnCtx, origin)
+	if state.continuationConstraint != nil {
+		turnCtx = routing.WithContinuationConstraint(turnCtx, state.continuationConstraint)
+	}
+	if state.surface != nil {
+		turnCtx = routing.WithContinuationSurfaceObserver(turnCtx, routing.ContinuationSurfaceObserver(state.surface.ObserveContinuationSurface))
+	}
 	turnCtx = decoded.registryModelRoute.BindRegistryModel(turnCtx)
 	if origin.IsDefaultRoute() {
 		turnCtx = routing.WithModelFallback(turnCtx, decoded.ModelFallback)
@@ -380,7 +386,7 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 			return turnCtx.Err()
 		}
 		outcome := execerr.ClassifyExecute(err)
-		if outcome.Kind == execerr.KindOperatorTerminated || outcome.Kind == execerr.KindLimitDenied || outcome.Kind == execerr.KindModelNotFound {
+		if outcome.Kind == execerr.KindOperatorTerminated || outcome.Kind == execerr.KindLimitDenied || outcome.Kind == execerr.KindModelNotFound || outcome.Kind == execerr.KindPreviousResponseNotFound {
 			return r.failClassified(s, localStore, scope, parentID, executeTurnError(outcome))
 		}
 		return r.failClassified(s, localStore, scope, parentID, turnError(http.StatusBadGateway, "backend_error", "Backend execution failed", ""))
@@ -463,7 +469,7 @@ func wsContinuationFailure(err error) error {
 		errors.Is(err, aipcont.ErrMaterializedItemsExceeded):
 		return turnError(http.StatusBadRequest, "invalid_request", "Continuation storage limit exceeded", "")
 	default:
-		return turnError(http.StatusBadRequest, "previous_response_not_found", "Previous response was not found", "previous_response_id")
+		return turnError(http.StatusBadRequest, execerr.PreviousResponseNotFoundCode, execerr.PreviousResponseNotFoundMessage, execerr.PreviousResponseNotFoundParam)
 	}
 }
 
@@ -511,6 +517,9 @@ func executeTurnError(out execerr.Outcome) *wsTurnError {
 	terr := &wsTurnError{status: status, code: code, message: message}
 	if out.Kind == execerr.KindModelNotFound {
 		terr.param = "model"
+	}
+	if out.Kind == execerr.KindPreviousResponseNotFound {
+		terr.param = execerr.PreviousResponseNotFoundParam
 	}
 	return terr
 }

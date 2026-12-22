@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 )
 
 func TestExpandFailoverLeftToRightPrimaries(t *testing.T) {
@@ -107,6 +109,62 @@ func TestWeightedRequestSizeFiltersBeforeRoll(t *testing.T) {
 	}
 	if len(out) != 1 || out[0].Key != "large:m" {
 		t.Fatalf("got %#v", out)
+	}
+}
+
+func TestStickyCandidate_PrefersBoundCandidateAmongSameBackendWeightedBranches(t *testing.T) {
+	t.Parallel()
+	sel, err := Parse("[weight=100]a:m1^[weight=1]a:m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := ExpandFailover(sel, PlanOptions{
+		StickyBackendID:    "a",
+		StickyCandidateKey: "a:m2",
+		Rand:               rng(0),
+		Session:            &SessionRoutingState{FirstRequestConsumed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Key != "a:m2" {
+		t.Fatalf("got %#v want sticky bound candidate a:m2", out)
+	}
+}
+
+func TestStickyCandidate_PrefersBoundCandidateAmongFailoverPrimaries(t *testing.T) {
+	t.Parallel()
+	sel, err := Parse("a:m1|a:m2|b:m3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := ExpandFailover(sel, PlanOptions{
+		StickyBackendID:    "a",
+		StickyCandidateKey: "a:m2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Key != "a:m2" {
+		t.Fatalf("got %#v want sticky bound candidate a:m2", out)
+	}
+}
+
+func TestStickyCandidate_PrefersBoundCandidateAmongParallelLegs(t *testing.T) {
+	t.Parallel()
+	sel, err := Parse("a:m1!a:m2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := ExpandFailover(sel, PlanOptions{
+		StickyBackendID:    "a",
+		StickyCandidateKey: "a:m2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Key != "a:m2" {
+		t.Fatalf("got %#v want sticky bound candidate a:m2", out)
 	}
 }
 
@@ -365,29 +423,6 @@ func TestRetryPathRNGDoesNotMarkFirstWhenOnlyFirstBranchEligible(t *testing.T) {
 	}
 }
 
-func TestReplanWeightedIgnoresFirst(t *testing.T) {
-	t.Parallel()
-	sel, err := Parse("[first]cheap:fast^[weight=1]expensive:slow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := sel.Alternatives[0].Weighted
-	ex := map[string]struct{}{"cheap:fast": {}}
-	opt := PlanOptions{
-		Rand:        rng(0),
-		Session:     &SessionRoutingState{FirstRequestConsumed: false},
-		Excluded:    ex,
-		IsRetryPath: false,
-	}
-	c, err := ReplanWeighted(w, opt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Key != "expensive:slow" {
-		t.Fatalf("got %q", c.Key)
-	}
-}
-
 func TestExpandFailover_nil_selector_wrapsErrInvalidSelector(t *testing.T) {
 	t.Parallel()
 	_, err := ExpandFailover(nil, PlanOptions{})
@@ -453,5 +488,27 @@ func TestExpandFailover_weightedSumVsMaxInt(t *testing.T) {
 	}
 	if len(out) != 1 {
 		t.Fatalf("len %d", len(out))
+	}
+}
+
+func TestDisableThinkerCycleUsesWeightedRNGNotCycle(t *testing.T) {
+	t.Parallel()
+	sel, err := Parse("[thinker]a:m^[weight=1]b:m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With a zero cycle state, thinker-aware planning picks the cycle's first
+	// position (b:m executor). Disabled interleaved thinking must instead use the
+	// ordinary weighted roll and never attach cycle state.
+	groups, err := ExpandFailoverGroups(sel, PlanOptions{
+		Rand:                rng(0),
+		DisableThinkerCycle: true,
+		Session:             &SessionRoutingState{FirstRequestConsumed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].Candidates[0].InterleavedRole != interleavedstate.RoleNone || groups[0].NextThinkerCycle != nil {
+		t.Fatalf("disabled thinker cycle produced cycle metadata: %#v", groups)
 	}
 }

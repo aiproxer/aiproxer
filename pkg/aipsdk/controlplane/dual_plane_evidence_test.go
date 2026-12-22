@@ -1,7 +1,6 @@
 package controlplane_test
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -86,66 +85,5 @@ func TestUsageRowCarriesDualPlaneFields(t *testing.T) {
 	raw := roundTripJSON(t, row)
 	if !strings.Contains(string(raw), `"backend_ingress"`) {
 		t.Fatalf("boundary must round-trip: %s", raw)
-	}
-}
-
-func TestAccountingAuthorityDetailDualPlaneFieldsRoundTrip(t *testing.T) {
-	t.Parallel()
-	detail := controlplane.AccountingAuthorityDetail{
-		Correlation:        controlplane.Correlation{TraceID: "t", RequestID: "req-parent", BLegID: "b"},
-		Outcome:            controlplane.AccountingOutcomeReserve,
-		AuthorityNamespace: "customer-ns",
-		Perspective:        controlplane.UsagePerspectiveCustomer,
-		LifecycleScope:     controlplane.UsageLifecycleLogicalRequest,
-		Basis:              "frontend_ingress",
-		RuleVersion:        "rule-v2",
-		Surfaced:           controlplane.UsageSurfacedUnknown,
-		ReservationType:    controlplane.AuthorityHandleReservation,
-		ParentRequestID:    "req-parent",
-		BoundRatingVersion: controlplane.VersionRef{ID: "rater", Version: "v1"},
-		EvidenceState:      controlplane.EvidenceRecorded,
-		RedactionState:     controlplane.RedactionNone,
-	}
-	raw := roundTripJSON(t, detail)
-	for _, key := range []string{"authority_namespace", "perspective", "lifecycle_scope", "basis", "rule_version", "surfaced", "reservation_type", "parent_request_id", "bound_rating_version"} {
-		if !strings.Contains(string(raw), `"`+key+`"`) {
-			t.Fatalf("expected key %q in %s", key, raw)
-		}
-	}
-	var back controlplane.AccountingAuthorityDetail
-	unmarshalJSON(t, raw, &back)
-	if back.AuthorityNamespace != "customer-ns" || back.RuleVersion != "rule-v2" || back.ParentRequestID != "req-parent" {
-		t.Fatalf("authority dual-plane fields lost: %#v", back)
-	}
-}
-
-func TestAccountingDecisionRowDualPlaneParityWithLimitStatus(t *testing.T) {
-	t.Parallel()
-	limit := controlplane.AccountingLimitStatusRow{
-		AuthorityNamespace: "operator-ns",
-		Perspective:        string(controlplane.UsagePerspectiveOperator),
-		LifecycleScope:     string(controlplane.UsageLifecycleBackendAttempt),
-		Basis:              "backend_egress",
-		RuleVersion:        "v7",
-	}
-	decision := controlplane.AccountingDecisionRow{
-		AuthorityNamespace: limit.AuthorityNamespace,
-		Perspective:        controlplane.UsagePerspective(limit.Perspective),
-		LifecycleScope:     controlplane.UsageLifecycleScope(limit.LifecycleScope),
-		Basis:              limit.Basis,
-		RuleVersion:        limit.RuleVersion,
-		Surfaced:           controlplane.UsageSurfacedYes,
-		ReservationType:    controlplane.AuthorityHandleReservation,
-		BoundRatingVersion: controlplane.VersionRef{ID: "rate", Version: "r1"},
-		Outcome:            controlplane.AccountingOutcomeReconcile,
-		EvidenceState:      controlplane.EvidenceRecorded,
-		RedactionState:     controlplane.RedactionSummarized,
-	}
-	raw, err := json.Marshal(decision)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if !strings.Contains(string(raw), `"operator-ns"`) || !strings.Contains(string(raw), `"backend_egress"`) {
-		t.Fatalf("decision row must carry dual-plane identity: %s", raw)
 	}
 }

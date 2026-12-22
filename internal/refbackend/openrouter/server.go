@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/jsonprobe"
 )
 
@@ -65,6 +66,10 @@ func NewHandler(cfg Config) http.Handler {
 		}
 		if cfg.OnRequestHeaders != nil {
 			cfg.OnRequestHeaders(r.Header)
+		}
+		if !refbackend.IsJSONRequestObject(body) {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
 		}
 
 		secret := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")

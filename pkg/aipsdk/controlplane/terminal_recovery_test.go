@@ -34,7 +34,7 @@ func TestAggregateDegradesWhenTerminalRecoveryPending(t *testing.T) {
 	now := time.Unix(1700000000, 0).UTC()
 	components := []controlplane.ReadinessComponentStatus{
 		{
-			Component:        controlplane.ReadinessComponentUsageAuthority,
+			Component:        controlplane.ReadinessComponentConcurrencyAuthority,
 			State:            controlplane.CapabilityReady,
 			EnforcementScope: controlplane.EnforcementScopeDistributedStrict,
 		},

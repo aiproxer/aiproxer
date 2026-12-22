@@ -16,6 +16,7 @@ import (
 	"github.com/aiproxer/aiproxer/connector-support/boundedbody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/legacyview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/ssestream"
 )
 
@@ -43,44 +44,6 @@ type ChatMessage struct {
 type ChatContent struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
-}
-
-// legacyViewForCall derives the adapter-local legacy view for one wire
-// The call is normalized to item authority on a local copy, then goes
-// through checked projection, so unrepresentable items are rejected
-// before any upstream I/O. The view is never retained.
-func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
-	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
-	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
-	normalized := call
-	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
-		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
-			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
-			SupportedExtensions:      target.SupportedExtensions,
-			SupportsOpaqueExtensions: true,
-		})
-		if err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", err)
-		}
-		normalized = adapted
-		if !normalized.HasItemAuthority() {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
-		}
-	}
-	if !normalized.HasItemAuthority() {
-		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
-	}
-	if len(normalized.SemanticExtensions) > 0 {
-		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
-			return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", err)
-		}
-		normalized.SemanticExtensions = nil
-	}
-	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
-	if err != nil {
-		return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", err)
-	}
-	return view, nil
 }
 
 func extractTextFromChatResponse(raw []byte) (string, error) {
@@ -151,7 +114,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 		return nil, fmt.Errorf("oci-generative-ai: tools are unsupported in this connector")
 	}
 
-	view, err := legacyViewForCall(call)
+	view, err := legacyview.ForCall("oci-generative-ai", call, legacyview.Target(aipapi.ReasoningReplaySupport{}))
 	if err != nil {
 		return nil, err
 	}

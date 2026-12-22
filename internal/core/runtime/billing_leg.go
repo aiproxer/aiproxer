@@ -80,7 +80,7 @@ func billingLegRecord(draft billingLegDraft) usageevidence.CallLegUsageRecord {
 	// it is deliberately not used as the terminal economic source of truth.
 	evidence := projectV1BillingEvidence(finalBillingEvidenceFromEvent(draft.finalize), finalBillingEvidenceFromEvent(draft.stream))
 	evidence = normalizeBillingEvidenceIdentity(evidence, draft.callID, bLegID)
-	observations, conflicts, legacyDropped := observationsFromBillingEvidence(draft, draft.evidenceEvents)
+	v1Observations, conflicts := observationsFromBillingEvidence(draft, draft.evidenceEvents)
 
 	// The validated final local boundary origin is assembled last, after
 	// provider and economic evidence, so it is the origin most exposed to the
@@ -88,17 +88,11 @@ func billingLegRecord(draft billingLegDraft) usageevidence.CallLegUsageRecord {
 	// before those origins can consume the whole envelope; provider/economic
 	// evidence keeps priority for every unreserved slot. Any origin that still
 	// cannot be included is surfaced as a trusted reserved fail-closed
-	// disposition rather than silently truncated. legacyDropped carries the
-	// V1 conversion cap that already fired inside the provider-origin builder.
+	// disposition rather than silently truncated.
 	localSubmissionConflicts := submissionLinkageConflictsForObservations(draft.localObservations, draft.submissionID)
 	localInput := retainSubmissionLinkedObservations(draft.localObservations, draft.submissionID)
 	localReserve := min(len(localInput), maxTerminalLocalEvidenceReserve)
 	nonLocalLimit := usageevidence.MaxCallLegEvidenceObservations - localReserve
-	envelopeDropped := legacyDropped
-	if len(observations) > nonLocalLimit {
-		envelopeDropped += len(observations) - nonLocalLimit
-		observations = observations[:nonLocalLimit]
-	}
 
 	// Economic observations may already be durable checkpoints. Their source
 	// revisions and supersession references were fingerprinted before this
@@ -108,14 +102,14 @@ func billingLegRecord(draft billingLegDraft) usageevidence.CallLegUsageRecord {
 	// with that record-level authority.
 	economicSubmissionConflicts := submissionLinkageConflictsForEconomicEvidence(draft.economicObservations, draft.submissionID)
 	economicInput := retainSubmissionLinkedEconomicEvidence(draft.economicObservations, draft.submissionID)
-	var economicDispositions []usageevidence.EconomicEvidenceDisposition
-	economicDropped := 0
-	observations, economicDispositions, conflicts, economicDropped = appendCanonicalEconomicObservations(observations, conflicts, economicInput, nonLocalLimit)
-	envelopeDropped += economicDropped
 
-	localDropped := 0
-	observations, conflicts, localDropped = appendCanonicalObservations(observations, conflicts, localInput, usageevidence.MaxCallLegEvidenceObservations)
-	envelopeDropped += localDropped
+	collector := newLegObservationCollector(conflicts)
+	collector.addObservations(v1Observations)
+	collector.addEconomicEvidence(economicInput)
+	localStart := len(collector.entries)
+	collector.addObservations(localInput)
+	observations, economicDispositions, envelopeDropped := collector.envelope(localStart, nonLocalLimit, usageevidence.MaxCallLegEvidenceObservations)
+	conflicts = collector.conflicts
 
 	// Reserved envelope-truncation dispositions join the trusted reserved
 	// channel so a saturated ordinary conflict set cannot displace them. The
@@ -170,7 +164,7 @@ func billingLegRecord(draft billingLegDraft) usageevidence.CallLegUsageRecord {
 		record.EconomicEvidenceVersion = usageevidence.EconomicEvidenceDispositionVersionV1
 		record.EconomicDispositions = economicDispositions
 	}
-	legUsage := usageevidence.DeriveLegUsage(ledgerLegUsageInput(draft, evidence, observations))
+	legUsage := usageevidence.DeriveLegUsage(ledgerLegUsageInput(draft, evidence, collector.observations()))
 	record.LegUsage = &legUsage
 	// Freeze the finalization surfaced classification (committed output or
 	// normal finish, thinker-excluded by the attempt-session caller) as the
@@ -192,22 +186,11 @@ func billingLegRecord(draft billingLegDraft) usageevidence.CallLegUsageRecord {
 }
 
 // ledgerLegUsageInput assembles the disjoint-derivation facts for one leg:
-// the chosen V1 counters, the exclusion flags declared by the event that
-// supplied them, and the assembled terminal observations. The assembled
-// slice already contains the canonicalised local boundary observations
-// appended above, so they are not concatenated a second time.
+// the chosen V1 counters, the exclusion flags declared by the provider event
+// that supplied them, and the validated canonical observations (the retained
+// envelope plus any validated overflow withheld from the record envelope).
 func ledgerLegUsageInput(draft billingLegDraft, evidence usageevidence.FinalBillingEvidence, observations []metering.Observation) usageevidence.LegUsageInput {
-	flagEvent := draft.stream
-	if draft.finalize.UsagePresence.Any() {
-		flagEvent = draft.finalize
-	} else if !draft.stream.UsagePresence.Any() {
-		for _, captured := range draft.evidenceEvents {
-			if captured.event.UsagePresence.Any() {
-				flagEvent = captured.event
-				break
-			}
-		}
-	}
+	flagEvent := providerFlagEvent(draft)
 	return usageevidence.LegUsageInput{
 		Evidence:          evidence,
 		ExcludeCacheRead:  flagEvent.Accounting.InputTokensExcludeCacheRead,
@@ -216,26 +199,74 @@ func ledgerLegUsageInput(draft billingLegDraft, evidence usageevidence.FinalBill
 	}
 }
 
-// appendCanonicalObservations retains each source's provenance plane. It
-// validates and deep-copies observations at the terminal handoff, and never
-// converts or clones provider evidence into local evidence. Replay identity is
-// the shared semantic preimage (receipt time and approved Subject/Correlation
-// carrier placement normalized); a genuinely changed semantic payload remains
-// a visible conflict. limit bounds the terminal envelope; the returned dropped
-// count lets the caller surface a reserved fail-closed disposition instead of
-// silently truncating a validated origin.
-func appendCanonicalObservations(existing []metering.Observation, conflicts []usageevidence.EvidenceConflict, incoming []metering.Observation, limit int) ([]metering.Observation, []usageevidence.EvidenceConflict, int) {
-	if limit <= 0 || limit > usageevidence.MaxCallLegEvidenceObservations {
-		limit = usageevidence.MaxCallLegEvidenceObservations
+// providerFlagEvent selects the provider event that supplied the leg's input
+// quantity, because its exclusion declarations govern that quantity. A
+// provider-reported event is preferred over a provider count API event, and
+// non-provider V1 events (local estimators, unavailable) never supply flags.
+// An event without input presence did not supply the input quantity, so its
+// flags are unused; absent a qualifying provider event the flags stay false.
+func providerFlagEvent(draft billingLegDraft) aipapi.Event {
+	var fallback aipapi.Event
+	foundFallback := false
+	consider := func(event aipapi.Event) bool {
+		if !event.UsagePresence.InputTokens {
+			return false
+		}
+		switch event.Accounting.Source {
+		case aipapi.UsageSourceProviderReported:
+			return true
+		case aipapi.UsageSourceProviderCountAPI:
+			if !foundFallback {
+				fallback, foundFallback = event, true
+			}
+		}
+		return false
 	}
-	if len(incoming) == 0 {
-		return existing, conflicts, 0
+	if consider(draft.finalize) {
+		return draft.finalize
 	}
-	seen := make(map[string]string, len(existing)+len(incoming))
-	for _, observation := range existing {
-		seen[observation.IdentityKey()] = usageevidence.ObservationEvidenceHash(observation)
+	if consider(draft.stream) {
+		return draft.stream
 	}
-	dropped := 0
+	for _, captured := range draft.evidenceEvents {
+		if consider(captured.event) {
+			return captured.event
+		}
+	}
+	if foundFallback {
+		return fallback
+	}
+	return aipapi.Event{}
+}
+
+// legObservationEntry is one canonical unique observation in first-seen order.
+type legObservationEntry struct {
+	identity    string
+	observation metering.Observation
+}
+
+// legObservationCollector canonicalizes, deduplicates, and records replay
+// conflicts over the full ordered evidence of one terminal handoff: V1-lifted
+// provider observations, provider-economic observations, and local boundary
+// observations. Envelope selection is separate so the bounded record never
+// changes what the disjoint derivation sees.
+type legObservationCollector struct {
+	entries          []legObservationEntry
+	seen             map[string]string
+	conflicts        []usageevidence.EvidenceConflict
+	dispositions     map[string]usageevidence.EconomicEvidenceDisposition
+	dispositionOrder []string
+}
+
+func newLegObservationCollector(conflicts []usageevidence.EvidenceConflict) *legObservationCollector {
+	return &legObservationCollector{
+		seen:         make(map[string]string),
+		conflicts:    conflicts,
+		dispositions: make(map[string]usageevidence.EconomicEvidenceDisposition),
+	}
+}
+
+func (c *legObservationCollector) addObservations(incoming []metering.Observation) {
 	for _, original := range incoming {
 		observation, err := original.Canonical()
 		if err != nil {
@@ -243,20 +274,107 @@ func appendCanonicalObservations(existing []metering.Observation, conflicts []us
 		}
 		identity := observation.IdentityKey()
 		hash := usageevidence.ObservationEvidenceHash(observation)
-		if prior, ok := seen[identity]; ok {
+		if prior, ok := c.seen[identity]; ok {
 			if prior != hash {
-				conflicts = appendBoundedEvidenceConflicts(conflicts, []usageevidence.EvidenceConflict{{Identity: identity, ExistingHash: prior, IncomingHash: hash}})
+				c.conflicts = appendBoundedEvidenceConflicts(c.conflicts, []usageevidence.EvidenceConflict{{Identity: identity, ExistingHash: prior, IncomingHash: hash}})
 			}
 			continue
 		}
-		if len(existing) >= limit {
-			dropped++
+		c.seen[identity] = hash
+		c.entries = append(c.entries, legObservationEntry{identity: identity, observation: observation})
+	}
+}
+
+func (c *legObservationCollector) addEconomicEvidence(incoming []execbackend.EconomicEvidence) {
+	for _, evidence := range incoming {
+		observation, err := evidence.Observation.Canonical()
+		if err != nil {
 			continue
 		}
-		existing = append(existing, observation)
-		seen[identity] = hash
+		disposition, err := usageevidence.NewEconomicEvidenceDisposition(observation, evidence.Coverage, evidence.CoverageReason)
+		if err != nil {
+			continue
+		}
+		identity := observation.IdentityKey()
+		hash := usageevidence.ObservationEvidenceHash(observation)
+		if prior, ok := c.seen[identity]; ok {
+			if prior != hash {
+				c.conflicts = appendBoundedEvidenceConflicts(c.conflicts, []usageevidence.EvidenceConflict{{
+					Identity: identity, ExistingHash: prior, IncomingHash: hash,
+					IncomingCoverage: disposition.Coverage, IncomingCoverageReason: disposition.CoverageReason,
+				}})
+				continue
+			}
+			if priorDisposition, hasDisposition := c.dispositions[identity]; hasDisposition {
+				if priorDisposition.Coverage != disposition.Coverage || priorDisposition.CoverageReason != disposition.CoverageReason {
+					c.conflicts = appendBoundedEvidenceConflicts(c.conflicts, []usageevidence.EvidenceConflict{{
+						Identity: identity, ExistingHash: prior, IncomingHash: hash,
+						ExistingCoverage: priorDisposition.Coverage, ExistingCoverageReason: priorDisposition.CoverageReason,
+						IncomingCoverage: disposition.Coverage, IncomingCoverageReason: disposition.CoverageReason,
+					}})
+				}
+				continue
+			}
+			c.recordDisposition(identity, disposition)
+			continue
+		}
+		c.seen[identity] = hash
+		c.entries = append(c.entries, legObservationEntry{identity: identity, observation: observation})
+		c.recordDisposition(identity, disposition)
 	}
-	return existing, conflicts, dropped
+}
+
+func (c *legObservationCollector) recordDisposition(identity string, disposition usageevidence.EconomicEvidenceDisposition) {
+	c.dispositions[identity] = disposition
+	c.dispositionOrder = append(c.dispositionOrder, identity)
+}
+
+// observations returns the full canonical unique evidence in original origin
+// order (V1-lifted, economic, local) for disjoint LegUsage derivation.
+func (c *legObservationCollector) observations() []metering.Observation {
+	if len(c.entries) == 0 {
+		return nil
+	}
+	out := make([]metering.Observation, len(c.entries))
+	for i, entry := range c.entries {
+		out[i] = entry.observation
+	}
+	return out
+}
+
+// envelope selects the bounded record envelope from the collected entries:
+// non-local entries (the first localStart entries) fill at most nonLocalLimit
+// slots, and local entries fill the remaining slots up to totalLimit. Only
+// dispositions whose observation was selected are emitted. The returned count
+// is the number of unique valid observations withheld from the record.
+func (c *legObservationCollector) envelope(localStart, nonLocalLimit, totalLimit int) ([]metering.Observation, []usageevidence.EconomicEvidenceDisposition, int) {
+	if nonLocalLimit < 0 {
+		nonLocalLimit = 0
+	}
+	if nonLocalLimit > totalLimit {
+		nonLocalLimit = totalLimit
+	}
+	nonLocalSelected := min(localStart, nonLocalLimit)
+	localSelected := min(len(c.entries)-localStart, totalLimit-nonLocalSelected)
+	retainedEntries := make([]legObservationEntry, 0, nonLocalSelected+localSelected)
+	retainedEntries = append(retainedEntries, c.entries[:nonLocalSelected]...)
+	retainedEntries = append(retainedEntries, c.entries[localStart:localStart+localSelected]...)
+	var retained []metering.Observation
+	if len(retainedEntries) != 0 {
+		retained = make([]metering.Observation, len(retainedEntries))
+	}
+	selected := make(map[string]struct{}, len(retainedEntries))
+	for i, entry := range retainedEntries {
+		retained[i] = entry.observation
+		selected[entry.identity] = struct{}{}
+	}
+	var dispositions []usageevidence.EconomicEvidenceDisposition
+	for _, identity := range c.dispositionOrder {
+		if _, ok := selected[identity]; ok {
+			dispositions = append(dispositions, c.dispositions[identity])
+		}
+	}
+	return retained, dispositions, len(c.entries) - len(retainedEntries)
 }
 
 // retainSubmissionLinkedObservations keeps immutable observation envelopes
@@ -376,69 +494,6 @@ func observationSubmissionMatches(observation metering.Observation, submissionID
 		}
 	}
 	return true
-}
-
-func appendCanonicalEconomicObservations(existing []metering.Observation, conflicts []usageevidence.EvidenceConflict, incoming []execbackend.EconomicEvidence, limit int) ([]metering.Observation, []usageevidence.EconomicEvidenceDisposition, []usageevidence.EvidenceConflict, int) {
-	if limit <= 0 || limit > usageevidence.MaxCallLegEvidenceObservations {
-		limit = usageevidence.MaxCallLegEvidenceObservations
-	}
-	if len(incoming) == 0 {
-		return existing, nil, conflicts, 0
-	}
-	dispositions := make([]usageevidence.EconomicEvidenceDisposition, 0, len(incoming))
-	seen := make(map[string]string, len(existing)+len(incoming))
-	for _, observation := range existing {
-		canonical, err := observation.Canonical()
-		if err != nil {
-			continue
-		}
-		seen[canonical.IdentityKey()] = usageevidence.ObservationEvidenceHash(canonical)
-	}
-	seenDispositions := make(map[string]usageevidence.EconomicEvidenceDisposition, len(incoming))
-	dropped := 0
-	for _, evidence := range incoming {
-		observation, err := evidence.Observation.Canonical()
-		if err != nil {
-			continue
-		}
-		disposition, err := usageevidence.NewEconomicEvidenceDisposition(observation, evidence.Coverage, evidence.CoverageReason)
-		if err != nil {
-			continue
-		}
-		identity := observation.IdentityKey()
-		hash := usageevidence.ObservationEvidenceHash(observation)
-		if prior, ok := seen[identity]; ok {
-			if prior != hash {
-				conflicts = appendBoundedEvidenceConflicts(conflicts, []usageevidence.EvidenceConflict{{
-					Identity: identity, ExistingHash: prior, IncomingHash: hash,
-					IncomingCoverage: disposition.Coverage, IncomingCoverageReason: disposition.CoverageReason,
-				}})
-				continue
-			}
-			if priorDisposition, hasDisposition := seenDispositions[identity]; hasDisposition {
-				if priorDisposition.Coverage != disposition.Coverage || priorDisposition.CoverageReason != disposition.CoverageReason {
-					conflicts = appendBoundedEvidenceConflicts(conflicts, []usageevidence.EvidenceConflict{{
-						Identity: identity, ExistingHash: prior, IncomingHash: hash,
-						ExistingCoverage: priorDisposition.Coverage, ExistingCoverageReason: priorDisposition.CoverageReason,
-						IncomingCoverage: disposition.Coverage, IncomingCoverageReason: disposition.CoverageReason,
-					}})
-				}
-				continue
-			}
-			dispositions = append(dispositions, disposition)
-			seenDispositions[identity] = disposition
-			continue
-		}
-		if len(existing) >= limit {
-			dropped++
-			continue
-		}
-		existing = append(existing, observation)
-		seen[identity] = hash
-		dispositions = append(dispositions, disposition)
-		seenDispositions[identity] = disposition
-	}
-	return existing, dispositions, conflicts, dropped
 }
 
 func appendBoundedEvidenceConflicts(existing, incoming []usageevidence.EvidenceConflict) []usageevidence.EvidenceConflict {
@@ -804,18 +859,24 @@ func (e *Executor) appendIndependentTerminalLegWithObservations(ctx context.Cont
 		OperatorRateRef: e.operatorRateRef(ctx, primary),
 		Workload:        e.billingWorkloadIdentity(ctx),
 	}
+	var legObservations []metering.Observation
 	if len(localObservations) != 0 {
 		submissionID := billingSubmissionID(state)
 		localConflicts := submissionLinkageConflictsForObservations(localObservations, submissionID)
 		localInput := retainSubmissionLinkedObservations(localObservations, submissionID)
-		leg.Observations, localConflicts, _ = appendCanonicalObservations(nil, localConflicts, localInput, usageevidence.MaxCallLegEvidenceObservations)
-		if len(leg.Observations) != 0 || len(localConflicts) != 0 {
+		collector := newLegObservationCollector(localConflicts)
+		collector.addObservations(localInput)
+		var envelopeDropped int
+		leg.Observations, _, envelopeDropped = collector.envelope(0, 0, usageevidence.MaxCallLegEvidenceObservations)
+		legObservations = collector.observations()
+		conflicts := mergeTerminalEvidenceConflicts(terminalEvidenceEnvelopeLossConflict(envelopeDropped), collector.conflicts)
+		if len(leg.Observations) != 0 || len(conflicts) != 0 {
 			leg.EvidenceVersion = usageevidence.EvidenceFormatVersionV2
 			leg.EvidenceProjection = usageevidence.EvidenceProjectionV1
-			leg.EvidenceConflicts = appendBoundedEvidenceConflicts(nil, localConflicts)
+			leg.EvidenceConflicts = conflicts
 		}
 	}
-	legUsage := usageevidence.DeriveLegUsage(usageevidence.LegUsageInput{Evidence: leg.Evidence, Observations: leg.Observations})
+	legUsage := usageevidence.DeriveLegUsage(usageevidence.LegUsageInput{Evidence: leg.Evidence, Observations: legObservations})
 	leg.LegUsage = &legUsage
 	// This fallback path records unsurfaced legs only (post-open assembly
 	// failure, never-started): nothing reached the client, so the customer

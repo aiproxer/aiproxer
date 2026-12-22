@@ -82,10 +82,6 @@ func prepareStandardHandler(
 	mountModelInventoryDiagnostics(ctx, diagnosticsMount{
 		Mux: mux, Cfg: cfg, Log: log, Models: in.Models,
 	})
-	mountAccountingAuthorityQuery(accountingAuthorityQueryMount{
-		LogCtx: ctx, Mux: mux, Cfg: cfg, Log: log,
-		Security: in.Security, Operations: in.Operations,
-	})
 	mountControlPlaneQuery(controlPlaneQueryMount{
 		LogCtx: ctx, Mux: mux, Cfg: cfg, Log: log, Operations: in.Operations,
 	})

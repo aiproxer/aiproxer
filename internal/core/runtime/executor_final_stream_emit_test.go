@@ -17,12 +17,9 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/streamrecovery"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingstream "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/completion"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -100,7 +97,7 @@ func setupEmitObserverStream(t *testing.T, auth *recordingAuthorityService, fact
 	ex.StreamUsage = accountingstream.New(&stubStreamCounter{
 		call:   accountingapp.CountResult{InputTokens: 7, TotalTokens: 7},
 		output: accountingapp.CountResult{OutputTokens: 3, TotalTokens: 10},
-	}, accountingstream.Config{})
+	})
 	bus := hooks.New(hooks.Config{})
 	ex.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(bus, extensions.SnapshotOptions{
 		FeaturePlanes: freezeBundle(testFeatureBundle{
@@ -115,7 +112,7 @@ func setupEmitObserverStream(t *testing.T, auth *recordingAuthorityService, fact
 			traceID:  "trace-emit",
 			aLegID:   aLegID,
 		}),
-		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-emit", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-emit", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: newResponsePipeline(),
 	}
 	bindTestRuntimeOwners(rs, ex)
@@ -129,13 +126,8 @@ func setupEmitObserverStream(t *testing.T, auth *recordingAuthorityService, fact
 func TestEmitClientFacingObserved_recoverDrainFinishObservedAndReleased(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-emit-drain",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		settleErr: errors.New("settle boom"),
-		status:    controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-emit-drain", 7),
+		settleErr:   errors.New("settle boom"),
 	}
 	factory := &emitTestObserverFactory{}
 	_, rs := setupEmitObserverStream(t, auth, factory, []completion.Gate{gatedLeakPassGate{}})
@@ -188,12 +180,7 @@ func TestEmitClientFacingObserved_recoverDrainFinishObservedAndReleased(t *testi
 func TestEmitClientFacingObserved_mandatoryBeforeEmitFinishFailed(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-emit-fail",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-emit-fail", 7),
 	}
 	factory := &emitTestObserverFactory{}
 	ex, rs := setupEmitObserverStream(t, auth, factory, nil)
@@ -227,12 +214,7 @@ func TestEmitClientFacingObserved_mandatoryBeforeEmitFinishFailed(t *testing.T) 
 func TestEmitClientFacingObserved_RemembersAfterSuccessfulRecording(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-remember-ok",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-remember-ok", 7),
 	}
 	factory := &emitTestObserverFactory{}
 	_, rs := setupEmitObserverStream(t, auth, factory, nil)
@@ -270,12 +252,7 @@ func TestEmitClientFacingObserved_RemembersAfterSuccessfulRecording(t *testing.T
 func TestEmitClientFacingObserved_MandatoryFailureDoesNotRemember(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-remember-fail",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-remember-fail", 7),
 	}
 	factory := &emitTestObserverFactory{}
 	ex, rs := setupEmitObserverStream(t, auth, factory, nil)
@@ -316,12 +293,7 @@ func TestEmitClientFacingObserved_MandatoryFailureDoesNotRemember(t *testing.T) 
 func TestEmitClientFacingObserved_equalContentGateReplaceCyclesLifecycle(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-equal-gate",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-equal-gate", 7),
 	}
 	factory := &emitTestObserverFactory{}
 	_, rs := setupEmitObserverStream(t, auth, factory, []completion.Gate{equalReplaceGate{}})
@@ -534,12 +506,7 @@ func (o failClosedObserve) Finish(ctx context.Context, outcome response.StreamOu
 func TestEmitClientFacingObserved_concurrentCloseRecv(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-race",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-race", 7),
 	}
 	obs := &orderedEmitObserver{
 		observeEntered: make(chan struct{}),
@@ -560,7 +527,7 @@ func TestEmitClientFacingObserved_concurrentCloseRecv(t *testing.T) {
 			traceID:  "trace-race",
 			aLegID:   aLegID,
 		}),
-		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-race", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-race", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: newResponsePipeline(),
 	}
 	bindTestRuntimeOwners(rs, ex)
@@ -638,12 +605,7 @@ func TestEmitClientFacingObserved_concurrentCloseRecv(t *testing.T) {
 func TestCycleFinalStreamObservation_precommitOpenFailClosedSurfaces(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-cycle-open",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-cycle-open", 7),
 	}
 	factory := &nthOpenFailFactory{failAfter: 1, mode: sdkhooks.FailClosed}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
@@ -661,7 +623,7 @@ func TestCycleFinalStreamObservation_precommitOpenFailClosedSurfaces(t *testing.
 			traceID:  "trace-cycle-open",
 			aLegID:   aLegID,
 		}),
-		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-cycle-open", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-cycle-open", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: newResponsePipeline(),
 	}
 	bindTestRuntimeOwners(rs, ex)
@@ -688,12 +650,7 @@ func TestCycleFinalStreamObservation_precommitOpenFailClosedSurfaces(t *testing.
 func TestCycleFinalStreamObservation_postcommitOpenFailClosedBestEffort(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-cycle-post",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-cycle-post", 7),
 	}
 	factory := &nthOpenFailFactory{failAfter: 1, mode: sdkhooks.FailClosed}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
@@ -711,7 +668,7 @@ func TestCycleFinalStreamObservation_postcommitOpenFailClosedBestEffort(t *testi
 			traceID:  "trace-cycle-post",
 			aLegID:   aLegID,
 		}),
-		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-cycle-post", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-cycle-post", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: newResponsePipeline(),
 	}
 	views, viewsOK := rs.facts.viewsFor(context.Background())
@@ -731,12 +688,7 @@ func TestCycleFinalStreamObservation_postcommitOpenFailClosedBestEffort(t *testi
 func TestEmitClientFacingObserved_failClosedObserveAbortsFinishFailed(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-obs-fail",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-obs-fail", 7),
 	}
 	inner := &emitTestObserver{}
 	factory := &failClosedObserveFactory{obs: inner, err: errors.New("observe boom")}
@@ -754,7 +706,7 @@ func TestEmitClientFacingObserved_failClosedObserveAbortsFinishFailed(t *testing
 			traceID:  "trace-obs-fail",
 			aLegID:   aLegID,
 		}),
-		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-obs-fail", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
+		attempt:          testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-obs-fail", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(time.Unix(1, 0))),
 		responsePipeline: newResponsePipeline(),
 	}
 	bindTestRuntimeOwners(rs, ex)
@@ -783,12 +735,7 @@ func TestEmitClientFacingObserved_failClosedObserveAbortsFinishFailed(t *testing
 func TestIdleEOFRecoveryWarning_observedViaEmitClientFacing(t *testing.T) {
 	t.Parallel()
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed: true, Reserved: true, ReservationID: "res-idle-warn",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("res-idle-warn", 7),
 	}
 	factory := &emitTestObserverFactory{}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
@@ -806,7 +753,7 @@ func TestIdleEOFRecoveryWarning_observedViaEmitClientFacing(t *testing.T) {
 			traceID:  "trace-idle-warn",
 			aLegID:   aLegID,
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-idle-warn", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(start)),
+		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-idle-warn", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(start)),
 		responsePipeline: &responsePipeline{bus: bus, seenEvents: []aipapi.Event{
 			{Kind: aipapi.EventTextDelta, Delta: "hello"},
 		}},
@@ -864,7 +811,7 @@ func TestIdleEOFRecoveryWarning_observedViaEmitClientFacing(t *testing.T) {
 			traceID:  "trace-eof-warn",
 			aLegID:   aLegID2,
 		}),
-		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-eof-warn", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex2, attemptAuthorityState{admissionInput: testAuthorityAdmissionInput(7), admissionResult: auth.admitResult}, authorityCandidate()), newAttemptAccountingTracker(start)),
+		attempt: testAttemptSlot(b2bua.BLegRecord{BLegID: "b-leg-eof-warn", Seq: 1}, authorityCandidate(), testAuthorityLifecycle(ex2, testAuthorityStateForDecision(auth.admitResult), authorityCandidate()), newAttemptAccountingTracker(start)),
 		responsePipeline: &responsePipeline{seenEvents: []aipapi.Event{
 			{Kind: aipapi.EventTextDelta, Delta: "hello"},
 		}},

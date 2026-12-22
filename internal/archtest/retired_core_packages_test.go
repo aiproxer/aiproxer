@@ -25,12 +25,12 @@ func TestProductionTreeRetiredCorePackagesAbsent(t *testing.T) {
 		"internal/core/keepwarm",
 		"internal/core/terminaldecisionpolicy",
 		// The usage-authority tree moved to the Enterprise tree with task 6.1
-		// Slice B; the open-source tree keeps only the usage-limit port. The
-		// absence of the whole tree is asserted through RetiredPackageDirs in
-		// symbol_rules.go.
+		// Slice B; the open-source tree keeps only live ingress admission and
+		// quantity value contracts. The absence of the whole tree is asserted
+		// through RetiredPackageDirs in symbol_rules.go.
 		"internal/core/usageauthority",
 		// The billing domain moved to the Enterprise tree with task 6.5.
-		"internal/core/billing",
+		retiredCoreBillingDir,
 	}
 
 	var violations []string
@@ -273,7 +273,7 @@ func TestProductionTreeRetiredCorePackages_RenamedOrNestedResurrectionRejected(t
 		},
 		{
 			name:       "core billing quote rejected after the Enterprise move",
-			relPath:    "internal/core/billing/quote.go",
+			relPath:    retiredCoreBillingDir + "/quote.go",
 			wantReject: true,
 		},
 		{

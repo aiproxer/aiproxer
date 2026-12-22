@@ -53,7 +53,7 @@ func TestParamsForCall_assistantThinkingAndRedactedBlocks(t *testing.T) {
 			{Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{redactedContentPart("opaque-blob"), {Kind: aipapi.ContentPartText, Text: "answer"}}},
 		},
 	}
-	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-7-sonnet-20250219"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatalf("RED: ParamsForCall must encode thinking/redacted_thinking blocks: %v", err)
@@ -85,7 +85,7 @@ func TestParamsForCall_userToolResultBlock(t *testing.T) {
 			{Kind: aipapi.ItemKindToolResult, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "toolu_1", Output: `{"ok":true}`}},
 		},
 	}
-	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-7-sonnet-20250219"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatalf("RED: ParamsForCall must encode user tool_result: %v", err)
@@ -103,7 +103,7 @@ func TestParamsForCall_userToolResultBlock(t *testing.T) {
 	}
 }
 
-func TestParamsForCall_assistantThinkingEmptySignatureNotFabricated(t *testing.T) {
+func TestParamsForCall_assistantThinkingEmptySignatureFailsClosedNotFabricated(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		ID: "anthropic-empty-signature",
@@ -113,19 +113,32 @@ func TestParamsForCall_assistantThinkingEmptySignatureNotFabricated(t *testing.T
 		},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
-	p, err := anthropicmessages.ParamsForCall(&call, cand)
-	if err != nil {
-		t.Fatalf("RED: ParamsForCall must encode thinking with empty signature: %v", err)
+	_, err := anthropicmessages.ParamsForCall(&call, cand)
+	if err == nil {
+		t.Fatalf("ParamsForCall must fail closed on unsigned thinking, never emit it or fabricate a signature")
 	}
-	raw, err := json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
+	if strings.Contains(err.Error(), "plan") {
+		t.Fatalf("encoder error must not leak thinking content, got %v", err)
 	}
-	s := string(raw)
-	if !strings.Contains(s, `"type":"thinking"`) {
-		t.Fatalf("RED: must encode thinking block, got %s", s)
+}
+
+// A pre-thinking candidate (Claude 3.5 Haiku) cannot honor signed thinking
+// history: a direct caller bypassing admission must fail closed at
+// projection instead of emitting blocks upstream cannot accept. Admission
+// (log_skip/reject) is the only degradation path.
+func TestParamsForCall_preThinkingModelRejectsThinkingHistory(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{
+		ID: "anthropic-prethinking-replay",
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{thinkingContentPart("plan", "sig-a"), {Kind: aipapi.ContentPartText, Text: "answer"}}},
+		},
 	}
-	if strings.Contains(s, `"signature":"`) && !strings.Contains(s, `"signature":""`) {
-		t.Fatalf("RED: empty signature must stay empty (no fabrication), got %s", s)
+	for _, model := range []string{"claude-3-5-haiku-20241022", "claude-3-5-sonnet-20241022", "claude-2.1"} {
+		cand := routing.AttemptCandidate{Primary: routing.Primary{Model: model}}
+		if _, err := anthropicmessages.ParamsForCall(&call, cand); err == nil {
+			t.Errorf("model %q: ParamsForCall must reject thinking history it cannot honor", model)
+		}
 	}
 }

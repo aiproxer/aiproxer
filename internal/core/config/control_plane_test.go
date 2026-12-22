@@ -124,9 +124,13 @@ func TestControlPlaneRequiredCategoriesValidated(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "required_categories") {
 		t.Fatalf("expected required_categories error, got %v", err)
 	}
-	cfg.ControlPlane.RequiredCategories = []string{"auth", "session", "attempt", "usage", "accounting_authority", "policy", "audit"}
+	cfg.ControlPlane.RequiredCategories = []string{"auth", "session", "attempt", "usage", "policy", "audit"}
 	if err := config.Validate(&cfg); err != nil {
 		t.Fatalf("valid required_categories must validate: %v", err)
+	}
+	cfg.ControlPlane.RequiredCategories = []string{"accounting_authority"}
+	if err := config.Validate(&cfg); err == nil || !strings.Contains(err.Error(), "unknown category") {
+		t.Fatalf("retired accounting_authority category must be rejected, got %v", err)
 	}
 }
 

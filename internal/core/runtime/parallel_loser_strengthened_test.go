@@ -17,7 +17,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
@@ -256,14 +255,14 @@ func TestParallelLoser_Strengthened(t *testing.T) {
 	if out.ready.session.authority.control != nil {
 		authState = out.ready.session.authority.control.state
 	}
-	life := ex.newAttemptAuthorityLifecycle(authState, out.ready.Candidate())
+	life := testAuthorityLifecycle(ex, authState, out.ready.Candidate())
 	usage := aipapi.Event{
 		Kind: aipapi.EventUsageDelta, InputTokens: 4, OutputTokens: 6, TotalTokens: 10,
 		CostNanoUnits: 99, Currency: "USD", CostPresent: true, CostSource: string(aipapi.UsageSourceProviderReported),
 	}
 	t.Logf("winner cand key: %s", out.ready.Candidate().Key)
 	t.Logf("winner authState: viaCoord=%t, stack=%+v", authState.viaCoordinator, authState.stack)
-	if !life.Settle(ctx, usagelimit.SettlementKindFinal, usage, false) {
+	if !life.Settle(ctx, authorityCompletionFinal, usage, false) {
 		t.Fatal("winner settle must apply")
 	}
 

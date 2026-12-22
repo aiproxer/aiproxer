@@ -11,18 +11,18 @@ import (
 
 // TestLeaseCleanupTimeoutPrecedence pins the single cleanup budget used by
 // lease-set release intents, uncertain marking, and heartbeat renewal:
-// request-bound coordinator override, then the executor's resolved operator
-// setting, then the existing two-second default.
+// request-bound coordinator override, then the current-generation coordinator
+// override, then the existing two-second default.
 func TestLeaseCleanupTimeoutPrecedence(t *testing.T) {
 	t.Parallel()
 
 	const (
 		boundOverride = 7 * time.Second
-		executorValue = 11 * time.Second
+		currentValue  = 11 * time.Second
 	)
 
 	requestBound := &authoritycoord.RequestCoordinator{CleanupTimeout: boundOverride}
-	currentGen := &authoritycoord.RequestCoordinator{CleanupTimeout: 3 * time.Second}
+	currentGen := &authoritycoord.RequestCoordinator{CleanupTimeout: currentValue}
 
 	cases := []struct {
 		name string
@@ -33,20 +33,18 @@ func TestLeaseCleanupTimeoutPrecedence(t *testing.T) {
 		{
 			name: "request-bound coordinator wins over a different current-generation coordinator",
 			ex: &Executor{AccountingRuntime: AccountingRuntime{
-				RequestCoordinator:           currentGen,
-				UsageAuthorityCleanupTimeout: executorValue,
+				RequestCoordinator: currentGen,
 			}},
 			st:   &requestAuthorityState{Coordinator: requestBound},
 			want: boundOverride,
 		},
 		{
-			name: "executor resolved setting wins when the coordinator has no override",
+			name: "current-generation coordinator override applies when request-bound has none",
 			ex: &Executor{AccountingRuntime: AccountingRuntime{
-				RequestCoordinator:           &authoritycoord.RequestCoordinator{},
-				UsageAuthorityCleanupTimeout: executorValue,
+				RequestCoordinator: currentGen,
 			}},
 			st:   &requestAuthorityState{},
-			want: executorValue,
+			want: currentValue,
 		},
 		{
 			name: "two-second default when nothing is configured",
@@ -67,8 +65,8 @@ func TestLeaseCleanupTimeoutPrecedence(t *testing.T) {
 }
 
 // TestAcceptLeaseSetReleaseIntentUsesResolvedCleanupTimeout proves the durable
-// release intent is bounded by the executor's resolved operator setting rather
-// than the hardcoded two-second budget, without detaching cancellation.
+// release intent is bounded by the coordinator cleanup setting rather than the
+// hardcoded two-second budget, without detaching cancellation.
 func TestAcceptLeaseSetReleaseIntentUsesResolvedCleanupTimeout(t *testing.T) {
 	t.Parallel()
 
@@ -77,16 +75,15 @@ func TestAcceptLeaseSetReleaseIntentUsesResolvedCleanupTimeout(t *testing.T) {
 	store := &capturingIntentStore{}
 	intents := terminalworkapp.NewIntentService(store, terminalworkapp.IntentServiceConfig{})
 	ex := &Executor{AccountingRuntime: AccountingRuntime{
-		RequestCoordinator:           &authoritycoord.RequestCoordinator{Concurrency: conc},
-		TerminalWork:                 intents,
-		UsageAuthorityCleanupTimeout: resolved,
+		RequestCoordinator: &authoritycoord.RequestCoordinator{Concurrency: conc},
+		TerminalWork:       intents,
 	}}
 	st := &requestAuthorityState{
 		RequestID:   "req-intent-timeout",
 		AttemptID:   "a1",
 		TraceID:     "t1",
 		LeaseSetID:  "set-intent",
-		Coordinator: &authoritycoord.RequestCoordinator{Concurrency: conc},
+		Coordinator: &authoritycoord.RequestCoordinator{Concurrency: conc, CleanupTimeout: resolved},
 	}
 
 	parent, cancel := context.WithCancel(context.Background())
@@ -131,20 +128,19 @@ func (s *deadlineRecordingSetConc) MarkLeaseSetUncertain(ctx context.Context, se
 }
 
 // TestMarkLeaseSetUncertainUsesResolvedCleanupTimeout proves uncertain marking
-// gets the executor's resolved cleanup budget, not a hardcoded two seconds, and
-// that a canceled caller context never cancels the marking work itself.
+// gets the coordinator cleanup budget, not a hardcoded two seconds, and that a
+// canceled caller context never cancels the marking work itself.
 func TestMarkLeaseSetUncertainUsesResolvedCleanupTimeout(t *testing.T) {
 	t.Parallel()
 
 	const resolved = 9 * time.Second
 	conc := &deadlineRecordingSetConc{}
 	ex := &Executor{AccountingRuntime: AccountingRuntime{
-		RequestCoordinator:           &authoritycoord.RequestCoordinator{Concurrency: conc},
-		UsageAuthorityCleanupTimeout: resolved,
+		RequestCoordinator: &authoritycoord.RequestCoordinator{Concurrency: conc},
 	}}
 	st := &requestAuthorityState{
 		LeaseSetID:  "set-cleanup",
-		Coordinator: &authoritycoord.RequestCoordinator{Concurrency: conc},
+		Coordinator: &authoritycoord.RequestCoordinator{Concurrency: conc, CleanupTimeout: resolved},
 	}
 
 	parent, cancel := context.WithCancel(context.Background())

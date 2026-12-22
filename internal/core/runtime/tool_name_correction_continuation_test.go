@@ -110,10 +110,14 @@ type tccWriter struct {
 	inner       steering.Writer
 	puts        []steering.PutRequest
 	deactivated []steering.OverlayID
+	putErr      error
 }
 
 func (w *tccWriter) Put(ctx context.Context, req steering.PutRequest) (steering.State, error) {
 	w.puts = append(w.puts, req)
+	if w.putErr != nil {
+		return steering.State{}, w.putErr
+	}
 	return w.inner.Put(ctx, req)
 }
 
@@ -157,6 +161,7 @@ type tccHarness struct {
 	writer       *tccWriter
 	traffic      *tccTrafficObserver
 	b2Events     []aipapi.Event
+	b2Finalizers []toolcall.Finalizer
 	b2Stream     *continuationCountingManagedStream
 	disposeProbe bool
 	openErr      error
@@ -224,8 +229,17 @@ func (h *tccHarness) openB2(req replacementOpenRequest) replacementOpenResult {
 	b1 := h.stream.attempt.require()
 	bleg := b2bua.BLegRecord{ALegID: req.pinnedFacts.aLegID, BLegID: tccB2BLegID, Seq: b1.bleg.Seq + 1}
 	session := testAttemptSlot(bleg, b1.cand, authorityLifecycle{}).current
-	session.toolFinal = newToolCallAssembler(
-		[]toolcall.Finalizer{&steerFin{id: "tcc-b2-pass", order: 10, result: steerPassResult()}}, 64*1024, steerCatalog())
+	if len(h.b2Finalizers) != 0 {
+		finalizers := h.b2Finalizers
+		ctx := h.stream.facts.projectContext(context.Background(), nil)
+		session.toolFinal = newTurnToolCallAssembler(ctx, finalizers, 64*1024, steerCatalog())
+		if session.toolFinal != nil {
+			session.toolValidation = session.toolFinal.validation
+		}
+	} else {
+		session.toolFinal = newToolCallAssembler(
+			[]toolcall.Finalizer{&steerFin{id: "tcc-b2-pass", order: 10, result: steerPassResult()}}, 64*1024, steerCatalog())
+	}
 	scripted := aipapi.NewFixedEventStream(h.b2Events)
 	if h.disposeProbe {
 		h.b2Stream = &continuationCountingManagedStream{}

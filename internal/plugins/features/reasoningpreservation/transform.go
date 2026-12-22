@@ -74,8 +74,8 @@ type compressionAttemptResult struct {
 	res  RestoreResult
 }
 
-func (c *compressionAttempt) run(ctx context.Context, call *aipapi.Call, meta request.AttemptMeta, arts []TurnArtifact, partition SessionPartition) (compressionAttemptResult, error) {
-	classified, candidates, cerr := collectRestoreCandidates(call, arts, meta.ReplaySupport)
+func (c *compressionAttempt) run(ctx context.Context, call *aipapi.Call, meta request.AttemptMeta, arts []TurnArtifact, partition SessionPartition, prevalidated bool) (compressionAttemptResult, error) {
+	classified, candidates, cerr := collectRestoreCandidatesOwned(call, arts, meta.ReplaySupport, prevalidated)
 	if cerr != nil {
 		pollRes := CompressionPollAttemptResult{Kind: PollKindPollError, Err: cerr}
 		adoption := handleCompletedPollCandidate(ctx, c.cfg, c.cs, c.svc, c.tel, pollRes, call)
@@ -94,7 +94,7 @@ func (c *compressionAttempt) run(ctx context.Context, call *aipapi.Call, meta re
 	}
 	var pollCandidates []restoreCandidate
 	for _, cand := range candidates {
-		if !cand.Unsupported {
+		if cand.Classification == ClassMissing && !cand.Unsupported {
 			pollCandidates = append(pollCandidates, cand)
 		}
 	}
@@ -214,7 +214,22 @@ func (t *AttemptTransform) HandleAttempt(ctx context.Context, call *aipapi.Call,
 	if !ok {
 		return request.AttemptDecision{Kind: request.AttemptContinue}, nil
 	}
-	arts, err := t.store.Snapshot(ctx, partition)
+	var (
+		arts         []TurnArtifact
+		prevalidated bool
+	)
+	// Normalise ownership here: snapshotValidated already returns
+	// exclusive clones; a custom TurnStore's Snapshot may alias its
+	// retained artifacts, so clone once at this boundary. Downstream
+	// then never needs to clone or re-validate again.
+	if ms, ok := t.store.(*memoryTurnStore); ok {
+		arts, prevalidated, err = ms.snapshotValidated(ctx, partition)
+	} else {
+		arts, err = t.store.Snapshot(ctx, partition)
+		if err == nil {
+			arts = cloneArtifacts(arts)
+		}
+	}
 	if err != nil {
 		return t.stateErrorDecision()
 	}
@@ -227,14 +242,14 @@ func (t *AttemptTransform) HandleAttempt(ctx context.Context, call *aipapi.Call,
 				tel:           t.tel,
 				adoptionStage: t.adoptionStage,
 			}
-			result, err := ca.run(ctx, call, meta, arts, partition)
+			result, err := ca.run(ctx, call, meta, arts, partition, prevalidated)
 			if err != nil {
 				return request.AttemptDecision{}, err
 			}
 			return t.finalizeAttempt(ctx, result.call, meta, match, result.res)
 		}
 	}
-	res, err := RestoreMissingReasoning(RestoreInput{
+	in := RestoreInput{
 		Action:            t.cfg.Action,
 		OnUnrepresentable: effectiveOnUnrepresentable(t.cfg, meta),
 		OnStateError:      t.cfg.OnStateError,
@@ -242,7 +257,8 @@ func (t *AttemptTransform) HandleAttempt(ctx context.Context, call *aipapi.Call,
 		Artifacts:         arts,
 		ReplaySupport:     meta.ReplaySupport,
 		Eligible:          true,
-	})
+	}
+	res, err := restoreMissingReasoningOwned(in, prevalidated)
 	if err != nil {
 		return request.AttemptDecision{}, err
 	}
@@ -267,6 +283,9 @@ func (t *AttemptTransform) finalizeAttempt(ctx context.Context, call *aipapi.Cal
 func (t *AttemptTransform) recordRestoreOutcome(res RestoreResult) {
 	if t == nil || t.tel == nil {
 		return
+	}
+	if res.Mutated && res.BridgedCount > 0 {
+		t.tel.RecordCount(OutcomeTextBridged, res.BridgedCount)
 	}
 	if len(res.Outcomes) > 0 {
 		for _, o := range res.Outcomes {

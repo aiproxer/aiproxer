@@ -73,6 +73,10 @@ func NewHandler(cfg Config) http.Handler {
 		if cfg.OnRequestBody != nil {
 			cfg.OnRequestBody(body)
 		}
+		if !refbackend.IsJSONRequestObject(body) {
+			http.Error(w, `{"message":"bad request"}`, http.StatusBadRequest)
+			return
+		}
 		switch r.Header.Get(refbackend.ScenarioHeader) {
 		case refbackend.ScenarioRecoverableError:
 			http.Error(w, `{"message":"rate limit exceeded"}`, http.StatusTooManyRequests)

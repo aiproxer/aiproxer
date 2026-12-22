@@ -24,7 +24,11 @@ func TestTransientDecode_SourceValidationParity(t *testing.T) {
 		{"custom input shape", `{"type":"custom_tool_call","call_id":"c","name":"code","input":{}}`, "Messages[0].Parts[0]", "custom tool invocation requires a name and string input"},
 		{"custom output shape", `{"type":"custom_tool_call_output","call_id":"c","output":null}`, "Messages[0].Parts[0]", "custom tool result requires a string or content array"},
 		{"result ID bound", `{"type":"function_call_output","call_id":"` + strings.Repeat("x", aipapi.MaxRefStringBytes+1) + `","output":"ok"}`, "Messages[0].Parts[0].ToolCallID", "exceeds 8192 bytes"},
-		{"total reasoning bound", `{"type":"reasoning","id":"r","summary":[{"type":"summary_text","text":"` + strings.Repeat("x", aipapi.MaxReasoningBytesPerCall/2) + `"}]}`, "Messages[0].Parts[0]", "total reasoning payload exceeds 8388608 bytes"},
+		// No "total reasoning bound" row: with MaxReasoningBytesPerCall aligned
+		// to the 32 MiB transport cap, a single item's payload cannot exceed it
+		// here because decode already rejects reasoning items over the 8 MiB
+		// per-item opaque cap. The aggregate bound remains enforced (and
+		// tested) at canonical Call.Validate level in pkg/aipapi.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := openairesponses.DecodeCreateRequest([]byte(`{"model":"m","input":[`+tc.input+`]}`), openairesponses.DecodeOptions{RouteSelector: "stub:m"})

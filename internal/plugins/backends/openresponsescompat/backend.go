@@ -38,7 +38,10 @@ type BackendSpec struct {
 	ResponseLimits       ResponseLimits
 	Caps                 aipapi.BackendCaps
 	DialectSupport       aipapi.DialectSupport
-	Inventory            modelinventory.Provider
+	// AllowIDLessReasoningBridge opts in to ID-less plaintext bridging;
+	// see Config.AllowIDLessReasoningBridge. Zero value is off.
+	AllowIDLessReasoningBridge bool
+	Inventory                  modelinventory.Provider
 	// Codec is the explicit codec customization/provenance seam for future
 	// provider connectors. The zero value resolves to the generic default via
 	// [NewBackend]; provider wrappers may pass explicit options to preserve
@@ -80,7 +83,7 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 	}
 	spec.pool = pool
 	spec.DialectSupport = aipapi.NormalizeDialectSupport(spec.DialectSupport)
-	return execbackend.Backend{
+	be := execbackend.Backend{
 		Caps:                    spec.Caps,
 		TransportCaps:           OpenResponsesTransportCaps(),
 		BackendPrefixes:         []string{id},
@@ -102,6 +105,17 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 			}
 		},
 	}
+	// Per-call bridge resolvers exist only on opted-in instances; everyone
+	// else keeps the static declarations above with nil seams.
+	if plaintextBridgeEnabled(spec) {
+		be.ResolveReplaySupport = func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+			return plaintextReplaySupportForCall(call, spec)
+		}
+		be.ResolveDialectSupport = func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) aipapi.DialectSupport {
+			return plaintextDialectSupportForCall(call, spec)
+		}
+	}
+	return be
 }
 
 // acceptsCreateOperation reports whether the generic OpenResponses backend
@@ -124,11 +138,10 @@ func acceptsCreateOperation(op aipapi.Operation) bool {
 	}
 }
 
-// openCreate is the create mapping for both canonical authority forms. Legacy
-// message-authority calls are projected to ordered items through the explicit
-// legacy→ordered-items projector before the request builder (Task 5.3). Every
-// rejection before the HTTP round trip returns a classified pre-output error
-// with zero round trips.
+// openCreate is the create mapping for item-authority calls; calls without
+// item authority are rejected before the request builder. Every rejection
+// before the HTTP round trip returns a classified pre-output error with
+// zero round trips.
 func openCreate(ctx context.Context, id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 	if !acceptsCreateOperation(call.Invocation.Operation) {
 		return nil, fmt.Errorf("%s: %w: operation %q", id, ErrOperationUnsupported, call.Invocation.Operation)
@@ -141,14 +154,13 @@ func openCreate(ctx context.Context, id string, spec BackendSpec, call aipapi.Ca
 	if err != nil {
 		return nil, err
 	}
-	projected, err := normalizeLegacyAuthority(id, spec, shaped)
-	if err != nil {
+	if err := requireItemAuthority(id, shaped); err != nil {
 		return nil, err
 	}
-	if err := projected.Validate(); err != nil {
+	if err := shaped.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", id, err)
 	}
-	if err := checkRequirements(id, projected, spec.Caps, spec.DialectSupport); err != nil {
+	if err := checkRequirements(id, shaped, spec); err != nil {
 		return nil, err
 	}
 
@@ -169,7 +181,7 @@ func openCreate(ctx context.Context, id string, spec BackendSpec, call aipapi.Ca
 	if !streaming && transportMode != aipapi.TransportModeNonStreaming && transportMode != "" {
 		return nil, fmt.Errorf("%s: %w: transport mode %q is not supported", id, ErrUnrepresentable, call.Invocation.TransportMode)
 	}
-	body, err := prepareCreateRequest(ctx, id, spec, projected, cand, streaming, fragments)
+	body, err := prepareCreateRequest(ctx, id, spec, shaped, cand, streaming, fragments)
 	if err != nil {
 		return nil, err
 	}
@@ -195,8 +207,33 @@ func openCreate(ctx context.Context, id string, spec BackendSpec, call aipapi.Ca
 		if err != nil {
 			return nil, classifyCreateOpenError(err)
 		}
+		if len(events) != 0 {
+			last := events[len(events)-1]
+			if last.Kind == aipapi.EventError && !preOutputEventsContainOutput(events[:len(events)-1]) {
+				terminalErr := aipapi.RecoverablePreOutputError(aipapi.NewStreamError(last.ErrorCode, last.ErrorMessage))
+				return newProviderEventStreamPreOutputFailure(events[:len(events)-1], "openresponses.compat.v2", terminalErr), nil
+			}
+		}
 		return newProviderEventStream(events, "openresponses.compat.v2"), nil
 	})
+}
+
+// preOutputEventsContainOutput reports whether the canonical events before a
+// terminal error include any output-committing event. A failed response
+// resource with no output may still carry provider usage; that leg is a
+// recoverable pre-output failure whose usage evidence must reach charging.
+// Only framing and evidence events are non-output; every other kind fails
+// closed as committed output so a future canonical kind can never silently
+// turn a partial-output failure into a transparent retry.
+func preOutputEventsContainOutput(events []aipapi.Event) bool {
+	for _, ev := range events {
+		switch ev.Kind {
+		case aipapi.EventResponseStarted, aipapi.EventUsageDelta, aipapi.EventWarning:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // classifyCreateOpenError classifies a non-streaming create attempt failure for

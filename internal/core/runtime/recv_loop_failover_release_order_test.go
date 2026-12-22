@@ -8,12 +8,11 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 )
 
-// overlapDetectingAuthority is a UsageAuthorityService stub that tracks active
+// overlapDetectingAuthority is an authority fixture that tracks active
 // (reserved, not-yet-released) reservations and records when an authoritative
 // (non-estimate) Admit overlaps an already-active reservation — the exact
 // double-counting window the recv-phase failover release ordering must prevent.
@@ -23,12 +22,12 @@ type overlapDetectingAuthority struct {
 	active  map[string]bool
 	overlap []string
 
-	admitResult  usagelimit.AdmissionResult
+	admitResult  authority.Decision
 	releaseCalls atomic.Int64
 	settleCalls  atomic.Int64
 }
 
-func newOverlapDetectingAuthority(result usagelimit.AdmissionResult) *overlapDetectingAuthority {
+func newOverlapDetectingAuthority(result authority.Decision) *overlapDetectingAuthority {
 	return &overlapDetectingAuthority{
 		active:      map[string]bool{},
 		admitResult: result,
@@ -43,38 +42,43 @@ func (s *overlapDetectingAuthority) prereserve(id string) {
 	s.active[id] = true
 }
 
-func (s *overlapDetectingAuthority) Admit(_ context.Context, in usagelimit.AdmissionInput) (usagelimit.AdmissionResult, error) {
-	if in.EstimateOnly {
-		return s.admitResult, nil
-	}
+func (s *overlapDetectingAuthority) Admit(_ context.Context, _ authority.AttemptAdmission) (authority.Decision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id := range s.active {
 		s.overlap = append(s.overlap, id)
 		break
 	}
-	s.active[s.admitResult.ReservationID] = true
+	if len(s.admitResult.Reservations) > 0 {
+		s.active[s.admitResult.Reservations[0].Handle] = true
+	}
 	return s.admitResult, nil
 }
 
-func (s *overlapDetectingAuthority) Release(_ context.Context, in usagelimit.ReleaseInput) (usagelimit.ReleaseResult, error) {
+func (s *overlapDetectingAuthority) Release(_ context.Context, in authority.AttemptRelease) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.releaseCalls.Add(1)
-	delete(s.active, in.ReservationID)
-	return usagelimit.ReleaseResult{Applied: true, ReservationID: in.ReservationID}, nil
+	for _, handle := range in.Handles {
+		delete(s.active, handle)
+	}
+	if len(in.Handles) == 0 && in.CompensationHandle != "" {
+		delete(s.active, in.CompensationHandle)
+	}
+	return nil
 }
 
-func (s *overlapDetectingAuthority) Settle(_ context.Context, in usagelimit.SettleInput) (usagelimit.SettleResult, error) {
+func (s *overlapDetectingAuthority) Settle(_ context.Context, in authority.AttemptSettlement) (authority.Settlement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.settleCalls.Add(1)
-	delete(s.active, in.ReservationID)
-	return usagelimit.SettleResult{Applied: true, ReservationID: in.ReservationID}, nil
-}
-
-func (s *overlapDetectingAuthority) ApplyUsage(_ context.Context, cmd usagelimit.ApplyUsageCommand) (usagelimit.ApplyUsageResult, error) {
-	return usagelimit.ApplyUsageResult{Applied: len(cmd.RuleIDs) > 0, RuleIDs: append([]string(nil), cmd.RuleIDs...)}, nil
+	for _, handle := range in.Handles {
+		delete(s.active, handle)
+	}
+	for _, reservation := range in.Reservations {
+		delete(s.active, reservation.Handle)
+	}
+	return authority.OwnedFinalSettlement(in.Handles), nil
 }
 
 func (s *overlapDetectingAuthority) overlaps() []string {
@@ -96,8 +100,8 @@ func (s *overlapDetectingAuthority) isActive(id string) bool {
 // swallowed (prior) attempt's reservation was released only AFTER
 // tryPlanOpenOnce had already opened a replacement and run authoritative
 // admission. While both reservations overlap on the same live window, strict
-// quota/rate/budget enforcement can reject the replacement with
-// ErrReservationConflict or incorrectly exhaust capacity even though it is the
+// quota/rate/budget enforcement can reject the replacement or incorrectly
+// exhaust capacity even though it is the
 // same logical request continuing after a swallowed B-leg.
 //
 // The fix releases the swallowed reservation BEFORE opening/admitting the
@@ -107,13 +111,7 @@ func (s *overlapDetectingAuthority) isActive(id string) bool {
 func TestRecvLoopFailoverReleasesBeforeAdmission(t *testing.T) {
 	t.Parallel()
 
-	auth := newOverlapDetectingAuthority(usagelimit.AdmissionResult{
-		Allowed:        true,
-		Reserved:       true,
-		ReservationID:  "reservation-repl",
-		ReservedAmount: authorityInputAmount(7),
-		PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-	})
+	auth := newOverlapDetectingAuthority(testReserveInputDecision("reservation-repl", 7))
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	backend.openFn = func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 		return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseFinished}}), nil
@@ -127,18 +125,7 @@ func TestRecvLoopFailoverReleasesBeforeAdmission(t *testing.T) {
 	// priorAuthority is the still-reserved capacity from the swallowed prior
 	// attempt; it is distinct from the replacement's reservation and must be
 	// released before the replacement reserves capacity.
-	priorAuthority := attemptAuthorityState{
-		admissionInput: testAuthorityAdmissionInput(5),
-		admissionResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-prior",
-			ReservedAmount: authorityInputAmount(5),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-			RuleIDs:        []string{"rule-1"},
-			RuleKind:       "quota",
-		},
-	}
+	priorAuthority := testAuthorityStateForDecision(testReserveInputDecision("reservation-prior", 5))
 	priorCand := routing.AttemptCandidate{Key: "initial", Primary: routing.Primary{Backend: "initial", Model: "initial"}}
 
 	// Pre-register the prior reservation as active on the strict window, matching
@@ -207,8 +194,8 @@ func TestRecvLoopFailoverReleasesBeforeAdmission(t *testing.T) {
 	if !auth.isActive("reservation-repl") {
 		t.Fatal("replacement reservation must be active after successful open")
 	}
-	if testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID != "reservation-repl" {
-		t.Fatalf("stream authority reservation ID = %q, want reservation-repl", testAttemptSession(rs).authority.stateSnapshot().admissionResult.ReservationID)
+	if testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()) != "reservation-repl" {
+		t.Fatalf("stream authority reservation ID = %q, want reservation-repl", testStateReservationID(testAttemptSession(rs).authority.stateSnapshot()))
 	}
 	if testAttemptSession(rs).authority.Settled() {
 		t.Fatal("expected authority settled=false after replacement reset to a fresh reservation")

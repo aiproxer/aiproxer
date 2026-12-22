@@ -15,19 +15,65 @@ const (
 
 // NewCompanionConfig returns generic feature config for backend instance IDs.
 // Provider-specific eligibility and trust issuance remain composition policy.
+// Its policies and state bounds are feature-wide: when companion
+// injection triggers because any eligible Codex backend exists, they
+// also govern non-Codex backends in the same config (operators pin
+// different behavior with an explicit feature row).
 func NewCompanionConfig(backendIDs []string, rulePrefix string) (yaml.Node, error) {
+	return newFeatureDefaultsConfig(featureDefaults{
+		rules:                    companionRules(backendIDs, rulePrefix),
+		onUnrepresentable:        PolicyReject,
+		onStateError:             PolicyReject,
+		maxTurnsPerSession:       16,
+		maxReasoningBytesPerTurn: 65536,
+		maxSessionBytes:          262144,
+	})
+}
+
+// NewCatalogOnlyConfig returns the generalized standard-distribution
+// feature config injected when no feature row exists and no Codex
+// companion backends are present. It relies on the built-in catalog
+// (compatible-auto.v2) for capture eligibility instead of explicit
+// backend rules, uses log_skip for every failure policy so an
+// unrepresentable artifact never excludes a standard candidate, and
+// carries the larger approved store bounds. Compression stays absent
+// exactly as NewCompanionConfig renders it.
+func NewCatalogOnlyConfig() (yaml.Node, error) {
+	return newFeatureDefaultsConfig(featureDefaults{
+		rules:                    nil,
+		onUnrepresentable:        PolicyLogSkip,
+		onStateError:             PolicyLogSkip,
+		maxTurnsPerSession:       256,
+		maxReasoningBytesPerTurn: 1048576,
+		maxSessionBytes:          33554432,
+	})
+}
+
+// featureDefaults parameterizes the one injected-defaults shape shared
+// by NewCompanionConfig and NewCatalogOnlyConfig; the two profiles
+// differ only in rules, failure policies, and state bounds.
+type featureDefaults struct {
+	rules                    []*yaml.Node
+	onUnrepresentable        string
+	onStateError             string
+	maxTurnsPerSession       int
+	maxReasoningBytesPerTurn int
+	maxSessionBytes          int
+}
+
+func newFeatureDefaultsConfig(d featureDefaults) (yaml.Node, error) {
 	node := mappingNode(
 		mappingEntry{"action", stringNode(ActionRestore)},
 		mappingEntry{"use_builtin_catalog", boolNode(true)},
-		mappingEntry{"rules", sequenceNode(companionRules(backendIDs, rulePrefix))},
+		mappingEntry{"rules", sequenceNode(d.rules)},
 		mappingEntry{"on_ambiguous", stringNode(PolicyLogSkip)},
-		mappingEntry{"on_unrepresentable", stringNode(PolicyReject)},
-		mappingEntry{"on_state_error", stringNode(PolicyReject)},
+		mappingEntry{"on_unrepresentable", stringNode(d.onUnrepresentable)},
+		mappingEntry{"on_state_error", stringNode(d.onStateError)},
 		mappingEntry{"state", mappingNode(
 			mappingEntry{"ttl", stringNode("24h")},
-			mappingEntry{"max_turns_per_session", intNode(16)},
-			mappingEntry{"max_reasoning_bytes_per_turn", intNode(65536)},
-			mappingEntry{"max_session_bytes", intNode(262144)},
+			mappingEntry{"max_turns_per_session", intNode(d.maxTurnsPerSession)},
+			mappingEntry{"max_reasoning_bytes_per_turn", intNode(d.maxReasoningBytesPerTurn)},
+			mappingEntry{"max_session_bytes", intNode(d.maxSessionBytes)},
 		)},
 	)
 	if _, err := DecodeConfig(*node); err != nil {

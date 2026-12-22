@@ -15,7 +15,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/metering/journalstore"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
@@ -243,13 +242,14 @@ func TestFactRef_PublicContract(t *testing.T) {
 	}
 }
 
-func TestBuiltInAttemptAuthority_FactRefsAndTrustedScope(t *testing.T) {
+func TestCoordinatorAttemptAuthority_FactRefsAndTrustedScope(t *testing.T) {
 	t.Parallel()
 	ua := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "res-ua-33"},
+		admitResult: testReserveRequestDecision("res-ua-33"),
 	}
 	rec := &recordingMeter{}
-	ex := &Executor{AccountingRuntime: AccountingRuntime{MeteringRecorder: rec, UsageAuthority: ua}}
+	ex := &Executor{AccountingRuntime: AccountingRuntime{MeteringRecorder: rec}}
+	installTestAttemptAuthority(ex, ua)
 	ex.Now = func() time.Time { return time.Unix(60, 0).UTC() }
 	trusted := scope.PrincipalScopeView{PrincipalID: scope.Known("trusted-be-prin")}
 	ctx, holder, err := captureFrontendIngressBeforeSubmit(context.Background(), aipapi.Call{ID: "req-ua-33"}, trusted, time.Unix(1, 0).UTC())
@@ -287,10 +287,10 @@ func TestBuiltInAttemptAuthority_FactRefsAndTrustedScope(t *testing.T) {
 	}
 	in := ua.lastAdmit()
 	if len(in.Exposure.FactRefs) != 1 || in.Exposure.FactRefs[0].FactID != factID || in.Exposure.FactRefs[0].StreamID != "operator-attempt:att-ua" {
-		t.Fatalf("built-in Exposure.FactRefs=%v want fact %q", in.Exposure.FactRefs, factID)
+		t.Fatalf("attempt Exposure.FactRefs=%v want fact %q", in.Exposure.FactRefs, factID)
 	}
 	if in.Scope.PrincipalID.String() != "trusted-be-prin" {
-		t.Fatalf("built-in admit scope=%q want trusted-be-prin", in.Scope.PrincipalID.String())
+		t.Fatalf("attempt admit scope=%q want trusted-be-prin", in.Scope.PrincipalID.String())
 	}
 }
 
@@ -414,7 +414,7 @@ func TestIngressIdentity_NewHolderRestartReplaysSameFactIDSequence(t *testing.T)
 func TestBackendIngress_AppendFailureFailClosedBeforeAuthority(t *testing.T) {
 	t.Parallel()
 	ua := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{Allowed: true, Reserved: true, ReservationID: "res-be-fail"},
+		admitResult: testReserveRequestDecision("res-be-fail"),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, ua)
 	ex.MeteringRecorder = &failingMeteringRecorder{err: errors.New("journal unavailable")}
@@ -444,10 +444,8 @@ func TestBackendIngress_AppendFailureFailClosedBeforeAuthority(t *testing.T) {
 	if backend.openCalls.Load() != 0 {
 		t.Fatal("Open must not run after BE ingress persist failure")
 	}
-	for _, in := range ua.admitInputs() {
-		if !in.EstimateOnly {
-			t.Fatalf("authoritative Admit must not run after BE persist failure: %+v", in)
-		}
+	if admits := ua.admitInputs(); len(admits) != 0 {
+		t.Fatalf("attempt Admit must not run after BE persist failure: %+v", admits)
 	}
 }
 

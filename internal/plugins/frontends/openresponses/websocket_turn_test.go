@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/frontendid"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/gorilla/websocket"
@@ -23,6 +24,11 @@ import (
 // wsTurnExecutor is the Task 6.2 scripted executor: each Execute call consumes
 // one scripted stream or error, records the canonical call, and reports the
 // sequential call count so tests can prove one-active-turn execution.
+type capturedContinuationConstraint struct {
+	constraint routing.ContinuationConstraint
+	present    bool
+}
+
 type wsTurnExecutor struct {
 	mu            sync.Mutex
 	streams       []aipapi.EventStream
@@ -30,6 +36,7 @@ type wsTurnExecutor struct {
 	calls         []*aipapi.Call
 	lastCallOrder []string
 	frontend      string
+	constraints   []capturedContinuationConstraint
 }
 
 func (e *wsTurnExecutor) Execute(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
@@ -38,6 +45,8 @@ func (e *wsTurnExecutor) Execute(ctx context.Context, call *aipapi.Call) (aipapi
 	idx := len(e.calls)
 	e.calls = append(e.calls, call)
 	e.frontend = frontendid.From(ctx)
+	c, constraintOK := routing.ContinuationConstraintFromContext(ctx)
+	e.constraints = append(e.constraints, capturedContinuationConstraint{constraint: c, present: constraintOK})
 	if len(call.Items) > 0 && len(call.Items[0].Content) > 0 {
 		e.lastCallOrder = append(e.lastCallOrder, call.Items[0].Content[0].Text)
 	} else {
@@ -65,6 +74,15 @@ func (e *wsTurnExecutor) callAt(i int) *aipapi.Call {
 		return nil
 	}
 	return e.calls[i]
+}
+
+func (e *wsTurnExecutor) constraintAt(i int) (routing.ContinuationConstraint, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if i >= len(e.constraints) {
+		return routing.ContinuationConstraint{}, false
+	}
+	return e.constraints[i].constraint, e.constraints[i].present
 }
 
 // wsTextFrame is one parsed client-visible text frame plus its raw JSON bytes.

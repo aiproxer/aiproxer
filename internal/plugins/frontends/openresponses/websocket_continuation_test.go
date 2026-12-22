@@ -327,6 +327,60 @@ func TestWebSocketContinuation_SuccessChainStaysContinuable(t *testing.T) {
 	}
 }
 
+func TestWebSocketContinuation_BoundChainPreservesPinnedLineageAcrossThirdTurn(t *testing.T) {
+	parentID := aipcont.ResponseID(validProxyID("bound-parent"))
+	lc := defaultLocalContinuation()
+	seedErr := make(chan error, 1)
+	lc.StoreFactory = func(scope aipcont.Scope) aipcont.Store {
+		inner := openresponses.NewWSLocalStore(scope, lc.Limits)
+		policy := aipcont.StoragePolicy{Mode: aipcont.PersistenceConnection, TTL: time.Hour}
+		rec := aipcont.ContinuationRecord{
+			ID: parentID, Scope: scope, ProfileID: "openresponses", Terminal: true, Policy: policy,
+			InputItems:  []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "parent-input"}}}},
+			OutputItems: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "parent-output"}}}},
+			Lineage: aipcont.Lineage{
+				ProfileID: "openresponses", Model: "m", RouteSelector: "provider-a:m",
+				ProviderBound: true, ProviderID: "provider-a", CandidateKey: "provider-a:m",
+			},
+			NativeRequirements: []aipcont.NativeRequirement{{BackendID: "provider-a", Model: "m", Kind: "reasoning"}},
+		}
+		seedErr <- inner.PutTerminal(context.Background(), rec)
+		return inner
+	}
+	exec := &wsTurnExecutor{streams: []aipapi.EventStream{
+		successStream("turn-2"),
+		successStream("turn-3"),
+	}}
+	srv, _ := newWSContinuationServer(t, exec, &seqIDs{now: time.Unix(1_700_003_800, 0)}, lc)
+	conn := wsDial(t, srv, nil)
+	if err := <-seedErr; err != nil {
+		t.Fatalf("seed bound parent: %v", err)
+	}
+
+	wsText(t, conn, `{"type":"response.create","model":"provider-a:m","previous_response_id":"`+parentID.String()+`","input":"turn-2"}`)
+	frames2 := wsReadUntilTerminal(t, conn, 3*time.Second)
+	childID := wsResponseID(t, frames2)
+	wsText(t, conn, `{"type":"response.create","model":"provider-a:m","previous_response_id":"`+childID+`","input":"turn-3"}`)
+	_ = wsReadUntilTerminal(t, conn, 3*time.Second)
+	_ = conn.Close()
+
+	if exec.count() != 2 {
+		t.Fatalf("executor calls=%d, want 2", exec.count())
+	}
+	for i := range 2 {
+		got, ok := exec.constraintAt(i)
+		if !ok {
+			t.Fatalf("turn %d missing continuation constraint", i+2)
+		}
+		if !got.Lineage.ProviderBound || got.Lineage.ProviderID != "provider-a" || got.Lineage.CandidateKey != "provider-a:m" || got.Lineage.Model != "m" {
+			t.Fatalf("turn %d constraint lineage = %+v, want pinned provider-a:m", i+2, got.Lineage)
+		}
+		if len(got.NativeRequirements) != 1 || got.NativeRequirements[0].BackendID != "provider-a" {
+			t.Fatalf("turn %d native requirements = %+v, want provider-a reasoning carried forward", i+2, got.NativeRequirements)
+		}
+	}
+}
+
 func TestWebSocketContinuation_ReconnectLosesLocalState(t *testing.T) {
 	exec := &wsTurnExecutor{streams: []aipapi.EventStream{
 		successStream("one"),

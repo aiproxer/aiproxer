@@ -8,24 +8,14 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-	usagelimit "github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 func TestParallelRaceWinnerPropagatesAuthority(t *testing.T) {
 	t.Parallel()
 
 	auth := &recordingAuthorityService{
-		admitResult: usagelimit.AdmissionResult{
-			Allowed:        true,
-			Reserved:       true,
-			ReservationID:  "reservation-parallel",
-			ReservedAmount: authorityInputAmount(7),
-			PolicyRecord:   policydecision.Record{ReasonCode: "reserved"},
-		},
-		status: controlplane.AccountingAuthorityStatus{State: controlplane.AccountingAuthorityReady},
+		admitResult: testReserveInputDecision("reservation-parallel", 7),
 	}
 	ex, backend, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
 	backend.openFn = func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
@@ -103,10 +93,10 @@ func TestParallelRaceWinnerPropagatesAuthority(t *testing.T) {
 	if out.ready.session.authority.control != nil {
 		authState = out.ready.session.authority.control.state
 	}
-	if authState.admissionInput.Correlation.TraceID == "" {
+	if authState.correlation.TraceID == "" {
 		t.Fatal("expected winner authority to have a trace ID")
 	}
-	if authState.admissionResult.ReservationID != "reservation-parallel" {
-		t.Fatalf("winner authority reservation ID = %q, want reservation-parallel", authState.admissionResult.ReservationID)
+	if got := authState.stack.Handles(); len(got) != 1 || got[0] != "reservation-parallel" {
+		t.Fatalf("winner authority reservation ID = %v, want reservation-parallel", got)
 	}
 }

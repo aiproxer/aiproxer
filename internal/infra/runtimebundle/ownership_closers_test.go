@@ -524,7 +524,7 @@ func isCleanupValueExpr(expr ast.Expr) bool {
 		}
 		lower := strings.ToLower(name)
 		// Factory helpers that return cleanup funcs — not closer() invocations
-		// and not CleanupTimeoutDuration-style methods.
+		// and not duration-helper style methods.
 		return strings.Contains(lower, "returnedcleanup") ||
 			lower == "helperreturnedcleanup" ||
 			(strings.HasPrefix(lower, "new") && strings.Contains(lower, "cleanup"))

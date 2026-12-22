@@ -99,6 +99,11 @@ type PlanOptions struct {
 	// StickyBackendID forces a currently bound backend instance ahead of normal weighted/failover selection
 	// when at least one candidate for that backend is eligible in the current selector.
 	StickyBackendID string
+	// StickyCandidateKey pins the exact bound candidate (backend:model) ahead of
+	// weighted/failover selection when it is still eligible in the current selector.
+	// When set, another eligible candidate of the same backend does not satisfy the
+	// binding, so a resumed turn cannot silently switch models.
+	StickyCandidateKey string
 	// Rand supplies weighted-branch rolls. When nil, weighted selection uses a fixed-seeded
 	// math/rand/v2 PCG stream (deterministic, not crypto-safe); inject for tests or concurrency-safe rolls.
 	Rand        Rng
@@ -110,6 +115,11 @@ type PlanOptions struct {
 	// SuppressThinker skips the thinker position during cycle advancement (continuation turns)
 	// and returns deterministic no-eligible-route outcomes when no executor candidate remains.
 	SuppressThinker bool
+	// DisableThinkerCycle makes a deployment without interleaved thinking treat
+	// [thinker] branches as ordinary weighted branches: no cycle state is read
+	// or emitted and weighted RNG selection applies. This preserves existing
+	// weighted routing when the optional feature is off (Req 11.2).
+	DisableThinkerCycle bool
 }
 
 // RequestSizeEstimate is a provider-neutral request token estimate for route planning.
@@ -147,6 +157,10 @@ type AttemptCandidate struct {
 // Single-candidate arms (primary/weighted) contain exactly one candidate; parallel arms contain one or more legs.
 type AttemptGroup struct {
 	Candidates []AttemptCandidate
+	// StickyHit reports that the group was produced by sticky planning matching
+	// the requested sticky backend or candidate key, rather than by normal
+	// failover/weighted/parallel selection.
+	StickyHit bool
 	// NextThinkerCycle is the advanced thinker-aware weighted cycle cursor produced by
 	// picking a thinker-aware weighted branch. It is nil for non-thinker weighted selectors
 	// and for primary/parallel arms. Callers persist it when route selection becomes
@@ -220,13 +234,22 @@ func ExpandFailover(sel *Selector, opt PlanOptions) ([]AttemptCandidate, error) 
 
 func stickyCandidate(sel *Selector, opt PlanOptions) (AttemptCandidate, *interleavedstate.CycleState, bool) {
 	backend := strings.TrimSpace(opt.StickyBackendID)
-	if sel == nil || backend == "" {
+	boundKey := strings.TrimSpace(opt.StickyCandidateKey)
+	if sel == nil || (backend == "" && boundKey == "") {
 		return AttemptCandidate{}, nil, false
+	}
+	// A bound candidate key pins one exact candidate; without one, any eligible
+	// candidate of the sticky backend is a match.
+	matchesTarget := func(p Primary) bool {
+		if boundKey != "" {
+			return strings.TrimSpace(p.String()) == boundKey
+		}
+		return strings.TrimSpace(p.Backend) == backend
 	}
 	for _, alt := range sel.Alternatives {
 		switch {
 		case alt.Primary != nil:
-			if strings.TrimSpace(alt.Primary.Backend) != backend {
+			if !matchesTarget(*alt.Primary) {
 				continue
 			}
 			c := AttemptCandidate{Primary: *alt.Primary, Key: alt.Primary.String()}
@@ -237,20 +260,22 @@ func stickyCandidate(sel *Selector, opt PlanOptions) (AttemptCandidate, *interle
 			var entries []interleavedstate.CycleEntry
 			var selKey string
 			thinkerAware := false
-			for _, b := range alt.Weighted.Branches {
-				if b.IsThinker {
-					entries, selKey = buildThinkerCycle(alt.Weighted)
-					thinkerAware = true
-					break
+			if !opt.DisableThinkerCycle {
+				for _, b := range alt.Weighted.Branches {
+					if b.IsThinker {
+						entries, selKey = buildThinkerCycle(alt.Weighted)
+						thinkerAware = true
+						break
+					}
 				}
 			}
 			for _, b := range alt.Weighted.Branches {
-				if b.IsThinker && opt.SuppressThinker {
+				if !opt.DisableThinkerCycle && b.IsThinker && opt.SuppressThinker {
 					continue
 				}
 				if b.Parallel != nil {
 					for _, leg := range b.Parallel.Branches {
-						if strings.TrimSpace(leg.Target.Backend) != backend {
+						if !matchesTarget(leg.Target) {
 							continue
 						}
 						c := AttemptCandidate{
@@ -273,7 +298,7 @@ func stickyCandidate(sel *Selector, opt PlanOptions) (AttemptCandidate, *interle
 					}
 					continue
 				}
-				if strings.TrimSpace(b.Target.Backend) != backend {
+				if !matchesTarget(b.Target) {
 					continue
 				}
 				c := AttemptCandidate{Primary: b.Target, Key: b.Target.String()}
@@ -294,7 +319,7 @@ func stickyCandidate(sel *Selector, opt PlanOptions) (AttemptCandidate, *interle
 			}
 		case alt.Parallel != nil:
 			for _, b := range alt.Parallel.Branches {
-				if strings.TrimSpace(b.Target.Backend) != backend {
+				if !matchesTarget(b.Target) {
 					continue
 				}
 				c := AttemptCandidate{Primary: b.Target, Key: b.Target.String(), IsParallel: true, Handicap: b.Handicap}
@@ -347,7 +372,7 @@ func stickyAttemptGroup(sel *Selector, opt PlanOptions) (AttemptGroup, bool) {
 	if !ok {
 		return AttemptGroup{}, false
 	}
-	return AttemptGroup{Candidates: []AttemptCandidate{c}, NextThinkerCycle: next}, true
+	return AttemptGroup{Candidates: []AttemptCandidate{c}, StickyHit: true, NextThinkerCycle: next}, true
 }
 
 func expandParallel(p *Parallel, opt PlanOptions) []AttemptCandidate {
@@ -509,16 +534,4 @@ func SelectorHasRequestSizeConstraints(sel *Selector) bool {
 
 func hasRequestSizeConstraint(c RequestSizeConstraint) bool {
 	return c.MinContextTokens != nil || c.MaxContextTokens != nil
-}
-
-// ReplanWeighted picks again within the same weighted group after excluding failed candidates.
-// Req 7.4: retry/failover path ignores [first] and only considers remaining eligible weighted candidates.
-func ReplanWeighted(w *Weighted, opt PlanOptions) (AttemptCandidate, error) {
-	opt2 := opt
-	opt2.IsRetryPath = true
-	cands, _, _, err := pickWeighted(w, opt2)
-	if err != nil {
-		return AttemptCandidate{}, err
-	}
-	return cands[0], nil
 }

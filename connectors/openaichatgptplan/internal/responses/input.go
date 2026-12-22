@@ -109,8 +109,8 @@ type wireFunctionCallOutput struct {
 }
 
 // projectInput projects the canonical conversation into the input array.
-// The call carries item authority here: ProjectCall converted legacy input
-// through the checked projection before calling.
+// It reads the item trajectory as-is; a call without item authority
+// contributes no items here.
 func projectInput(call aipapi.Call) ([]any, error) {
 	input := make([]any, 0, len(call.Items)+1)
 	if len(call.Tools) > 0 {

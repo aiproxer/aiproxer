@@ -130,9 +130,14 @@ type OutputSnapshot struct {
 	TextTokensPresent   bool
 	TextTokensEstimated bool
 	TextTruncated       bool
-	Media               []MediaSummary
-	MediaTruncated      bool
-	Truncated           bool
+	// UnmeasuredOutput records that provider-origin output activity was
+	// observed on an event kind or content shape this locally metered text/media
+	// plane does not quantify (reasoning and tool-call output). It prevents the
+	// absence of a local text measure from being reported as an observed zero.
+	UnmeasuredOutput bool
+	Media            []MediaSummary
+	MediaTruncated   bool
+	Truncated        bool
 }
 
 // BoundarySnapshot is an immutable copy of all local boundary planes.
@@ -577,6 +582,11 @@ func observeOutputEvent(out *OutputSnapshot, event aipapi.Event, explicit []Medi
 		}
 	}
 
+	switch event.Kind {
+	case aipapi.EventReasoningDelta, aipapi.EventReasoningOpaqueDelta, aipapi.EventReasoningPart, aipapi.EventReasoningSignatureDelta,
+		aipapi.EventToolCallStarted, aipapi.EventToolCallArgsDelta, aipapi.EventToolCallFinished:
+		out.UnmeasuredOutput = true
+	}
 	if len(explicit) != 0 {
 		for _, item := range explicit {
 			out.Media = appendMedia(out.Media, item, config, &out.Truncated, &out.MediaTruncated)
@@ -591,6 +601,9 @@ func observeOutputEvent(out *OutputSnapshot, event aipapi.Event, explicit []Medi
 		out.Media = appendMedia(out.Media, MediaSummary{Kind: mediaKindFromMIME(event.AssistantMIME, MediaFile), Count: 1, MIME: event.AssistantMIME}, config, &out.Truncated, &out.MediaTruncated)
 	case aipapi.EventItem:
 		if event.Item != nil {
+			if event.Item.ToolCall != nil || event.Item.Reasoning != nil {
+				out.UnmeasuredOutput = true
+			}
 			for _, part := range event.Item.Content {
 				switch part.Kind {
 				case aipapi.ContentPartText:
@@ -605,6 +618,8 @@ func observeOutputEvent(out *OutputSnapshot, event aipapi.Event, explicit []Medi
 					out.Media = appendMedia(out.Media, MediaSummary{Kind: MediaVideo, Count: 1, MIME: part.VideoMIME}, config, &out.Truncated, &out.MediaTruncated)
 				case aipapi.ContentPartFileRef:
 					out.Media = appendMedia(out.Media, MediaSummary{Kind: mediaKindFromMIME(part.FileMIME, MediaFile), Count: 1, Bytes: int64(len(part.FileData)), BytesPresent: part.FileData != "", MIME: part.FileMIME}, config, &out.Truncated, &out.MediaTruncated)
+				default:
+					out.UnmeasuredOutput = true
 				}
 			}
 			if out.TextTruncated {
@@ -1074,6 +1089,13 @@ func outputMeasures(snapshot OutputSnapshot, customer bool) []aipsdkmetering.Mea
 		mediaReason = "bounded media metadata was truncated"
 	}
 	measures = appendMediaMeasures(measures, snapshot.Media, aipsdkmetering.DirectionOutput, mediaQuality, method, mediaReason)
+	if !customer && !snapshot.UnmeasuredOutput && !snapshot.TextBytesPresent && !snapshot.TextTokensPresent && len(snapshot.Media) == 0 {
+		// No output-bearing event or media was observed locally: the provider
+		// ingress plane is an explicitly observed empty output, not an
+		// unmeasured one. UnmeasuredOutput keeps reasoning/tool-call output out of
+		// this zero claim.
+		measures = appendIntegerMeasure(measures, aipsdkmetering.ComponentKey{Direction: aipsdkmetering.DirectionOutput, Component: aipsdkmetering.ComponentTextToken, Unit: aipsdkmetering.UnitToken, SchemaID: BoundaryMappingRef}, 0, aipsdkmetering.QualityObserved, "local.boundary.empty-output.v1", "")
+	}
 	return appendUnavailableOutput(measures)
 }
 

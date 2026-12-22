@@ -27,7 +27,7 @@ func TestClassifyForbiddenRuntimeSQL(t *testing.T) {
 		want    string
 		wantAny bool // non-empty reason required; exact string optional
 	}{
-		{name: "select_ok", query: `SELECT row_json FROM usage_authority_limit_rows WHERE store_id=?`, want: ""},
+		{name: "select_ok", query: `SELECT row_json FROM metering_facts WHERE store_id=?`, want: ""},
 		{name: "insert_ok", query: `INSERT INTO concurrency_leases(store_id, lease_id) VALUES (?,?)`, want: ""},
 		{name: "update_ok", query: `UPDATE metering_facts SET store_id=? WHERE fact_id=?`, want: ""},
 		{name: "delete_ok", query: `DELETE FROM concurrency_leases WHERE store_id=?`, want: ""},

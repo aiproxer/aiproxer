@@ -149,7 +149,7 @@ func driveStateMachine(
 			}
 			return last, processErr
 		}
-		if opts.limits.maxItems > 0 && len(sm.Trajectory()) > opts.limits.maxItems {
+		if opts.limits.maxItems > 0 && sm.ItemCount() > opts.limits.maxItems {
 			return last, errDriveTooManyItems
 		}
 		if onEvent != nil {

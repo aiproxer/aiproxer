@@ -73,6 +73,42 @@ func TestWire_RoundTripPreservesOrderAndUsagePresence(t *testing.T) {
 	if !usage.UsagePresence.InputTokens || usage.UsagePresence.OutputTokens || usage.InputTokens != 0 || !usage.CostPresent || usage.CostNanoUnits != 1000 || usage.Currency != "USD" || usage.CostSource != "provider_reported" {
 		t.Fatalf("usage = %+v", usage)
 	}
+	if usage.Accounting.Plane != aipapi.UsagePlaneProviderBillable || usage.Accounting.Source != aipapi.UsageSourceProviderReported || usage.Accounting.Authority != aipapi.UsageAuthorityAuthoritative || usage.Accounting.DedupeKey == "" {
+		t.Fatalf("usage accounting = %+v, want provider-billable authoritative evidence", usage.Accounting)
+	}
+}
+
+func TestWire_EmptyUsageHasNoAccountingClassification(t *testing.T) {
+	t.Parallel()
+	for name, response := range map[string]string{
+		"empty object": strings.Replace(wireResponse, `"usage":{"input_tokens":0,"cost":0.000001}`, `"usage":{}`, 1),
+		"omitted":      strings.Replace(wireResponse, `,"usage":{"input_tokens":0,"cost":0.000001}`, ``, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, response)
+			}))
+			defer srv.Close()
+			events, err := evaluateWire(t.Context(), srv.Client(), srv.URL, "", "jev", wireDecision(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(events) != 4 {
+				t.Fatalf("events = %+v", events)
+			}
+			usage := events[2]
+			if usage.Kind != aipapi.EventUsageDelta {
+				t.Fatalf("kind = %q, want usage_delta", usage.Kind)
+			}
+			if usage.UsagePresence != (aipapi.UsagePresence{}) || usage.CostPresent {
+				t.Fatalf("usage presence = %+v cost=%v, want absent", usage.UsagePresence, usage.CostPresent)
+			}
+			if usage.Accounting != (aipapi.UsageAccountingMetadata{}) {
+				t.Fatalf("empty usage accounting = %+v, want zero", usage.Accounting)
+			}
+		})
+	}
 }
 
 func TestWire_InvalidResponseEmitsNoEvents(t *testing.T) {

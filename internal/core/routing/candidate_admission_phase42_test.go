@@ -25,6 +25,33 @@ func TestContinuationCandidatePinsProviderBoundLineage(t *testing.T) {
 	}
 }
 
+func TestContinuationCandidatePinsByKeyWithClientModel(t *testing.T) {
+	t.Parallel()
+	constraint := routing.ContinuationConstraint{Lineage: aipcont.Lineage{
+		ProviderBound: true, ProviderID: "provider-a", Model: "client:alias", CandidateKey: "provider-a:m",
+	}}
+	matching := routing.AttemptCandidate{Key: "provider-a:m", Primary: routing.Primary{Backend: "provider-a", Model: "m"}}
+	if err := routing.CheckContinuationCandidate(constraint, matching); err != nil {
+		t.Fatalf("matching candidate rejected: %v", err)
+	}
+	other := routing.AttemptCandidate{Key: "provider-a:m2", Primary: routing.Primary{Backend: "provider-a", Model: "m2"}}
+	if err := routing.CheckContinuationCandidate(constraint, other); !errors.Is(err, routing.ErrContinuationCandidatePinned) {
+		t.Fatalf("other candidate err = %v, want ErrContinuationCandidatePinned", err)
+	}
+}
+
+func TestContinuationCandidatePortableLineageDoesNotPinNativeCandidate(t *testing.T) {
+	t.Parallel()
+	constraint := routing.ContinuationConstraint{
+		Lineage:            aipcont.Lineage{ProfileID: "p", Model: "provider-a:m", RouteSelector: "provider-a:m"},
+		NativeRequirements: []aipcont.NativeRequirement{{BackendID: "provider-a", Model: "m", Kind: "reasoning"}},
+	}
+	err := routing.CheckContinuationCandidate(constraint, routing.AttemptCandidate{Key: "provider-a:m", Primary: routing.Primary{Backend: "provider-a", Model: "m"}})
+	if err != nil {
+		t.Fatalf("portable lineage pinned native-matching candidate: %v", err)
+	}
+}
+
 func TestContinuationCandidateRejectsNativeMismatch(t *testing.T) {
 	t.Parallel()
 	err := routing.CheckContinuationCandidate(routing.ContinuationConstraint{NativeRequirements: []aipcont.NativeRequirement{{BackendID: "provider-a", Model: "model-a", Kind: "reasoning"}}}, routing.AttemptCandidate{Primary: routing.Primary{Backend: "provider-a", Model: "model-b"}})

@@ -93,7 +93,7 @@ func (c *TokenCounter) CountCall(ctx context.Context, input app.CountCallInput) 
 
 	call := input.Call
 	if call.HasItemAuthority() {
-		target := aipapi.LegacyProjectionTargetFromCaps(anthropicmessages.ModelCapabilities(input.Model), anthropicmessages.ReplaySupport())
+		target := aipapi.LegacyProjectionTargetFromCaps(anthropicmessages.ModelCapabilities(input.Model), anthropicmessages.ModelReplaySupport(input.Model, call))
 		// Counting preserves prompt content but omits generation-only cache controls.
 		target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement()}
 		adapted, err := aipapi.AdaptCallForCandidate(call, target)

@@ -16,8 +16,7 @@ type settlementTracker struct {
 type providerSettleRecord struct {
 	done     bool
 	inflight bool
-	lastErr  error
-	waiters  []chan struct{}
+	waiters  []chan error
 }
 
 func newSettlementTracker() *settlementTracker {
@@ -26,9 +25,10 @@ func newSettlementTracker() *settlementTracker {
 
 // beginSettle claims settlement work for providerID.
 // skip=true means already successful (do not invoke).
-// wait!=nil means another caller is in-flight; wait then use waitResult.
+// wait!=nil means another caller is in-flight; the channel delivers that
+// attempt's own result (nil on success, the failure otherwise).
 // finish!=nil means this caller owns the invoke and must call finish(err).
-func (t *settlementTracker) beginSettle(providerID string) (skip bool, wait <-chan struct{}, finish func(error)) {
+func (t *settlementTracker) beginSettle(providerID string) (skip bool, wait <-chan error, finish func(error)) {
 	if t == nil {
 		return false, nil, func(error) {}
 	}
@@ -47,12 +47,11 @@ func (t *settlementTracker) beginSettle(providerID string) (skip bool, wait <-ch
 		return true, nil, nil
 	}
 	if st.inflight {
-		ch := make(chan struct{})
+		ch := make(chan error, 1)
 		st.waiters = append(st.waiters, ch)
 		return false, ch, nil
 	}
 	st.inflight = true
-	st.lastErr = nil
 	return false, nil, func(err error) {
 		t.finishSettle(id, err)
 	}
@@ -70,33 +69,11 @@ func (t *settlementTracker) finishSettle(providerID string, err error) {
 		return
 	}
 	st.inflight = false
-	if err == nil {
-		st.done = true
-		st.lastErr = nil
-	} else {
-		st.done = false
-		st.lastErr = err
-	}
+	st.done = err == nil
 	for _, w := range st.waiters {
-		close(w)
+		w <- err
 	}
 	st.waiters = nil
-}
-
-// waitResult returns nil when settlement succeeded; otherwise the in-flight
-// failure (provider remains retryable).
-func (t *settlementTracker) waitResult(providerID string) error {
-	if t == nil {
-		return nil
-	}
-	id := strings.TrimSpace(providerID)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	st := t.providers[id]
-	if st == nil || st.done {
-		return nil
-	}
-	return st.lastErr
 }
 
 func (t *settlementTracker) waitingCount(providerID string) int {

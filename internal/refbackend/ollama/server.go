@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/jsonprobe"
 )
 
@@ -202,6 +203,12 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	if err != nil {
 		http.Error(w, "read body", http.StatusBadRequest)
 		return nil, err
+	}
+	if !refbackend.IsJSONRequestObject(body) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		writeBody(w, `{"error":{"message":"invalid json","type":"invalid_request_error","code":"invalid_json"}}`)
+		return nil, errors.New("invalid json")
 	}
 	return body, nil
 }

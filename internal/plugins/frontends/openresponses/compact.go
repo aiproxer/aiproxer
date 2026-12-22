@@ -58,22 +58,12 @@ func collectCompact(ctx context.Context, stream aipapi.EventStream, envelope pro
 	}()
 
 	sm := proto.NewStateMachine(envelope, options, effectiveProtocolLimits(limits))
-	var usage proto.UsageStats
 	_, driveErr := driveStateMachine(ctx, stream, sm, driveOptions{
 		limits:              compactDriveLimits(),
 		stopOnTerminal:      false,
 		errorEventIsFailure: true,
 		checkContext:        true,
-	}, func(ev aipapi.Event, _ []proto.StreamEvent) error {
-		if ev.Kind == aipapi.EventUsageDelta {
-			usage.InputTokens += ev.InputTokens
-			usage.OutputTokens += ev.OutputTokens
-			usage.TotalTokens += ev.TotalTokens
-			usage.CachedTokens += ev.CacheReadTokens
-			usage.ReasoningTokens += ev.ReasoningTokens
-		}
-		return nil
-	})
+	}, nil)
 	if driveErr != nil {
 		return nil, driveErr
 	}
@@ -83,7 +73,7 @@ func collectCompact(ctx context.Context, stream aipapi.EventStream, envelope pro
 
 	env := envelope
 	env.Status = sm.Status()
-	_, resourceJSON, buildErr := proto.BuildCompactResource(env, sm.Trajectory(), usage)
+	_, resourceJSON, buildErr := proto.BuildCompactResource(env, sm.Trajectory(), sm.Usage())
 	if buildErr != nil {
 		return nil, errDriveBuildCompact
 	}

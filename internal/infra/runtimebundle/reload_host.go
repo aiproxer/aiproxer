@@ -113,12 +113,6 @@ func bindHost(configPath string, in bindHostInput) (*Host, error) {
 		if err != nil {
 			return nil, err
 		}
-		// A reload that turns on required authority evidence must be receivable
-		// by the already-captured port; an ordinary load error rejects the
-		// candidate (ResultInvalid/StageLoad) and retains the live generation.
-		if err := validateRequiredAuthorityEvidenceWiring(eff.Config, in.Process.UsageAuthority); err != nil {
-			return nil, err
-		}
 		return eff, nil
 	})
 

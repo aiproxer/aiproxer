@@ -61,7 +61,7 @@ func TestKeepsTerminalFinalizeBillingCostMerge(t *testing.T) {
 	}
 }
 
-func TestConfigRejectsMonetaryAuthorityKinds(t *testing.T) {
+func TestConfigRetiresUsageAuthorityRuleSurface(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	path := filepath.Join(root, "internal/core/config/accounting_authority.go")
@@ -70,10 +70,17 @@ func TestConfigRejectsMonetaryAuthorityKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(src)
-	if !strings.Contains(text, "func retiredMonetaryAuthorityRule") {
-		t.Fatal("production accounting.authority YAML must keep a monetary-rule rejection gate")
+	if !strings.Contains(text, "func retiredAccountingAuthorityError") {
+		t.Fatal("production accounting.authority YAML must keep the enabled-tombstone retirement gate")
 	}
-	if !strings.Contains(text, "budget") || !strings.Contains(text, "spend_cap") || !strings.Contains(text, "money_nano") {
-		t.Fatal("monetary authority rejection must name budget, spend_cap, and money_nano")
+	for _, retired := range []string{
+		"AccountingAuthorityRuleConfig",
+		"retiredMonetaryAuthorityRule",
+		"money_nano",
+		"spend_cap",
+	} {
+		if strings.Contains(text, retired) {
+			t.Fatalf("production accounting.authority config must not retain retired rule shape %q", retired)
+		}
 	}
 }

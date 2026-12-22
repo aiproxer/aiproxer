@@ -35,6 +35,16 @@ func meteringHolderFrom(ctx context.Context) *checkpoint.RequestHolder {
 	return h
 }
 
+// frontendEgressHolderPresent reports whether ctx carries a metering holder
+// with captured frontend ingress. It is the precondition for
+// emitFrontendEgressMeteringFact to consume a customer usage event at all:
+// without ingress it returns before touching the usage, so callers must not
+// reconstruct customer usage speculatively.
+func frontendEgressHolderPresent(ctx context.Context) bool {
+	holder := meteringHolderFrom(ctx)
+	return holder != nil && holder.FrontendIngress != nil
+}
+
 // trustedFrontendIngressScope prefers the immutable FE-ingress trusted scope over
 // later untrusted request metadata (requirement 5.6 / task 3.3).
 func trustedFrontendIngressScope(ctx context.Context, fallback scope.PrincipalScopeView) scope.PrincipalScopeView {

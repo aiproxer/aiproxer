@@ -34,11 +34,11 @@ func ClassifyToolName(name string) (ToolCategory, bool) {
 	// Read-only filesystem families.
 	case "read", "read_file", "notebook_read":
 		return ToolCategoryFileRead, false
-	case "grep", "find", "glob", "ls", "search_files", "list_files",
+	case "grep", "find", "glob", "ls", "tree", "search_files", "list_files",
 		"list_code_definition_names", "semantic_search", "codebase_search":
 		return ToolCategoryFileSearch, false
 	// Potentially mutating local execution/filesystem families.
-	case "bash", "execute_command", "exec", "exec_command", "shell_command",
+	case "bash", "execute_command", "exec", "exec_command", "shell", "shell_command",
 		"terminal", "process", "write_stdin", "background_process",
 		"interactive_terminal", "powershell":
 		return ToolCategoryOSCommand, true

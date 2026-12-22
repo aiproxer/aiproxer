@@ -256,7 +256,7 @@ func (r *algAuxRecorder) snapshot() []auxiliary.Request {
 // the shared observation factory. Only the snapshot OPTIONS differ: the real
 // structured logger, the real usage observer, and the real production auxiliary
 // client are attached. No provider fake and no telemetry fake is assigned.
-func algDeployTelemetry(t *testing.T, col algColumn) (*Deployment, *algTrace, *algTelemetrySink, *algUsageRecorder, *algAuxRecorder) {
+func algDeployTelemetry(t *testing.T, col algColumn) (*Deployment, *algTelemetrySink, *algUsageRecorder, *algAuxRecorder) {
 	t.Helper()
 
 	var d *Deployment
@@ -311,7 +311,7 @@ func algDeployTelemetry(t *testing.T, col algColumn) (*Deployment, *algTrace, *a
 		// recorder wraps it rather than replacing it.
 		Aux: auxRecOf(auxRec, d),
 	})
-	return d, tr, tel, usageRec, auxRec
+	return d, tel, usageRec, auxRec
 }
 
 // auxRecOf returns the recording wrapper over the real production auxiliary
@@ -505,7 +505,7 @@ func TestPreferredProtocolTelemetry_activationVocabularyIsClosedAndDistinguishab
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d, _, tel, _, _ := algDeployTelemetry(t, tc.col(t))
+			d, tel, _, _ := algDeployTelemetry(t, tc.col(t))
 
 			status, frames, err := algPostCreateBody(t.Context(), d, tc.body(t), false, nil)
 			if err != nil {
@@ -555,7 +555,7 @@ func TestPreferredProtocolTelemetry_terminalReasonsAreBoundedAndCoverRequiredOut
 	// completion-observed: a turn whose only model output is the proxy-owned
 	// completion, so the terminal policy consumes the trusted signal.
 	completeOrigin, _ := algScriptedOrigin(t, algCompletionTurn(t, "resp_alg_tel_complete"))
-	complete, _, completeTel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, completeOrigin))
+	complete, completeTel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, completeOrigin))
 	completeBody := algTelemetryCreateBody(t, "apply the schema, verify the backfill, then report the result", nil)
 	if status, frames, err := algPostCreateBody(t.Context(), complete, completeBody, false, nil); err != nil {
 		t.Fatalf("completion-observed create: %v", err)
@@ -567,7 +567,7 @@ func TestPreferredProtocolTelemetry_terminalReasonsAreBoundedAndCoverRequiredOut
 	// first candidate reports the missing-signal reprompt reason and the
 	// post-repair candidate reports the exhausted reason.
 	unmarkedOrigin, unmarkedUpstream := algScriptedMissingSignalOrigin(t, algUnmarkedStopTurn(t, "resp_alg_tel_unmarked"), "resp_alg_tel_repair")
-	unmarked, _, unmarkedTel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, unmarkedOrigin))
+	unmarked, unmarkedTel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, unmarkedOrigin))
 	if status, frames, err := algPostCreateBody(t.Context(), unmarked, completeBody, false, nil); err != nil {
 		t.Fatalf("unmarked create: %v", err)
 	} else if status != http.StatusOK {
@@ -579,7 +579,7 @@ func TestPreferredProtocolTelemetry_terminalReasonsAreBoundedAndCoverRequiredOut
 	// tool makes the proxy-owned protocol inactive, so the terminal policy must
 	// say so with its own bounded reason instead of inventing missing work.
 	inactiveOrigin, inactiveUpstream := algScriptedOrigin(t, algUnmarkedStopTurn(t, "resp_alg_tel_inactive"))
-	inactive, _, inactiveTel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, inactiveOrigin))
+	inactive, inactiveTel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, inactiveOrigin))
 	inactiveBody := algTelemetryCreateBody(t, "apply the schema, verify the backfill, then report the result", map[string]any{
 		"tools": []any{algClientTool(algControlToolName)},
 	})
@@ -643,7 +643,7 @@ func TestPreferredProtocolTelemetry_strategyVocabularyIsClosedAndDistinguishable
 		AgentLoopGuardStrategySemanticVerifier,
 	} {
 		origin, _ := algScriptedOrigin(t, algUnmarkedStopTurn(t, "resp_alg_strategy_"+strategy))
-		d, _, tel, _, _ := algDeployTelemetry(t, algTelemetryColumn(strategy, origin))
+		d, tel, _, _ := algDeployTelemetry(t, algTelemetryColumn(strategy, origin))
 		body := algTelemetryCreateBody(t, "apply the schema, verify the backfill, then report the result", nil)
 		if status, frames, err := algPostCreateBody(t.Context(), d, body, false, nil); err != nil {
 			t.Fatalf("%s create: %v", strategy, err)
@@ -705,7 +705,7 @@ func TestPreferredProtocolTelemetry_controlCallOutcomesAreBoundedAndDistinguisha
 			algControlOutput(algControlItemID, algControlCallID, `{"result":"`+algCompletionResult+`","command":"`+algControlToolName+`"}`),
 		})},
 	)
-	d, _, tel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, origin))
+	d, tel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, origin))
 	body := algTelemetryCreateBody(t, "apply the schema, verify the backfill, then report the result", nil)
 
 	for _, turn := range []string{"valid completion", "malformed control call"} {
@@ -868,7 +868,7 @@ func TestPreferredProtocolTelemetry_noResultArgsPromptOrRawIDReachesAnyReasonCod
 	origin, _ := algScriptedOrigin(t, algUpstreamTurn{JSON: algResourceJSON(t, "resp_alg_tel_privacy", []any{
 		algControlOutput(canaryItemID, canaryCallID, args),
 	})})
-	d, _, tel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, origin))
+	d, tel, _, _ := algDeployTelemetry(t, algTelemetryColumn(AgentLoopGuardStrategyAttemptCompletion, origin))
 	status, frames, err := algPostCreateBody(t.Context(), d, algTelemetryCreateBody(t, canaryPrompt, nil), false, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -1312,7 +1312,7 @@ func runAlgTelemetryUsageRun(t *testing.T, strategy string, completion bool) alg
 
 	name := strategyName(strategy)
 	origin, upstream := algScriptedOrigin(t, algTelemetryUsageTurn(t, "resp_alg_usage_"+name, completion))
-	d, _, tel, usageRec, auxRec := algDeployTelemetry(t, algTelemetryColumn(strategy, origin))
+	d, tel, usageRec, auxRec := algDeployTelemetry(t, algTelemetryColumn(strategy, origin))
 	body := algTelemetryCreateBody(t, "apply the schema, verify the backfill, then report the result", nil)
 	if status, frames, err := algPostCreateBody(t.Context(), d, body, false, nil); err != nil {
 		t.Fatalf("%s create: %v", strategy, err)
@@ -1365,7 +1365,7 @@ func runAlgTelemetryAuxiliaryRun(t *testing.T, strategy string) algUsageRun {
 		algLeg{json: algTelemetryUnmarkedResource(t, "resp_alg_aux_"+name)},
 		algLeg{json: algTelemetryVerifierResource(t, "resp_alg_aux_"+name+"_verifier")},
 	)
-	d, _, tel, usageRec, auxRec := algDeployTelemetry(t, algTelemetryColumn(strategy, origin))
+	d, tel, usageRec, auxRec := algDeployTelemetry(t, algTelemetryColumn(strategy, origin))
 	body := algTelemetryCreateBody(t, "apply the schema, verify the backfill, then report the result", nil)
 	if status, _, err := algPostCreateBody(t.Context(), d, body, false, nil); err != nil {
 		t.Fatalf("%s create: %v", strategy, err)

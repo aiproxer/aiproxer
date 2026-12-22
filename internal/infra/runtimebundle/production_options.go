@@ -94,10 +94,7 @@ type ProductionOptions struct {
 	// FeatureHostRegistrations carries startup-only host-feature bindings
 	// (Task 8.3/8.4, Requirements 9.3-9.6).
 	FeatureHostRegistrations []featurehost.Registration
-	// UsageLimits is the injected usage-limit port (mirror of
-	// pkg/aipruntime.Options.UsageLimits); captured once by NewProcessServices.
-	UsageLimits      usagelimit.Authority
-	IngressAdmission usagelimit.IngressAdmission
+	IngressAdmission         usagelimit.IngressAdmission
 	// AdminMounts are protected operator handlers mounted under the admin
 	// prefix by the standard HTTP layer; the public face is
 	// pkg/aipruntime.AdminMount (mounted by task 4.2).

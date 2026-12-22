@@ -79,7 +79,6 @@ func TestDecodeResumed_ColdPathMatchesColdDecode(t *testing.T) {
 		`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"x"}],"tools":[{"type":"function","function":{"name":"fn","parameters":{}}}]}`,
 	}
 	for _, body := range bodies {
-		body := body
 		t.Run("", func(t *testing.T) {
 			t.Parallel()
 			cold := mustColdDecode(t, body)
